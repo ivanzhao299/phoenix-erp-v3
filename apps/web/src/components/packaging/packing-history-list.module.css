@@ -1,0 +1,351 @@
+.page {
+  --packing-accent: #176b58;
+  --packing-accent-soft: color-mix(in srgb, var(--packing-accent) 11%, var(--bg-card));
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  padding: 22px;
+  color: var(--text-primary);
+}
+
+.terminal {
+  --packing-accent: #71d8b8;
+  --bg-page: var(--slate-900);
+  --bg-card: var(--slate-800);
+  --bg-muted: var(--slate-700);
+  --text-primary: var(--slate-100);
+  --text-secondary: var(--slate-400);
+  --border: var(--slate-700);
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding: clamp(12px, 2vw, 24px);
+  overscroll-behavior-y: contain;
+  user-select: text;
+}
+
+.header,
+.results,
+.filters {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-card);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 5%);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 22px 24px;
+  background: linear-gradient(120deg, var(--packing-accent-soft), var(--bg-card) 58%);
+}
+
+.header h1,
+.resultsHeader h2 {
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.header h1 {
+  font-size: clamp(22px, 3vw, 29px);
+  font-weight: 750;
+  letter-spacing: -.025em;
+}
+
+.header p,
+.resultsHeader p,
+.filterActions p {
+  margin: 7px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.statusValue {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--packing-accent) 28%, var(--border));
+  border-radius: 999px;
+  background: var(--packing-accent-soft);
+  color: var(--packing-accent);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.filters {
+  display: grid;
+  gap: 18px;
+  padding: 20px;
+}
+
+.filterGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.field {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.field input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 14px;
+}
+
+.field input:focus-visible,
+.optionList input:focus-visible,
+.filters button:focus-visible,
+.pagination button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--packing-accent) 50%, transparent);
+  outline-offset: 2px;
+}
+
+.filterOptions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.optionGroup {
+  min-width: 0;
+  margin: 0;
+  padding: 11px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.optionGroup legend {
+  padding: 0 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.optionList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.optionList label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 27px;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.optionList input {
+  accent-color: var(--packing-accent);
+}
+
+.filterActions,
+.resultsHeader,
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.filterActions p {
+  margin: 0;
+}
+
+.primaryButton,
+.pagination button {
+  min-height: 40px;
+  padding: 8px 15px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.primaryButton {
+  border-color: var(--packing-accent);
+  background: var(--packing-accent);
+  color: #fff;
+}
+
+.terminal .primaryButton {
+  color: #10231d;
+}
+
+.primaryButton:hover,
+.pagination button:not(:disabled):hover {
+  filter: brightness(1.08);
+}
+
+.pagination button:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+.results {
+  overflow: hidden;
+}
+
+.resultsHeader {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.resultsHeader h2 {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.resultsHeader p {
+  margin-top: 4px;
+}
+
+.resultsHeader strong {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.resultsHeader > span,
+.pagination > span {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.tableRegion {
+  width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+
+.tableRegion table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+}
+
+.tableRegion th,
+.tableRegion td {
+  padding: 12px 15px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.tableRegion th {
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.tableRegion td {
+  color: var(--text-primary);
+}
+
+.tableRegion tbody tr:hover {
+  background: color-mix(in srgb, var(--packing-accent) 5%, var(--bg-card));
+}
+
+.recordLink {
+  color: var(--packing-accent);
+  font-weight: 750;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+.empty,
+.status,
+.alert {
+  margin: 0;
+  padding: 16px 20px;
+  color: var(--text-secondary);
+}
+
+.alert {
+  border: 1px solid color-mix(in srgb, var(--status-danger) 35%, var(--border));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--status-danger) 9%, var(--bg-card));
+  color: var(--status-danger);
+}
+
+.pagination {
+  padding: 13px 18px;
+  border-top: 1px solid var(--border);
+}
+
+.pagination > div {
+  display: flex;
+  gap: 8px;
+}
+
+@media (max-width: 760px) {
+  .page {
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .header {
+    align-items: flex-start;
+    padding: 17px;
+  }
+
+  .filters {
+    gap: 14px;
+    padding: 14px;
+  }
+
+  .filterGrid,
+  .filterOptions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .filterActions,
+  .resultsHeader,
+  .pagination {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .filterActions button,
+  .pagination button {
+    min-height: 44px;
+  }
+
+  .pagination > div {
+    width: 100%;
+  }
+
+  .pagination button {
+    flex: 1;
+  }
+
+  .tableRegion table {
+    min-width: 680px;
+  }
+}

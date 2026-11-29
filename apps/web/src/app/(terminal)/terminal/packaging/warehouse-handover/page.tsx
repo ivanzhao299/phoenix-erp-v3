@@ -1,8 +1,6 @@
 'use client';
 import { Suspense } from 'react';
-import { useSearchParams } from 'next/navigation';
-import PackingRecordDetail from '@/components/packaging/PackingRecordDetail';
-import PackingHistoryList from '@/components/packaging/PackingHistoryList';
+import PackingHistoryEntry from '@/components/packaging/PackingHistoryEntry';
 
 import { useEffect, useState } from 'react';
 import u from "@/styles/uix-utils.module.css";
@@ -585,5 +583,4 @@ function LegacyWarehouseHandoverPage() {
     </div>;
 }
 
-function HistoryTarget(){const params=useSearchParams();const code=params.get("packingCode");return code?<PackingRecordDetail packingCode={code}/>:<PackingHistoryList terminal/>;}
-export default function HistoryRoute(){return <Suspense fallback={<p role="status">读取原单</p>}><HistoryTarget/></Suspense>;}
+export default function HistoryRoute(){return <Suspense fallback={<p role="status">读取入库工作台</p>}><PackingHistoryEntry mode="handover"/></Suspense>;}
