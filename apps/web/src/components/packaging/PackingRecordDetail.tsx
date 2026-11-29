@@ -8,14 +8,21 @@ import {usePathname} from 'next/navigation';
 import {useLanguage} from '@/contexts/LanguageContext';
 import {restoreVerificationRounds,type VerificationPurpose,type VerificationRound} from './verification-recovery';
 import PackingPrintControls from './PackingPrintControls';
+import styles from './packing-record-detail.module.css';
 
 const verificationPurposes: VerificationPurpose[] = ['LABEL_CHECK','HANDOVER'];
 
-export default function PackingRecordDetail({packingCode}:{packingCode:string}){
+export type PackingDetailMode = 'history' | 'label' | 'handover';
+
+export default function PackingRecordDetail({packingCode,mode='history',backHref}:{packingCode:string;mode?:PackingDetailMode;backHref?:string}){
  const state=usePackingRecord(packingCode),pathname=usePathname();
- return <main style={{padding:24,overflow:'auto'}}><Link href={pathname.startsWith('/terminal/')?'/terminal/packaging/history':'/packaging/history'}>包装历史</Link>
- {state.error&&<p role="alert">{state.error}</p>}{state.loading&&<p role="status">读取原单</p>}
- {state.data&&<RecordBody key={JSON.stringify([state.identityKey,state.data.revision])} d={state.data} actorId={state.actorId} identityKey={state.identityKey} reload={state.reload}/>}</main>;
+ const terminal=pathname.startsWith('/terminal/');
+ const defaultBack=terminal?'/terminal/packaging/history':'/packaging/history';
+ const title=mode==='label'?'标签打印':mode==='handover'?'包装入库':'包装历史';
+ return <section className={terminal?`${styles.page} ${styles.terminal}`:styles.page}>
+   <div className={styles.topbar}><Link className={styles.backLink} href={backHref||defaultBack}>← 返回{title}</Link><span className={styles.context}>{title} · 原单追溯</span></div>
+   {state.error&&<p className={styles.alert} role="alert">{state.error}</p>}{state.loading&&<p className={styles.notice} role="status">读取原单…</p>}
+   {state.data&&<RecordBody key={JSON.stringify([state.identityKey,state.data.revision])} d={state.data} actorId={state.actorId} identityKey={state.identityKey} reload={state.reload} mode={mode}/>}</section>;
 }
 type ConfirmBody = {
  contractVersion: 2;
@@ -43,7 +50,7 @@ function recordedReceipt(value:unknown):value is CommitReceipt {
  return receipt.receiptState==='RECORDED'&&typeof receipt.handoverCode==='string'&&Boolean(receipt.handoverCode);
 }
 
-function RecordBody({d,reload,actorId,identityKey}:{d:any;actorId:string;identityKey:string;reload:()=>void}){
+function RecordBody({d,reload,actorId,identityKey,mode}:{d:any;actorId:string;identityKey:string;reload:()=>void;mode:PackingDetailMode}){
  const {t}=useLanguage();
  const active=useRef(true);useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
  const [message,setMessage]=useState(''),[busy,setBusy]=useState(false),[reason,setReason]=useState('');
@@ -138,20 +145,16 @@ function RecordBody({d,reload,actorId,identityKey}:{d:any;actorId:string;identit
  }
  const recordReady=d.handover.quality==='VERIFIED'&&d.record.recordStatus==='ACTIVE'&&d.record.totalBoxes>0;
  const canVerify=recordReady&&d.identityStatus==='REGISTERED'&&d.policy.V&&d.actions.printResult?.allowed!==false;
- return <><h1>{d.record.code}</h1><p>原生产日 {d.record.productionDate} · 原班次 {d.shift.code} / {d.shift.status} · {d.record.recordStatus}</p>
- {d.shift.status==='CLOSED'&&<p>原班次已关闭；此原单可在证据满足时继续标签与交接。</p>}
- <p>{d.ownership.companyCode} / {d.ownership.siteCode} · 原量 {d.record.totalEggs} 枚 / {d.record.totalBoxes} 盒</p>
- <p>交接：{d.handover.state} / {d.handover.quality}；接收人记录：{d.receipt.state}</p>
- <h2>原产出</h2><table><thead><tr><th>序号</th><th>等级 / 规格</th><th>原枚数 / 盒数</th><th>原保存 SKU</th></tr></thead><tbody>{d.outputs.map((o:any)=><tr key={o.outputOrdinal}><td>{o.outputOrdinal+1}</td><td>{o.original.grade} / {o.original.specId||o.original.spec}</td><td>{o.original.eggs} / {o.original.boxes}</td><td>{o.original.skuCode||'未记录'}</td></tr>)}</tbody></table>
- <h2>关联来源</h2>{d.sources.map((s:any,i:number)=><p key={i}>{s.gradingCode} → {s.sourceBatchCode||'关联缺失'} / {s.houseCode}；本单分摊量未记录</p>)}
- <h2>箱身份与标签</h2><p>{d.identityStatus}；期望 {d.expectedBoxCount} 盒</p>
- <label>{t('packaging.printEvidenceReason','登记事实、补打原因或实物核实说明')} <input value={reason} onChange={e=>setReason(e.target.value)}/></label>
+ const outputs=<section className={styles.panel}><h2>原产出</h2><div className={styles.tableWrap}><table><thead><tr><th>序号</th><th>等级 / 规格</th><th>原枚数 / 盒数</th><th>原保存 SKU</th></tr></thead><tbody>{d.outputs.map((o:any)=><tr key={o.outputOrdinal}><td>{o.outputOrdinal+1}</td><td>{o.original.grade} / {o.original.specId||o.original.spec}</td><td>{o.original.eggs} / {o.original.boxes}</td><td>{o.original.skuCode||'未记录'}</td></tr>)}</tbody></table></div></section>
+ const sources=<section className={styles.panel}><h2>关联来源</h2>{d.sources.map((s:any,i:number)=><p key={i}>{s.gradingCode} → {s.sourceBatchCode||'关联缺失'} / {s.houseCode}；本单分摊量未记录</p>)}</section>
+ const labels=<section className={styles.panel}><h2>箱身份与标签</h2><p>{d.identityStatus}；期望 {d.expectedBoxCount} 盒</p>
+ <label className={styles.field}>{t('packaging.printEvidenceReason','登记事实、补打原因或实物核实说明')} <input value={reason} onChange={e=>setReason(e.target.value)}/></label>
  {d.identityStatus==='UNREGISTERED'&&<><label><input type="checkbox" checked={legacy} onChange={e=>setLegacy(e.target.checked)}/>现场已存在旧标签，逐箱登记实测旧码</label>{legacy&&d.outputs.flatMap((o:any)=>Array.from({length:o.original.boxes},(_,i)=>{const k=`${o.outputOrdinal}:${i+1}`;return <label key={k}>产出 {o.outputOrdinal+1} 箱 {i+1} 实测旧码<input value={observed[k]||''} onChange={e=>setObserved(v=>({...v,[k]:e.target.value}))}/></label>;}))}<button disabled={busy||!recordReady||!d.actions.registerBoxes.allowed||!reason.trim()} onClick={()=>task(async()=>{
  await run(`${base}/box-registration`,{registrationKind:legacy?'LEGACY_VERIFIED':'FIRST_LABEL_CONFIRMED',reason,items:d.outputs.flatMap((o:any)=>Array.from({length:o.original.boxes},(_,i)=>({outputOrdinal:o.outputOrdinal,boxOrdinal:i+1,declaration:reason,...(legacy?{observedLabelCode:observed[`${o.outputOrdinal}:${i+1}`]}:{})})))});reload();})}>{legacy?'登记逐箱旧标签实测事实':'确认未贴标事实并登记'}</button><p>{d.actions.registerBoxes.reasons.join('；')}</p></>}
- {d.boxes.map((b:any)=>{const label=b.labels.find((l:any)=>l.kind==='CANONICAL'&&l.status==='ACTIVE'&&l.resolution==='BOUND');return <div key={b.boxId}><p>{label?.code||'标签待核实'} · {b.originalQty} 枚</p>
+ <div className={styles.boxGrid}>{d.boxes.map((b:any)=>{const label=b.labels.find((l:any)=>l.kind==='CANONICAL'&&l.status==='ACTIVE'&&l.resolution==='BOUND');return <article className={styles.boxCard} key={b.boxId}><p className={styles.boxTitle}><strong>{label?.code||'标签待核实'}</strong><span>{b.originalQty} 枚</span></p>
  <p>{verificationPurposes.map(next=>{
    const checked=(rounds[next]?.scans[b.boxId]?.expiresAt??0)>now;
-   return <span key={next} style={{marginInlineEnd:12}}>
+   return <span key={next} className={styles.verifyBadge}>
      {next==='LABEL_CHECK'?t('packaging.verifyLabelProgress','标签核验'):t('packaging.verifyHandoverProgress','交接核验')}
      {' '}{checked?t('packaging.boxVerified','已核验'):t('packaging.boxNeedsVerification','待核验')}
    </span>;
@@ -174,8 +177,9 @@ function RecordBody({d,reload,actorId,identityKey}:{d:any;actorId:string;identit
      <button type="button" disabled={busy} onClick={()=>setVoidTarget(null)}>{t('common.cancel','取消')}</button>
    </div>}
  </>}
- </div>;})}
- <p>{d.actions.print.reasons.join('；')}</p><h2>逐箱核验</h2>
+ </article>;})}</div>
+ <p className={styles.muted}>{d.actions.print.reasons.join('；')}</p></section>
+ const verification=<section className={styles.panel}><h2>逐箱核验</h2>
  <button type="button" aria-pressed={purpose==='LABEL_CHECK'} disabled={busy||!canVerify} onClick={()=>startVerification('LABEL_CHECK')}>{t('packaging.verifyStartLabel','开始标签核验')}</button>
  <button type="button" aria-pressed={purpose==='HANDOVER'} disabled={busy||!canVerify} onClick={()=>startVerification('HANDOVER')}>{t('packaging.verifyStartHandover','开始交接核验')}</button>
  <form onSubmit={e=>{
@@ -194,15 +198,15 @@ function RecordBody({d,reload,actorId,identityKey}:{d:any;actorId:string;identit
      });
      setScan('');
    });
- }}><label>逐箱输入标签码（手工采集）<input value={scan} onChange={e=>setScan(e.target.value)}/></label>
- <button disabled={busy||!canVerify||!currentRound||currentRound.expiresAt<=now||!scan.trim()}>核验本箱</button></form>
+ }}><label className={styles.field}>逐箱输入标签码（手工采集）<input value={scan} onChange={e=>setScan(e.target.value)}/></label>
+ <button className={styles.primaryAction} disabled={busy||!canVerify||!currentRound||currentRound.expiresAt<=now||!scan.trim()}>核验本箱</button></form>
  <ul aria-live="polite">{verificationPurposes.map(next=><li key={next}>
    {next==='LABEL_CHECK'?t('packaging.verifyLabelProgress','标签核验'):t('packaging.verifyHandoverProgress','交接核验')} {scannedBoxes(next)} / {d.record.totalBoxes}
    {rounds[next]&&rounds[next].expiresAt<=now ? ` · ${t('packaging.verifyExpired','已过期，请重新核验')}` : ''}
- </li>)}</ul>
- <h2>一次交接入库</h2><p>接收人由操作者记录；不代表接收员本人独立登录签收。</p>
+ </li>)}</ul></section>
+ const handover=<section className={styles.panel}><h2>一次交接入库</h2><p className={styles.muted}>接收人由操作者记录；不代表接收员本人独立登录签收。</p>
  {[{title:'仓库',value:warehouse,set:setWarehouse,kind:'WAREHOUSE'},{title:'库位',value:location,set:setLocation,kind:'LOCATION'},{title:'接收人',value:receiver,set:setReceiver,kind:'RECEIVER'}].map(f=><PackingCandidateSelect key={`${f.title}:${f.title==='仓库'?'':warehouse}`} title={f.title} value={f.value} onChange={f.set} sourcePath={f.kind==='WAREHOUSE'?`${base}/candidates?kind=WAREHOUSE`:warehouse?`${base}/candidates?kind=${f.kind}&warehouseCode=${encodeURIComponent(warehouse)}`:''} disabled={busy}/>)}
- <button disabled={busy||!recordReady||d.handover.state!=='PENDING'||d.boxes.length!==d.record.totalBoxes||!!unknown||!d.actions.confirm.allowed||!haveBothScans||!warehouse||!location||!receiver} onClick={()=>task(async()=>{
+ <button className={styles.primaryAction} disabled={busy||!recordReady||d.handover.state!=='PENDING'||d.boxes.length!==d.record.totalBoxes||!!unknown||!d.actions.confirm.allowed||!haveBothScans||!warehouse||!location||!receiver} onClick={()=>task(async()=>{
  const handover=rounds.HANDOVER;
  const checkedAt=Date.now();
  const currentScans=(round:VerificationRound|undefined)=>d.boxes.flatMap((box:{boxId:string})=>{
@@ -233,13 +237,26 @@ function RecordBody({d,reload,actorId,identityKey}:{d:any;actorId:string;identit
    const result=await packingHistoryRequest('warehouse/confirm',{key:unknown.key,body:unknown.body});
    if(active.current)acceptConfirmation(result);
  })}>{t('packaging.confirmRetry','用原操作键重试')}</button>}
- {savedReceipt&&<section aria-label={t('packaging.originalReceipt','原交库回执')}>
+ {savedReceipt&&<section className={styles.receipt} aria-label={t('packaging.originalReceipt','原交库回执')}>
  <h2>{t('packaging.originalReceipt','原交库回执')}</h2><strong>{savedReceipt.handoverCode}</strong>
  <p>{t('packaging.receiptOperator','交库经办人')} {savedReceipt.recordedBy||'—'} · {t('packaging.recordedReceiver','登记接收人')} {savedReceipt.receiverNameSnapshot||'—'}</p>
  {Array.isArray(savedReceipt.groups)&&savedReceipt.groups.map(group=><p key={group.ledgerId}>
    {group.batchNo} · {t('packaging.originalPostedQuantity','原入账')} {group.qty} · {t('packaging.receiptLedger','流水')} {group.ledgerId} · {group.warehouseCode} / {group.locationCode}
  </p>)}
  </section>}
- <h2>{t('ui.原入账与当前库存','原入账与当前库存')}</h2><p>{t('ui.原入账','原入账')}：{d.inventory.postingQuality}；{t('ui.当前库存','当前库存')}：{d.inventory.currentInventoryQuality}</p>{d.inventory.batches.map((b:any)=><p key={b.id}>{b.batch_no} · {t('ui.当前实存','当前实存')} {b.qty} / 当前可用 {b.qty_available} · {b.warehouse_code} / {b.location_code}</p>)}{d.inventory.ledger.map((l:any)=><p key={l.id}>流水 {l.id} · {l.change_type} · {l.qty_change} · {l.log_date}</p>)}{message&&<p role="alert">{message}</p>}<h2>事件证据</h2>{d.events.map((e:any)=><p key={e.id}>{e.event_type} · {e.server_at} · 操作者 {e.actor_id}</p>)}
- </>;
+ </section>
+ const inventory=<section className={styles.panel}><h2>{t('ui.原入账与当前库存','原入账与当前库存')}</h2><p>{t('ui.原入账','原入账')}：{d.inventory.postingQuality}；{t('ui.当前库存','当前库存')}：{d.inventory.currentInventoryQuality}</p>{d.inventory.batches.map((b:any)=><p key={b.id}>{b.batch_no} · {t('ui.当前实存','当前实存')} {b.qty} / 当前可用 {b.qty_available} · {b.warehouse_code} / {b.location_code}</p>)}{d.inventory.ledger.map((l:any)=><p key={l.id}>流水 {l.id} · {l.change_type} · {l.qty_change} · {l.log_date}</p>)}</section>
+ const events=<section className={styles.panel}><h2>事件证据</h2>{d.events.map((e:any)=><p key={e.id}>{e.event_type} · {e.server_at} · 操作者 {e.actor_id}</p>)}</section>
+ const detailSections={outputs,sources,labels,verification,handover,inventory,events};
+ const sectionOrder: (keyof typeof detailSections)[]=mode==='handover'
+   ? ['verification','handover','labels','inventory','outputs','sources','events']
+   : mode==='label'
+     ? ['labels','verification','inventory','handover','outputs','sources','events']
+     : ['outputs','sources','labels','verification','handover','inventory','events'];
+ return <div className={styles.content}><header className={styles.recordHeader}><div><span className={styles.eyebrow}>{mode==='label'?'标签与逐箱核验':mode==='handover'?'交库与回执':'原单详情'}</span><h1>{d.record.code}</h1></div><div className={styles.statusPill}>{d.handover.state} · {d.handover.quality}</div></header><section className={styles.summary}><p>原生产日 {d.record.productionDate} · 原班次 {d.shift.code} / {d.shift.status} · {d.record.recordStatus}</p>
+ {d.shift.status==='CLOSED'&&<p>原班次已关闭；此原单可在证据满足时继续标签与交接。</p>}
+ <p>{d.ownership.companyCode} / {d.ownership.siteCode} · 原量 {d.record.totalEggs} 枚 / {d.record.totalBoxes} 盒 · 接收人记录：{d.receipt.state}</p><p>交接：{d.handover.state} / {d.handover.quality}</p></section>
+ {message&&<p className={`${styles.alert} ${styles.operationFeedback}`} role="alert">{message}</p>}
+ {sectionOrder.map(section=><div key={section}>{detailSections[section]}</div>)}
+</div>;
 }
