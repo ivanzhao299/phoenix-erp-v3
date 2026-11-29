@@ -16498,5 +16498,21 @@
   "ui.下游关联": "下游关联",
   "ui.关联精度": "关联精度",
   "ui.按批次出库分配追溯": "按批次出库分配追溯",
-  "ui.不能归属到单箱": "不能归属到单箱"
+  "ui.不能归属到单箱": "不能归属到单箱",
+  "auto.literal.29401ca284ca": "选择原包装单",
+  "auto.literal.05f6f8579d57": "读取标签工作台",
+  "auto.literal.8aeb64b3cf8e": "读取入库工作台",
+  "auto.literal.e51db23aa047": "无法读取包装原单",
+  "auto.literal.cd87622df4c2": "查询失败：",
+  "auto.literal.4cd8397813a3": "正在查询原单…",
+  "auto.literal.a7ecf012fcea": "包装原单查询结果",
+  "auto.literal.ccd4f6dd6b45": "原单结果",
+  "auto.literal.41352bf1b24d": "当前页无结果",
+  "auto.literal.4968e7f610b5": "← 返回",
+  "auto.literal.18ea7dcb8541": "· 原单追溯",
+  "auto.literal.84a5186bd37f": "读取原单…",
+  "auto.literal.72475853cb56": "标签与逐箱核验",
+  "auto.literal.783fefbbe62e": "交库与回执",
+  "auto.literal.48259fecedd1": "原单详情",
+  "auto.literal.1d853ae42fa3": "盒 · 接收人记录："
 }

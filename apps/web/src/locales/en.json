@@ -16498,5 +16498,21 @@
   "ui.下游关联": "Downstream links",
   "ui.关联精度": "Link precision",
   "ui.按批次出库分配追溯": "Traceable by batch allocation at issue",
-  "ui.不能归属到单箱": "Cannot be assigned to an individual box"
+  "ui.不能归属到单箱": "Cannot be assigned to an individual box",
+  "auto.literal.29401ca284ca": "Select original packing record",
+  "auto.literal.05f6f8579d57": "Loading label workspace",
+  "auto.literal.8aeb64b3cf8e": "Loading warehouse handover workspace",
+  "auto.literal.e51db23aa047": "Could not load the original packing record",
+  "auto.literal.cd87622df4c2": "Search failed:",
+  "auto.literal.4cd8397813a3": "Searching original records…",
+  "auto.literal.a7ecf012fcea": "Original packing record search results",
+  "auto.literal.ccd4f6dd6b45": "Original record results",
+  "auto.literal.41352bf1b24d": "No results on this page",
+  "auto.literal.4968e7f610b5": "← Back",
+  "auto.literal.18ea7dcb8541": "· Original record traceability",
+  "auto.literal.84a5186bd37f": "Loading original record…",
+  "auto.literal.72475853cb56": "Labels and box-by-box verification",
+  "auto.literal.783fefbbe62e": "Warehouse handover and receipt",
+  "auto.literal.48259fecedd1": "Original record details",
+  "auto.literal.1d853ae42fa3": "boxes · Receiver records:"
 }
