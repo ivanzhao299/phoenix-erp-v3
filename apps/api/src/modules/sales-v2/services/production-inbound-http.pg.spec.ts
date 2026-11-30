@@ -1642,18 +1642,19 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
   });
   it('uses actual Farm HTTP routes for AM/PM and limits farm-only scope without granting inbound access',async()=>{
     await resetState(true);
+    const reportDay=singaporeBusinessDate();
     const farm=(id:number,method:'get'|'post',path:string)=>request(app.getHttpServer())[method]('/api/v3/farm'+path).auth(token(id),{type:'bearer'});
     await api(10,'get','/context?companyCode=COMP-A&houseCode=HOUSE-A').expect(200);
     await api(10,'get','/context?companyCode=COMP-B&houseCode=HOUSE-B').expect(403);
     await api(10,'get','').expect(403);
-    const p={house_code:'HOUSE-A',flock_no:'FLOCK-A',log_date:day,shift:'AM',eggs_by_grade:{GRADE_0:0,GRADE_1:100,GRADE_2:0,GRADE_3:0,GRADE_4:0,GRADE_5:0,DIRTY:0,BROKEN:0}};
+    const p={house_code:'HOUSE-A',flock_no:'FLOCK-A',log_date:reportDay,shift:'AM',eggs_by_grade:{GRADE_0:0,GRADE_1:100,GRADE_2:0,GRADE_3:0,GRADE_4:0,GRADE_5:0,DIRTY:0,BROKEN:0}};
     await farm(10,'post','/daily-logs').send(p).expect(201);
     await farm(10,'post','/daily-logs').send({...p,shift:'PM',eggs_by_grade:{...p.eggs_by_grade,GRADE_1:200}}).expect(201);
     await farm(10,'post','/daily-logs').send(p).expect(201);
     await farm(10,'post','/daily-logs').send({...p,shift:'DAILY'}).expect(400);
-    const sources=(await farm(10,'get',`/daily-logs/production-sources?date=${day}&houseCode=HOUSE-A`).expect(200)).body;
+    const sources=(await farm(10,'get',`/daily-logs/production-sources?date=${reportDay}&houseCode=HOUSE-A`).expect(200)).body;
     expect(sources.map((r:any)=>[r.shift,r.eggs_by_grade.GRADE_1,r.occupancy_id])).toEqual([['AM',100,'HTTP-OCC'],['PM',200,'HTTP-OCC']]);
-    expect((await farm(10,'get',`/daily-logs/production-sources?date=${day}&houseCode=HOUSE-B`).expect(200)).body).toEqual([]);
+    expect((await farm(10,'get',`/daily-logs/production-sources?date=${reportDay}&houseCode=HOUSE-B`).expect(200)).body).toEqual([]);
     expect((await db.query('SELECT count(*)::int AS n FROM inv_ledger'))[0].n).toBe(0);
   });
   it('requires independent finance and business signatures and serves their bound protected evidence',async()=>{
