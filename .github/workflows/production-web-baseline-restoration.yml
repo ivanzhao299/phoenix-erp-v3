@@ -21,7 +21,7 @@ on:
         required: false
         type: string
       confirm:
-        description: Type RESTORE_WEB_BASELINE_45559680114 to authorize this operation
+        description: Use the approved incident confirmation, RESTORE_WEB_BASELINE_45559680114 or RESTORE_WEB_BASELINE_46228112786
         required: true
         type: string
 
@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   restore-web:
-    if: github.ref == 'refs/heads/main' && inputs.confirm == 'RESTORE_WEB_BASELINE_45559680114'
+    if: github.ref == 'refs/heads/main' && (inputs.confirm == 'RESTORE_WEB_BASELINE_45559680114' || inputs.confirm == 'RESTORE_WEB_BASELINE_46228112786')
     runs-on: ubuntu-latest
     timeout-minutes: 14
     environment: production
@@ -74,6 +74,7 @@ jobs:
           PHASE: ${{ inputs.phase }}
           OPERATION_SHA: ${{ inputs.operation_sha }}
           RESUME_OWNER: ${{ inputs.resume_owner }}
+          RECOVERY_CONFIRMATION: ${{ inputs.confirm }}
           PRODUCTION_CONTRACT_B64: ${{ env.PRODUCTION_CONTRACT_B64 }}
           PRODUCTION_PATH_HELPER_B64: ${{ env.PRODUCTION_PATH_HELPER_B64 }}
           PRODUCTION_CONTROL_BOOTSTRAP_B64: ${{ env.PRODUCTION_CONTROL_BOOTSTRAP_B64 }}
@@ -84,7 +85,7 @@ jobs:
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           port: 22
           command_timeout: 12m
-          envs: TARGET_SHA,WORKFLOW_OWNER,PHASE,OPERATION_SHA,RESUME_OWNER,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
+          envs: TARGET_SHA,WORKFLOW_OWNER,PHASE,OPERATION_SHA,RESUME_OWNER,RECOVERY_CONFIRMATION,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
           script: |
             set -Eeuo pipefail
             cd /data/phoenix-erp
@@ -101,17 +102,17 @@ jobs:
                 STAGE=$(mktemp -d "$STATE_DIR/web-baseline-restore.XXXXXXXX")
                 trap 'find "$STAGE" -depth -delete' EXIT
                 git_safe archive "$TARGET_SHA" scripts/ops | tar -x -C "$STAGE"
-                node "$STAGE/scripts/ops/production-web-baseline-restoration.mjs" preflight "$TARGET_SHA" "$WORKFLOW_OWNER"
+                node "$STAGE/scripts/ops/production-web-baseline-restoration.mjs" preflight "$TARGET_SHA" "$WORKFLOW_OWNER" "" "$RECOVERY_CONFIRMATION"
                 if [ "$PHASE" = restore ]; then
                   if [ "$(git_safe rev-parse HEAD)" != "$TARGET_SHA" ]; then
                     git_safe merge --ff-only "$TARGET_SHA"
                   fi
-                  node scripts/ops/production-web-baseline-restoration.mjs restore "$TARGET_SHA" "$WORKFLOW_OWNER"
+                  node scripts/ops/production-web-baseline-restoration.mjs restore "$TARGET_SHA" "$WORKFLOW_OWNER" "" "$RECOVERY_CONFIRMATION"
                 fi
                 ;;
               resume|abort|fallback)
                 test "$(git_safe rev-parse HEAD)" = "$OPERATION_SHA"
-                node scripts/ops/production-web-baseline-restoration.mjs "$PHASE" "$OPERATION_SHA" "$WORKFLOW_OWNER" "${RESUME_OWNER:-}"
+                node scripts/ops/production-web-baseline-restoration.mjs "$PHASE" "$OPERATION_SHA" "$WORKFLOW_OWNER" "${RESUME_OWNER:-}" "$RECOVERY_CONFIRMATION"
                 ;;
               *) exit 2 ;;
             esac
