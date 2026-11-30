@@ -15,6 +15,7 @@ import { FlockActor, FlockLifecycleService } from './flock-lifecycle.service';
 import {FarmService,OrgScope} from './farm.service';
 import {OrgOwnershipService} from '../org/services/org-ownership.service';
 import { lifecycleDailyBalance } from './flock-lifecycle-daily';
+import { readFlockActionEligibility, readFlockClosePreview, searchFlockDocuments } from './flock-lifecycle-queries';
 import { readFlockCycle, readFlockCycleCare } from './flock-cycle';
 
 const url=process.env.FLOCK_LEDGER_PG_URL;
@@ -27,7 +28,7 @@ suite('approved flock ledger on isolated PostgreSQL',()=>{
   let ds: DataSource; let s: FlockLifecycleService;
   let key=0;
   const create=(p: Record<string,unknown>,sc=scope,actor=admin)=>s.create({sourceKey:`fixture-${++key}`,houseCode:'HA',businessDate:'2026-11-10',
-    ...(p.kind==='CLOSE'?{finalProductionStatus:'CONFIRMED_ZERO'}:{}),expectedVersion:0,reason:'physical evidence',evidence:[p.houseCode==='HA2'?'FILE-fixture-HA2':'FILE-fixture'],responsible:'count-keeper',differenceReceipt:'DIFF-1',...p},sc,actor);
+    ...(p.kind==='CLOSE'?{finalProductionStatus:'CONFIRMED_ZERO',houseVacatedConfirmed:true}:{}),expectedVersion:0,reason:'physical evidence',evidence:[p.houseCode==='HA2'?'FILE-fixture-HA2':'FILE-fixture'],responsible:'count-keeper',differenceReceipt:'DIFF-1',...p},sc,actor);
   const post=async(d: any)=>{
     d=await s.transition(d.id,'submit',d.version,scope,admin);
     d=await s.transition(d.id,'approve',d.version,scope,approver);
@@ -528,9 +529,12 @@ suite('approved flock ledger on isolated PostgreSQL',()=>{
   });
   it('requires zero close, independent cleaning and next-day new flock with preserved history',async()=>{
     await baseline();
-    const close=await create({kind:'CLOSE',flockNo:'FA',businessDate:'2026-11-11'});
-    await expect(post(close)).rejects.toThrow('归零');
-    await s.transition(close.id,'cancel',2,scope,admin);
+    const audits=await count('brd_flock_document_audits');
+    await expect(create({kind:'CLOSE',flockNo:'FA',businessDate:'2026-11-11'}))
+      .rejects.toMatchObject({response:{code:'FLOCK_CLOSE_NONZERO_BALANCE'}});
+    expect(await count('brd_flock_documents')).toBe(1);
+    expect(await count('brd_flock_document_audits')).toBe(audits);
+    expect(await bal()).toMatchObject({quantity:100,version:0,closed_on:null});
     await post(await create({kind:'CULL',flockNo:'FA',quantity:100,positionCode:'P1',businessDate:'2026-11-11'}));
     await post(await create({kind:'CLOSE',flockNo:'FA',expectedVersion:1,businessDate:'2026-11-11'}));
     await post(await create({kind:'CLEAN_START',expectedHouseVersion:1,businessDate:'2026-11-12'}));
@@ -561,15 +565,106 @@ suite('approved flock ledger on isolated PostgreSQL',()=>{
     await expect(s.transition('old-closed-draft','submit',0,scope,admin)).rejects.toMatchObject({response:{code:'FLOCK_ALREADY_CLOSED'}});
     await s.transition('old-closed-draft','cancel',0,scope,admin);
   });
-  it('serializes close posting with ordinary creation and preserves the other close draft as a blocker',async()=>{
+  it('accepts one concurrent close intent, replays its receipt and releases the flock on cancellation',async()=>{
+    await baseline();
+    await post(await create({kind:'CULL',flockNo:'FA',quantity:100,positionCode:'HOLD'}));
+    const intent={kind:'CLOSE',flockNo:'FA',expectedVersion:1,sourceKey:'same-close'};
+    const [first,replay]=await Promise.all([create(intent),create(intent)]);
+    expect(replay.id).toBe(first.id);
+    await expect(create({...intent,reason:'another declaration'})).rejects.toThrow('幂等');
+    expect(await ds.query('SELECT action FROM brd_flock_document_audits WHERE document_id=$1',[first.id])).toEqual([{action:'CREATE'}]);
+    await s.transition(first.id,'cancel',0,scope,admin);
+    const contenders=await Promise.allSettled(['close-1','close-2'].map(sourceKey=>create({...intent,sourceKey})));
+    const winners=contenders.filter(r=>r.status==='fulfilled');
+    expect(winners).toHaveLength(1);
+    const winner=winners[0].value;
+    expect(contenders.find(r=>r.status==='rejected')).toMatchObject({reason:{response:{code:'FLOCK_CLOSE_DUPLICATE',existingDocumentId:winner.id}}});
+    const receipt=await post(winner);
+    expect(await s.transition(winner.id,'post',2,scope,admin)).toMatchObject({id:receipt.id,status:'POSTED'});
+    expect(await create({...intent,sourceKey:winner.source_key})).toMatchObject({id:receipt.id,status:'POSTED'});
+    expect(await ds.query("SELECT action FROM brd_flock_document_audits WHERE document_id=$1 AND action='POST'",[winner.id])).toHaveLength(1);
+  });
+  it('distinguishes an earlier stay in the same house and validates the closing date and active flock',async()=>{
+    await baseline();
+    const [first]=await s.occupancies(scope);
+    await clean('HA2');
+    await post(await create({kind:'TRANSFER',flockNo:'FA',targetHouseCode:'HA2',businessDate:'2026-11-11'}));
+    await post(await create({kind:'CLEAN_START',expectedHouseVersion:1,businessDate:'2026-11-12'}));
+    await post(await create({kind:'CLEAN_ACCEPT',expectedHouseVersion:2,businessDate:'2026-11-12'}));
+    await post(await create({kind:'TRANSFER',flockNo:'FA',houseCode:'HA2',targetHouseCode:'HA',expectedVersion:1,businessDate:'2026-11-13'}));
+    await post(await create({kind:'CULL',flockNo:'FA',quantity:100,positionCode:'HOLD',expectedVersion:2,businessDate:'2026-11-14'}));
+    const [current]=await s.occupancies(scope);
+    const preview=(id:string,date:string)=>readFlockClosePreview(ds.manager,scope,id,date,'CONFIRMED_ZERO');
+    expect(await preview(first.occupancy_id,'2026-11-10')).toMatchObject({quantity:null,balanceVersion:null,createBlockers:['FLOCK_OCCUPANCY_REQUIRED']});
+    const intent={kind:'CLOSE',flockNo:'FA',expectedVersion:3};
+    for (const [businessDate,code] of [['2026-11-09','FLOCK_CLOSE_BEFORE_BASELINE'],['2026-11-10','FLOCK_OCCUPANCY_REQUIRED'],
+      ['2026-11-13','FLOCK_CLOSE_BEFORE_LAST_EVENT']]) {
+      await expect(create({...intent,businessDate})).rejects.toMatchObject({response:{code}});
+      expect((await preview(current.occupancy_id,businessDate)).createBlockers).toEqual([code]);
+    }
+    expect((await preview(current.occupancy_id,'2026-11-14')).createBlockers).toEqual([]);
+    const d=await create({...intent,businessDate:'2026-11-14'});
+    expect(d.payload.originalOccupancyId).toBe(current.occupancy_id);
+    await ds.query("UPDATE brd_flocks SET status='INACTIVE' WHERE flock_no='FA'");
+    await expect(s.transition(d.id,'submit',0,scope,admin)).rejects.toMatchObject({response:{code:'FLOCK_OWNERSHIP_CHANGED'}});
+    expect(await preview(current.occupancy_id,'2026-11-14')).toMatchObject({quantity:null,balanceVersion:null,createBlockers:['FLOCK_OWNERSHIP_CHANGED']});
+    await s.transition(d.id,'cancel',0,scope,admin);
+  });
+  it.each(['submit','approve','post'] as const)('rejects a changed balance version at close %s and keeps cancellation available',async(action)=>{
+    await baseline();
+    await post(await create({kind:'CULL',flockNo:'FA',quantity:100,positionCode:'HOLD'}));
+    const d=await create({kind:'CLOSE',flockNo:'FA',expectedVersion:1});
+    let version=d.version;
+    if (action!=='submit') version=(await s.transition(d.id,'submit',version,scope,admin)).version;
+    if (action==='post') version=(await s.transition(d.id,'approve',version,scope,approver)).version;
+    const [held]=await s.held(scope);
+    await post(await create({kind:'SELL_HELD',flockNo:'FA',heldId:held.id,quantity:1,expectedVersion:1,expectedHeldVersion:0,
+      customerCode:'CUST',currencyCode:'CNY',unitPrice:1,receiver:'customer-witness',salesRef:'sale'}));
+    const actor=action==='approve'?approver:admin;
+    expect(await readFlockActionEligibility(ds.manager,d.id,scope,actor)).toMatchObject({nextAction:action,blockers:['FLOCK_STALE_BALANCE']});
+    expect((await searchFlockDocuments(ds.manager,scope,{action,kind:'CLOSE'},actor)).items)
+      .toMatchObject([{id:d.id,blockers:['FLOCK_STALE_BALANCE']}]);
+    await expect(s.transition(d.id,action,version,scope,actor)).rejects.toMatchObject({response:{code:'FLOCK_STALE_BALANCE'}});
+    expect(await s.transition(d.id,'cancel',version,scope,admin)).toMatchObject({status:'CANCELLED'});
+    expect(await bal()).toMatchObject({quantity:0,version:2,closed_on:null});
+  });
+  it('separates future posting and past-period authorization from draft and review eligibility',async()=>{
+    await ds.query("UPDATE brd_flocks SET current_qty=0 WHERE flock_no='FA'");
+    const old='2026-10-20';
+    const history=(key:string)=>create({kind:'HISTORY_AUTH',flockNo:'FA',periodFrom:old,periodTo:old,authorizedSourceKey:key});
+    await post(await history('old-opening'));
+    await post(await create({kind:'BASELINE',sourceKey:'old-opening',flockNo:'FA',businessDate:old,quantity:0,expectedLegacyQty:0}));
+    const [occ]=await s.occupancies(scope);
+    const preview=(day:string)=>readFlockClosePreview(ds.manager,scope,occ.occupancy_id,day,'CONFIRMED_ZERO');
+    const future='2026-11-18';
+    expect(await preview(future)).toMatchObject({quantity:0,balanceVersion:0,createBlockers:[],postCheck:{status:'blocked',reasons:['FLOCK_FUTURE_DATE']}});
+    const planned=await create({kind:'CLOSE',flockNo:'FA',businessDate:future});
+    await expect(post(planned)).rejects.toMatchObject({response:{code:'FLOCK_FUTURE_DATE'}});
+    await s.transition(planned.id,'cancel',2,scope,admin);
+    expect(await preview(old)).toMatchObject({createBlockers:[],postCheck:{status:'blocked',reasons:['FLOCK_CLOSE_PERIOD_AUTH_REQUIRED']}});
+    const d=await create({kind:'CLOSE',flockNo:'FA',businessDate:old});
+    const review=(actor:FlockActor)=>readFlockActionEligibility(ds.manager,d.id,scope,actor);
+    expect(await review(admin)).toMatchObject({nextAction:'submit',blockers:[],periodAuthorizationRequired:true,
+      postCheck:{status:'blocked',reasons:['FLOCK_CLOSE_PERIOD_AUTH_REQUIRED']}});
+    await s.transition(d.id,'submit',0,scope,admin);
+    expect(await review(approver)).toMatchObject({nextAction:'approve',blockers:[],periodAuthorizationRequired:true});
+    await s.transition(d.id,'approve',1,scope,approver);
+    await post(await history('different-close-source'));
+    const auth=await history(d.source_key);
+    expect(auth.payload.authorizedCloseDocumentId).toBe(d.id);
+    await expect(s.transition(d.id,'post',2,scope,admin)).rejects.toMatchObject({response:{code:'FLOCK_CLOSE_PERIOD_AUTH_REQUIRED'}});
+    await post(auth);
+    expect(await review(admin)).toMatchObject({nextAction:'post',blockers:[],periodAuthorizationRequired:false,postCheck:{status:'clear',reasons:[]}});
+    await s.transition(d.id,'post',2,scope,admin);
+  });
+  it('serializes close posting with ordinary creation and refuses a second approved-stage close intent',async()=>{
     await baseline();
     await post(await create({kind:'CULL',flockNo:'FA',quantity:100,positionCode:'P1',businessDate:'2026-11-11'}));
     const close=await create({kind:'CLOSE',flockNo:'FA',expectedVersion:1,businessDate:'2026-11-11'});
     await s.transition(close.id,'submit',0,scope,admin);
     await s.transition(close.id,'approve',1,scope,approver);
-    const other=await create({kind:'CLOSE',flockNo:'FA',expectedVersion:1,businessDate:'2026-11-11'});
-    await expect(s.transition(close.id,'post',2,scope,admin)).rejects.toMatchObject({response:{code:'FLOCK_OPEN_DOCUMENTS'}});
-    await s.transition(other.id,'cancel',0,scope,admin);
+    await expect(create({kind:'CLOSE',flockNo:'FA',expectedVersion:1,businessDate:'2026-11-11'}))
+      .rejects.toMatchObject({response:{code:'FLOCK_CLOSE_DUPLICATE',existingDocumentId:close.id}});
 
     const [closing,creating]=await Promise.allSettled([
       s.transition(close.id,'post',2,scope,admin),

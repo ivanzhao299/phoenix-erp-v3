@@ -5,7 +5,7 @@ import { MenuGuard, RequireMenu } from '../../common/guards/menu.guard';
 import { DataScopeGuard } from '../org/guards/data-scope.guard';
 import { deriveOrgScope } from './farm.service';
 import { readFlockCycle, readFlockCycleCare } from './flock-cycle';
-import { FlockActor } from './flock-lifecycle-access';
+import { FlockActor, hasFlockSpecialPermission } from './flock-lifecycle-access';
 import { FlockLifecycleService } from './flock-lifecycle.service';
 import {
   FlockSearchInput, readFlockActionEligibility, readFlockClosePreview, readFlockDeliveryBlockers,
@@ -37,7 +37,7 @@ export class FlockLifecycleController {
   }
   @Get('occupancies/:id/close-preview')
   async closePreview(@Param('id') id: string, @Query('businessDate') date: string, @Query('finalProductionStatus') production: string, @Req() req: any) {
-    return {code:200,data:await readFlockClosePreview(this.db,deriveOrgScope(req),id,date,production)};
+    return {code:200,data:await readFlockClosePreview(this.db,deriveOrgScope(req),id,date,production,hasFlockSpecialPermission(this.actor(req),'CLOSE'))};
   }
   @Get('reports') async reports(@Req() req:any){return {code:200,data:await this.service.reports(deriveOrgScope(req))};}
   @Get('reports/missing-shifts')

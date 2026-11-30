@@ -43,7 +43,7 @@ export function lifecycleBase(mobile: boolean) {
   return mobile ? '/mobile/flock-lifecycle' : '/breeding/flock-lifecycle';
 }
 
-export const formQueryKeys = ['kind', 'formHouseCode', 'date', 'dailyLogId', 'shift', 'flockId', 'formFlockNo', 'heldId', 'documentId', 'occupancyId'] as const;
+export const formQueryKeys = ['kind', 'formHouseCode', 'date', 'dailyLogId', 'shift', 'flockId', 'formFlockNo', 'heldId', 'documentId', 'occupancyId', 'finalProductionStatus'] as const;
 export const listFilterKeys = [
   'companyCode', 'farmCode', 'siteCode', 'houseCode', 'sourceHouseCode', 'targetHouseCode',
   'flockNo', 'customerCode', 'dateFrom', 'dateTo', 'status', 'id', 'mine',
@@ -92,6 +92,8 @@ export type LifecycleDocument = LifecycleRow & {
   business_date: string;
   payload: LifecycleRow;
   blockers?: string[];
+  periodAuthorizationRequired?: boolean;
+  postCheck?: { status: 'blocked' | 'clear' | 'pending'; reasons: string[] };
   nextAction?: LifecycleAction | null;
   allowedActions?: LifecycleAction[];
   breed_confirmation_required?: boolean;

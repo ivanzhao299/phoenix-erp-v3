@@ -82,7 +82,7 @@ export interface ApiError extends Error {
   subcode?: AuthSubcode;
   errors?: string[];
   businessCode?: string;
-  details?: Partial<Record<'gradeCode'|'dailyLogId'|'remaining'|'currentVersion'|'documentNo'|'blockingDocumentNo', string | number>>;
+  details?: Partial<Record<'gradeCode'|'dailyLogId'|'remaining'|'currentVersion'|'documentNo'|'blockingDocumentNo'|'existingDocumentId', string | number>>;
 }
 
 function makeError(message: string, status?: number, code?: ApiError['code'], subcode?: AuthSubcode, silent?: boolean, errors?: string[]): ApiError {
@@ -232,7 +232,7 @@ async function request<T = unknown>(
     const error = makeError(message, res.status, res.status >= 500 ? 'SERVER' : undefined, undefined, silent, validationErrors);
     if (typeof err.code === 'string') error.businessCode = err.code;
     error.details = {};
-    for (const field of ['gradeCode','dailyLogId','remaining','currentVersion','documentNo','blockingDocumentNo'] as const) {
+    for (const field of ['gradeCode','dailyLogId','remaining','currentVersion','documentNo','blockingDocumentNo','existingDocumentId'] as const) {
       const value = err[field];
       if (typeof value === 'number' || typeof value === 'string') error.details[field] = value;
     }

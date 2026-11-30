@@ -569,7 +569,7 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     const [balance]=await db.query("SELECT version FROM brd_flock_balances WHERE flock_no='FLOCK-A'");
     const cull=await approvedFlockDocument({kind:'CULL',quantity:1000,positionCode:'HOLD-A',expectedVersion:balance.version});
     await lifecycle(1,'post',`/documents/${cull.id}/post`).send({version:cull.version}).expect(201);
-    const close=await approvedFlockDocument({kind:'CLOSE',expectedVersion:balance.version+1,
+    const close=await approvedFlockDocument({kind:'CLOSE',expectedVersion:balance.version+1,houseVacatedConfirmed:true,
       finalProductionStatus:singaporeBusinessDate()===day?'REPORTED':'CONFIRMED_ZERO'});
     const closeAction=()=>lifecycle(1,'post',`/documents/${close.id}/post`).send({version:close.version});
     await blockers(6).expect(404);

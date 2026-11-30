@@ -31,6 +31,7 @@ export interface FlockLifecycleFormContext {
   heldId?: string;
   documentId?: string;
   occupancyId?: string;
+  finalProductionStatus?: string;
 }
 
 export const flockSpecialMenus: Partial<Record<FlockLifecycleKind, string>> = {
@@ -71,7 +72,7 @@ export const flockEntryHint: Record<string, string> = {
 
 export function flockFormIdentity(context: FlockLifecycleFormContext): string {
   return JSON.stringify([context.kind, context.houseCode, context.date, context.dailyLogId, context.shift,
-    context.flockNo, context.flockId, context.heldId, context.documentId, context.occupancyId]);
+    context.flockNo, context.flockId, context.heldId, context.documentId, context.occupancyId, ...(context.finalProductionStatus ? [context.finalProductionStatus] : [])]);
 }
 
 function scopeValues(value: unknown) {

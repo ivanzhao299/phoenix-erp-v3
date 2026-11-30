@@ -29,6 +29,7 @@ export interface FlockLifecycleInput {
   currencyCode: string;
   unitPrice: string;
   finalProductionStatus: string;
+  houseVacatedConfirmed: boolean;
   reason: string;
   responsible: string;
   grades: Record<string, string>;
@@ -38,7 +39,7 @@ export interface FlockLifecycleInput {
   evidence: string[];
 }
 
-type TextField = Exclude<keyof FlockLifecycleInput, 'grades' | 'evidence' | 'reportHash'>;
+type TextField = Exclude<keyof FlockLifecycleInput, 'grades' | 'evidence' | 'reportHash' | 'houseVacatedConfirmed'>;
 const formLabelKey = (name: string) => 'flockForm.' + name;
 
 interface Props {
@@ -103,7 +104,11 @@ export function FlockLifecycleFields({ kind, value, edit, setSourceKind, origina
       {text('unitPrice', true, 'number', { min: '0.000001', step: '0.000001', max: '999999999', hint: 'unitPriceScale' })}
       {text('salesRef')}{text('receiver')}
     </>,
-    CLOSE: dict('finalProductionStatus', 'BRD_FINAL_PRODUCTION_CONFIRM', false),
+    CLOSE: <label className={css.confirmVacated}>
+      <input type="checkbox" required checked={value.houseVacatedConfirmed}
+        onChange={event => edit('houseVacatedConfirmed', event.target.checked)} />
+      {t('breeding.lifecycleWorkspace.vacatedStatement')}
+    </label>,
     REVERSE: <>
       {dict('replacementKind', 'BRD_LIFECYCLE_KIND', true, flockReverseKinds)}
       {value.replacementKind && text('replacementQuantity', true, 'number', { min: value.replacementKind === 'ADJUST' ? undefined : '0', step: '1' })}

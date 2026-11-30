@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import Link from "next/link";
 import { ArrowLeft, ClipboardCheck } from "lucide-react";
 import { FlockLifecycleFields, type FlockLifecycleInput } from "./FlockLifecycleFields";
 import {
@@ -11,7 +12,9 @@ import {
   type FlockLifecycleKind, type FlockRow, type PendingFlockCreate,
 } from "./flock-lifecycle-form";
 import css from "./FlockLifecycleForm.module.css";
-import { documentIdPattern } from "./breeding/flock-lifecycle-workspace";
+import { ClosePreviewPanel, useClosePreview } from "./breeding/FlockClosePreview";
+import { useLifecycleLabels } from "./breeding/flock-lifecycle-workspace-labels";
+import { documentIdPattern, lifecycleBase } from "./breeding/flock-lifecycle-workspace";
 import FlockBreedConfirmation from "@/components/breeding/FlockBreedConfirmation";
 import { DrawerV2, ModalV2, ConfirmDialogV2 } from "@/components/design-system";
 import { AttachmentUploader } from "@/components/design-system/forms/AttachmentUploader";
@@ -75,7 +78,7 @@ const emptyInput: FlockLifecycleInput = {
   actual: "", sourceKind: "SUPPLIER", sourceCode: "", sourceFarmCode: "", sourceReceipt: "", breedCode: "",
   placementAge: "", plannedEliminationDate: "", targetHouseCode: "", positionCode: "", salesRef: "",
   disposalMethod: "", receiver: "", differenceReceipt: "", replacementKind: "", replacementQuantity: "",
-  customerCode: "", currencyCode: "", unitPrice: "", finalProductionStatus: "REPORTED",
+  customerCode: "", currencyCode: "", unitPrice: "", finalProductionStatus: "REPORTED", houseVacatedConfirmed: false,
   reason: "", responsible: "", grades: {}, feed: "", water: "", notes: "", evidence: [],
 };
 
@@ -156,6 +159,8 @@ function TaskContainer({ kind, title, mobile, onClose, footer, closeDisabled, ch
 
 function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & { owner: string; kind: FlockLifecycleKind }) {
   const { t, lang } = useLanguage();
+  const { blockerLabel, label } = useLifecycleLabels();
+  const canOpenWorkbench = usePermission("MENU_PROD_INBOUND").canView;
   const formId = useId();
   const identity = flockFormIdentity(context);
   const archived = getDraft(owner, identity);
@@ -165,6 +170,7 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
   const [breed, setBreed] = useState(false);
   const [breedReceipt, setBreedReceipt] = useState("");
   const [feedback, setFeedback] = useState("");
+  const [existingId, setExistingId] = useState("");
   const [pending, setPending] = useState<PendingFlockCreate | null>(() => loadFlockCreate(owner, identity));
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -201,7 +207,7 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
   const flockNo = str(originalRow?.flock_no ?? heldRow?.flock_no ?? oldFlock?.flock_no ?? occupancy?.flock_no);
   const breedStatus = useResource<{ status: string }>(kind === "BASELINE" && oldFlock && flockNo && !pending
     ? endpoint + "/flocks/" + encodeURIComponent(flockNo) + "/breed-confirmation" : "");
-  const needsBalance = Boolean(flockNo && !noFlockKinds.includes(kind) && !["BASELINE", "HISTORY_AUTH"].includes(kind));
+  const needsBalance = Boolean(flockNo && !noFlockKinds.includes(kind) && !["BASELINE", "HISTORY_AUTH", "CLOSE"].includes(kind));
   const balances = useResource<FlockRow[]>(needsBalance ? endpoint + "/balances" : "");
   const balance = balances.data?.find(row => row.flock_no === flockNo);
   const reports = useResource<SearchRows>(["REPORT_CORRECTION", "CLOSE"].includes(kind) && validHouseDay
@@ -224,14 +230,12 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
   const reportBound = Boolean(chosenReport || supplement || supplementShift);
   const reportHash = chosenReport ? str(chosenReport.report_hash) : supplement ? "ABSENT" : undefined;
   const reportChanged = Boolean(reportHash && edited?.reportHash && reportHash !== edited.reportHash);
-  const closeChecks = useResource<FlockRow[]>(kind === "CLOSE" && occupancy && day
-    ? endpoint + "/occupancies/" + encodeURIComponent(str(occupancy.occupancy_id)) + "/close-blockers?" + flockFormParams({ businessDate: day }) : "");
   const impacted = useResource<OriginalDocument>(kind === "HISTORY_AUTH" && originalRow?.kind === "REVERSE" && originalRow.payload?.originalDocumentId
     ? endpoint + "/documents/" + encodeURIComponent(str(originalRow.payload.originalDocumentId)) : "");
-  const input = edited ?? originalInput(chosenReport);
-  const closePreview = useResource<{ blockers: string[] }>(kind === "CLOSE" && occupancy && day
-    ? endpoint + "/occupancies/" + encodeURIComponent(str(occupancy.occupancy_id)) + "/close-preview?"
-      + flockFormParams({ businessDate: day, finalProductionStatus: input.finalProductionStatus }) : "");
+  const input = edited ?? (kind === "CLOSE"
+    ? { ...emptyInput, finalProductionStatus: context.finalProductionStatus ?? emptyInput.finalProductionStatus }
+    : originalInput(chosenReport));
+  const closeChecks = useClosePreview(kind === "CLOSE" ? str(occupancy?.occupancy_id) : "", day, input.finalProductionStatus);
   const delivery = useResource<{ blocked: boolean; reason: string | null }>(kind === "SELL_HELD" && heldRow && day
     ? endpoint + "/held/" + encodeURIComponent(selection.heldId) + "/delivery-blockers?" + flockFormParams({ businessDate: day }) : "");
   const dirty = Boolean(edited);
@@ -294,6 +298,7 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
       setEdited(undefined);
       setFeedback("");
       setBreedReceipt("");
+      setExistingId("");
     };
     if (dirty) setConfirm(() => run);
     else run();
@@ -327,9 +332,7 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
   const originalInvalid = originalRow && (kind === "REVERSE"
     ? originalRow.status !== "POSTED" || !flockReverseKinds.includes(originalRow.kind) || !originalEvent
     : ["POSTED", "CANCELLED"].includes(originalRow.status) || originalRow.kind === "HISTORY_AUTH" || !originalRow.source_key);
-  const closeHasEggs = reportRows.some(row => ["eggs_produced", "dirty_eggs", "broken_eggs"].some(key => Number(row[key] ?? 0) > 0)
-    || Object.values((row.eggs_by_grade ?? {}) as FlockRow).some(value => Number(value) > 0));
-  const resources = [houses, held, original, occupancies, archiveFlocks, balances, reports, closeChecks, impacted];
+  const resources = [houses, held, original, occupancies, archiveFlocks, balances, ...(kind === "CLOSE" ? [] : [reports]), impacted];
   const loading = resources.some(r => r.loading);
   const resourceProblems = resources.filter(r => r.error);
   const hardErrors = [
@@ -362,7 +365,6 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
     kind === "HISTORY_AUTH" && day && day.slice(0, 7) !== monthStart.slice(0, 7) ? "flockForm.authorizationDate" : "",
     kind === "REVERSE" && originalRow?.reversal?.already_reversed ? "flockForm.alreadyReversed" : "",
     kind === "REVERSE" && reverseEffect !== 0 && originalRow?.reversal?.reclassify_without_changing_quantity ? "flockForm.reverseTransferBlocked" : "",
-    kind === "CLOSE" && input.finalProductionStatus === "CONFIRMED_ZERO" && closeHasEggs ? "flockForm.zeroDenied" : "",
   ].filter(Boolean);
   const requireEvidence = flockEvidenceKinds.includes(kind);
 
@@ -371,6 +373,7 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
     sending.current = true;
     setBusy(true);
     setFeedback("");
+    setExistingId("");
     let receipt: FlockLifecycleDocument;
     try {
       const { data } = await request<{ data: FlockLifecycleDocument }>(endpoint + "/documents",
@@ -380,12 +383,19 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
     } catch (caught) {
       if (!mounted.current) return;
       const error = caught as ApiError;
-      if (!recovering && error.status && [400, 404, 422].includes(error.status)) {
+      const closeRejected = kind === "CLOSE" && error.status && [400, 404, 409, 422].includes(error.status);
+      if (closeRejected || !recovering && error.status && [400, 404, 422].includes(error.status)) {
         clearFlockCreate(packet);
         setPending(null);
+        if (closeRejected) {
+          closeChecks.preview.reload();
+          const existing = error.details?.existingDocumentId;
+          if (error.businessCode === "FLOCK_CLOSE_DUPLICATE" && typeof existing === "string" && documentIdPattern.test(existing)) setExistingId(existing);
+        }
       }
       const businessKey = error.businessCode ? "breeding.lifecycleWorkspace." + error.businessCode : "";
-      setFeedback(businessKey ? t(businessKey, error.message || t("flockForm.requestError"))
+      setFeedback(kind === "CLOSE" ? error.businessCode ? blockerLabel(error.businessCode) : label("closeCheckFailed")
+        : businessKey ? t(businessKey, error.message || t("flockForm.requestError"))
         : error.message || t("flockForm.requestError"));
       return;
     } finally {
@@ -453,7 +463,9 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
           customerCode: input.customerCode, currencyCode: input.currencyCode, salesRef: input.salesRef.trim(), receiver: input.receiver.trim() });
         break;
       case "CLOSE":
+        body.expectedVersion = closeChecks.data?.balanceVersion;
         body.finalProductionStatus = input.finalProductionStatus;
+        body.houseVacatedConfirmed = input.houseVacatedConfirmed;
         break;
       case "REVERSE":
         if (!originalRow || replacement === null || input.replacementKind && input.replacementKind !== "ADJUST" && replacement < 0) {
@@ -479,6 +491,7 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
       }
       case "HISTORY_AUTH":
         if (!originalRow || !periodDay || periodDay >= monthStart) { setFeedback(t("flockForm.currentPeriod")); return; }
+        if (originalRow.kind === "CLOSE") body.originalDocumentId = originalRow.id;
         Object.assign(body, { periodFrom: periodDay, periodTo: periodDay, authorizedSourceKey: originalRow.source_key });
         break;
     }
@@ -495,7 +508,9 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
 
   const missingIdentity = needsOriginal ? !originalRow : kind === "SELL_HELD" ? !heldRow : !house || (!noFlockKinds.includes(kind) && !flockNo);
   const canSubmit = !loading && !resourceProblems.length && !hardErrors.length && !missingIdentity && !uploading
-    && (kind !== "REPORT_CORRECTION" || reportBound);
+    && (kind !== "REPORT_CORRECTION" || reportBound)
+    && (kind !== "CLOSE" || Boolean(closeChecks.canDraft && input.houseVacatedConfirmed === true
+      && input.reason.trim() && input.responsible.trim() && input.evidence.length));
   const renderFacts = (items: Array<[string, ReactNode]>) => <dl className={css.facts}>{items.map(([label, value]) =>
     <div key={label}><dt>{t(formLabelKey(label))}</dt><dd>{value ?? "—"}</dd></div>)}</dl>;
   const pendingHouse = pending && houses.data?.find(row => row.house_code === pending.houseCode && row.company_code === pending.companyCode);
@@ -516,6 +531,7 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
       footer={footer} closeDisabled={busy || uploading}>
       <div className={css.content}>
         {feedback && <p className={css.error} ref={feedbackRef} tabIndex={-1} role="alert">{feedback}</p>}
+        {existingId && <Link href={lifecycleBase(Boolean(mobile)) + "/turnaround?doc=" + encodeURIComponent(existingId)}>{label("openOriginal")}</Link>}
         {pending ? <section aria-live="polite" className={css.callout}>
           <p>{t(busy ? "flockForm.saving" : "flockForm.pendingExplanation")}</p>
           <p>{t("flockForm.house")} <strong>{pending.houseCode}</strong></p>
@@ -624,28 +640,18 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
             ["originalDocument", originalRow.id], ["affectedDate", dayLabel(periodDay)], ["originalEvent", t(formLabelKey("title." + originalRow.kind))],
           ])}
           {kind === "HISTORY_AUTH" && <p className={css.callout}>{t("flockForm.authorizationBinding")}</p>}
-          {kind === "CLOSE" && occupancy && <fieldset className={css.fieldset}>
+          {kind === "CLOSE" && occupancy && <fieldset className={css.fieldset} disabled={uploading}>
             <legend>{t("flockForm.closeChecklist")}</legend>
-            <ul className={css.checklist}>
-              <li>{t(expected === 0 ? "flockForm.zeroBalance" : "flockForm.balanceNotZero")}</li>
-              <li>{t("flockForm.productionCheck")} {reportRows.length ? reportRows.map(row => shiftName(row.shift)).join(" / ") : t("flockForm.noReports")}</li>
-              {!!(closeChecks.data?.length) ? closeChecks.data?.map(row => <li key={str(row.reference) + str(row.reason)}>
-                {row.reason === "OTHER_SCOPE_REVIEW" ? t("flockForm.otherScopeReview")
-                  : t(formLabelKey("close." + str(row.reason)), str(row.reason)) + " · " + str(row.reference)}
-              </li>) : closeChecks.data && <li>{t("flockForm.handoverClear")}</li>}
-              {closePreview.data ? (closePreview.data.blockers.length
-                ? closePreview.data.blockers.map(reason => <li key={reason}>
-                  {t(formLabelKey("close." + reason), t("flockForm.close.FLOCK_CLOSE_REVIEW_REQUIRED"))}
-                </li>) : <li>{t("flockForm.closePreviewClear")}</li>)
-                : <li>{t(closePreview.loading ? "flockForm.loading" : "flockForm.careAndOpenDocuments")}</li>}
-            </ul>
-            <button type="button" className={css.inlineButton} onClick={() => {
-              closeChecks.refresh(); closePreview.refresh(); reports.refresh(); balances.refresh();
-            }}>
-              {t("flockForm.refreshChecks")}
-            </button>
+            <p>{label("closeEffect")}</p>
+            {closeChecks.canDraft && Array.isArray(reports.data?.items) && <p>{t("flockForm.productionCheck")} · {reportRows.length
+              ? reportRows.map(row => shiftName(row.shift)).join(" / ") : t("flockForm.noReports")}</p>}
+            {closeChecks.canDraft && reports.error && <p role="alert">{label("closeCheckFailed")}</p>}
+            <ClosePreviewPanel checks={closeChecks} onRefresh={reports.refresh} production={input.finalProductionStatus}
+              setProduction={value => edit("finalProductionStatus", value)} day={day} mobile={Boolean(mobile)}
+              houseCode={houseCode} flockNo={flockNo} occupancyId={str(occupancy.occupancy_id)}
+              canCreateDisposition canOpenWorkbench={canOpenWorkbench} />
           </fieldset>}
-          {!missingIdentity && (kind !== "REPORT_CORRECTION" || reportBound) && <>
+          {!missingIdentity && (kind !== "REPORT_CORRECTION" || reportBound) && (kind !== "CLOSE" || closeChecks.canDraft) && <>
             <FlockLifecycleFields kind={kind} value={input} edit={edit}
               setSourceKind={value => setEdited({ ...input, sourceKind: value, sourceCode: "", sourceFarmCode: "", sourceReceipt: "" })}
               originalReport={chosenReport} transferTargets={targets} originalHeldId={str(originalEvent?.held_id)} />

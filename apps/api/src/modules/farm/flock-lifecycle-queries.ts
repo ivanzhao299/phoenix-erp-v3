@@ -10,6 +10,9 @@ import {
   FLOCK_DOCUMENT_KINDS, assertFlockCloseReadiness, assertFlockEvidence, assertNoHealthPending, assertOrdinaryFlockState, flockBusinessDate,
   flockReportSnapshotColumns, isOrdinaryFlockAction, reportHash,
 } from './flock-lifecycle.service';
+import {
+  ClosePosition, closeBalanceBlocker, closeIdentityBlocker, closePeriodBlocker, closePositionSql, unfinishedClose,
+} from './flock-close';
 import { assertHouseReadyForEntry } from './flock-house-turnaround';
 import { assertFlockTransferSource } from './flock-transfer-source';
 import { resolveHouseCapacity } from './house-capacity';
@@ -189,7 +192,7 @@ const summaryPayload = `jsonb_strip_nulls(jsonb_build_object(
   'disposalMethod',d.payload->'disposalMethod','positionCode',d.payload->'positionCode',
   'customerCode',d.payload->'customerCode','currencyCode',d.payload->'currencyCode','unitPrice',d.payload->'unitPrice',
   'heldId',d.payload->'heldId','originalDocumentId',d.payload->'originalDocumentId','dailyLogId',d.payload->'dailyLogId',
-  'originalOccupancyId',d.payload->'originalOccupancyId','periodFrom',d.payload->'periodFrom','periodTo',d.payload->'periodTo'
+  'houseVacatedConfirmed',d.payload->'houseVacatedConfirmed','originalOccupancyId',d.payload->'originalOccupancyId','periodFrom',d.payload->'periodFrom','periodTo',d.payload->'periodTo'
 ))`;
 
 const breedConfirmationRequired = `CASE WHEN d.kind='BASELINE' AND d.status IN ('DRAFT','SUBMITTED','APPROVED') THEN NOT EXISTS(
@@ -222,6 +225,7 @@ type ActionFacts = {
   balance_quantity: number | null;
   balance_version: number | null;
   balance_closed_on: string | null;
+  close_position: ClosePosition | null;
 };
 
 function balanceMatchesSource(row: ActionFacts) {
@@ -230,6 +234,13 @@ function balanceMatchesSource(row: ActionFacts) {
 }
 
 function rowBlockers(row: ActionFacts, action: PendingFlockAction) {
+  if (row.kind === 'CLOSE') {
+    const identity = closeIdentityBlocker(row.close_position, row, row.payload.originalOccupancyId ?? '');
+    if (identity) return [identity];
+    const balance = closeBalanceBlocker(row.close_position!, row.business_date, row.payload);
+    if (balance) return [balance];
+    return action === 'post' && row.business_date > row.today ? ['FLOCK_FUTURE_DATE'] : [];
+  }
   const directPosition = isOrdinaryFlockAction(row.kind) || row.kind === 'BASELINE';
   // Ordinary operations cannot use the quantity, date or status of a balance in another house.
   if (directPosition && row.balance_version !== null && !balanceMatchesSource(row)) {
@@ -269,12 +280,12 @@ function rowBlockers(row: ActionFacts, action: PendingFlockAction) {
     if (['MORTALITY','CULL'].includes(row.kind) && typeof row.payload.quantity === 'number' && row.payload.quantity > row.balance_quantity) {
       blockers.push('FLOCK_LOSS_EXCEEDS_BALANCE');
     }
-    if (row.kind === 'CLOSE' && row.balance_quantity !== 0) blockers.push('FLOCK_CLOSE_NONZERO_BALANCE');
   }
   return [...new Set(blockers)];
 }
 
 const actionJoins = `
+  LEFT JOIN (${closePositionSql}) close_position ON d.kind='CLOSE' AND close_position.flock_no=d.flock_no
   LEFT JOIN brd_flock_balances balance ON balance.flock_no=d.flock_no
   LEFT JOIN (${scopedHouses}) source_house ON source_house.house_code=d.house_code
   LEFT JOIN (${scopedHouses}) target_house ON target_house.house_code=CASE WHEN d.kind='ADMIT' THEN d.house_code ELSE d.payload->>'targetHouseCode' END
@@ -282,6 +293,7 @@ const actionJoins = `
 `;
 
 const actionColumns = `(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Singapore')::date::text AS today,
+  to_jsonb(close_position) AS close_position,
   source_house.status='ACTIVE' AND source_house.farm_status='ACTIVE' AS active_source,
   target_house.status='ACTIVE' AND target_house.farm_status='ACTIVE' AS active_target,
   target_house.capacity AS target_base_capacity,target_house.max_capacity AS target_max_capacity,target_state.state AS target_state,
@@ -385,7 +397,7 @@ export async function searchFlockDocuments(db: EntityManager, scope: OrgScope, i
     if (!inboxActor) return {...row,target_capacity:targetCapacity};
     const facts = withTargetCapacity({...row, payload: {...row.payload, expectedVersion: expected_version}});
     const {today, active_source, active_target, target_state, balance_house, balance_farm, balance_company, balance_site,
-      balance_quantity, balance_version, balance_closed_on, target_capacity, ...item} = facts;
+      balance_quantity, balance_version, balance_closed_on, close_position: _closePosition, target_capacity, ...item} = facts;
     const nextAction = pendingAction(row.status);
     return {...item, payload: row.payload, nextAction, target_capacity:targetCapacity,
       blockers: nextAction ? rowBlockers(facts, nextAction) : []};
@@ -417,12 +429,27 @@ export async function readFlockActionEligibility(db: EntityManager, id: string, 
     else if (nextAction === 'approve' && actor.id === row.created_by) blockers.push('FLOCK_SELF_APPROVAL');
     else {
       blockers.push(...rowBlockers(row, nextAction).filter(code => code !== 'FLOCK_HOUSE_ENTRY_NOT_READY'));
-      if (!blockers.includes('FLOCK_OWNERSHIP_CHANGED')) blockers.push(...await detailedBlockers(db, row, nextAction, scope));
+      if (!blockers.includes('FLOCK_OWNERSHIP_CHANGED')) blockers.push(...await detailedBlockers(db, row, nextAction));
+    }
+  }
+  let closeStage;
+  if (row.kind === 'CLOSE' && nextAction && row.source_matches && row.target_in_scope) {
+    const position = row.close_position;
+    const identity = closeIdentityBlocker(position, row, row.payload.originalOccupancyId ?? '');
+    if (!identity && position) {
+      const period = await closePeriodBlocker(db,row.business_date,row.today,row.id);
+      const current = closeBalanceBlocker(position,row.business_date,row.payload);
+      const postCheck = current || !hasFlockSpecialPermission(actor, 'CLOSE') ? {status:'pending',reasons:period ? [period] : []}
+        : await closePostCheck(db,row,row.business_date,row.payload.finalProductionStatus,position.occupancy_id!,scope,period);
+      closeStage = {postCheck, periodAuthorizationRequired:period === 'FLOCK_CLOSE_PERIOD_AUTH_REQUIRED'};
+      if (allowedActions.includes('post')) blockers.push(...postCheck.reasons);
+    } else {
+      closeStage = {postCheck:{status:'pending',reasons:[]}};
     }
   }
   const reversal = row.status === 'POSTED' && ['MORTALITY','CULL','ADJUST'].includes(row.kind)
     ? await readReversalFacts(db, id) : null;
-  return {allowedActions, nextAction, blockers: [...new Set(blockers)], reversal,
+  return {allowedActions, nextAction, blockers: [...new Set(blockers)], reversal, ...closeStage,
     target_capacity: raw.kind === 'TRANSFER' && row.source_matches && row.target_in_scope ? row.target_capacity : null,
     estimated_quantity: raw.kind === 'TRANSFER' && nextAction && row.source_matches
       && balanceMatchesSource(row) && !row.balance_closed_on ? row.balance_quantity : null};
@@ -453,7 +480,7 @@ async function readReversalFacts(db: EntityManager, id: string) {
   return events.length === 1 ? events[0] : null;
 }
 
-async function detailedBlockers(db: EntityManager, row: ActionFacts, action: PendingFlockAction, scope: OrgScope) {
+async function detailedBlockers(db: EntityManager, row: ActionFacts, action: PendingFlockAction) {
   const blockers: string[] = [];
   const {kind, payload, business_date: day, house_code: house, flock_no: flock} = row;
   if (kind === 'ADMIT' || kind === 'TRANSFER') {
@@ -471,17 +498,6 @@ async function detailedBlockers(db: EntityManager, row: ActionFacts, action: Pen
     () => assertFlockEvidence(db, {evidence:payload.evidence}, row, row.created_by), 'FLOCK_EVIDENCE_UNAVAILABLE',
   ));
   if (action !== 'post') return blockers;
-  if (kind === 'CLOSE' && row.balance_quantity === 0 && !row.balance_closed_on && row.balance_house === house) {
-    const [occupancy] = await db.query(`SELECT id FROM brd_flock_occupancies WHERE flock_no=$1 AND house_code=$2 AND began_on<=$3
-      AND (ended_on IS NULL OR ended_on>$3) ORDER BY began_on DESC,id DESC LIMIT 1`, [flock,house,day]);
-    const production = payload.finalProductionStatus;
-    if (!occupancy) blockers.push('FLOCK_OCCUPANCY_REQUIRED');
-    else if (production !== 'REPORTED' && production !== 'CONFIRMED_ZERO') blockers.push('FLOCK_CLOSE_REVIEW_REQUIRED');
-    else blockers.push(...await checkedBlocker(
-      () => assertFlockCloseReadiness(db, {...row, payload: {businessDate: day, finalProductionStatus: production}}, occupancy.id, scope),
-      'FLOCK_CLOSE_REVIEW_REQUIRED',
-    ));
-  }
   if (kind === 'SELL_HELD') {
     const [held] = await db.query(`SELECT version,quantity FROM brd_flock_held_balances
       WHERE id=$1 AND flock_no=$2 AND company_code=$3 AND house_code=$4`, [payload.heldId,flock,row.company_code,house]);
@@ -517,7 +533,17 @@ async function detailedBlockers(db: EntityManager, row: ActionFacts, action: Pen
   return blockers;
 }
 
-export async function readFlockClosePreview(db: EntityManager, scope: OrgScope, id: string, date: unknown, production: unknown) {
+async function closePostCheck(db: EntityManager, doc: {id:string|null; flock_no:string; house_code:string; company_code:string},
+  businessDate: string, production: unknown, occupancyId: string, scope: OrgScope, period?: string) {
+  const reasons = period ? [period] : [];
+  if (production !== 'REPORTED' && production !== 'CONFIRMED_ZERO') reasons.push('FLOCK_CLOSE_REVIEW_REQUIRED');
+  else reasons.push(...await checkedBlocker(() => assertFlockCloseReadiness(db, {
+    ...doc, payload:{businessDate,finalProductionStatus:production},
+  },occupancyId,scope), 'FLOCK_CLOSE_REVIEW_REQUIRED'));
+  return {status:reasons.length ? 'blocked' as const : 'clear' as const, reasons};
+}
+
+export async function readFlockClosePreview(db: EntityManager, scope: OrgScope, id: string, date: unknown, production: unknown, canCheckPosting = true) {
   const businessDate = flockBusinessDate(date);
   const finalProductionStatus = production ?? 'REPORTED';
   if (finalProductionStatus !== 'REPORTED' && finalProductionStatus !== 'CONFIRMED_ZERO') {
@@ -526,27 +552,26 @@ export async function readFlockClosePreview(db: EntityManager, scope: OrgScope, 
   const params: unknown[] = [id];
   const originalScope = scopeWhere(scope, params, 'o.');
   const currentScope = scopeWhere(scope, params, 'h.');
-  const [occupancy] = await db.query(`SELECT o.id,o.flock_no,o.house_code,o.company_code,
-    o.began_on::text,o.ended_on::text,b.flock_no AS current_flock,b.quantity,b.closed_on::text
+  const [occupancy] = await db.query(`SELECT o.id,o.flock_no,o.house_code,o.company_code,o.farm_code,o.site_code,
+    to_jsonb(current_position) AS position,(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Singapore')::date::text AS today
     FROM brd_flock_occupancies o JOIN (${scopedHouses}) h ON h.house_code=o.house_code
-    LEFT JOIN brd_flock_balances b ON b.flock_no=o.flock_no AND b.house_code=o.house_code
-      AND b.company_code=o.company_code AND b.farm_code=o.farm_code AND b.site_code=o.site_code
+    LEFT JOIN (${closePositionSql}) current_position ON current_position.flock_no=o.flock_no
     WHERE o.id=$1 AND o.company_code=h.company_code AND o.farm_code=h.farm_code AND o.site_code=h.site_code
       ${originalScope ? 'AND ' + originalScope : ''} ${currentScope ? 'AND ' + currentScope : ''}`, params);
   if (!occupancy) throw new NotFoundException('占栏记录不存在或不可见');
-  if (!occupancy.current_flock) {
-    return {blockers:['FLOCK_OWNERSHIP_CHANGED']};
-  }
-  if (occupancy.closed_on) return {blockers:['FLOCK_ALREADY_CLOSED']};
-  if (businessDate < occupancy.began_on || occupancy.ended_on && businessDate >= occupancy.ended_on) {
-    return {blockers:['FLOCK_OCCUPANCY_REQUIRED']};
-  }
-  if (occupancy.quantity !== 0) return {blockers:['FLOCK_CLOSE_NONZERO_BALANCE']};
-  const blockers = await checkedBlocker(() => assertFlockCloseReadiness(db, {
-    id:'', flock_no:occupancy.flock_no, house_code:occupancy.house_code, company_code:occupancy.company_code,
-    payload:{businessDate,finalProductionStatus},
-  }, id, scope), 'FLOCK_CLOSE_REVIEW_REQUIRED');
-  return {blockers};
+  const position: ClosePosition | null = occupancy.position;
+  const identity = closeIdentityBlocker(position,occupancy,id);
+  const result = {occupancyId:id,flockNo:occupancy.flock_no,houseCode:occupancy.house_code,businessDate,finalProductionStatus,
+    quantity:identity ? null : position!.quantity,balanceVersion:identity ? null : position!.version};
+  const blocker = identity || closeBalanceBlocker(position!,businessDate);
+  const pending = {status:'pending' as const,reasons:[]};
+  if (blocker) return {...result,createBlockers:[blocker],postCheck:pending};
+  if (await unfinishedClose(db,occupancy.flock_no)) return {...result,createBlockers:['FLOCK_CLOSE_DUPLICATE'],postCheck:pending};
+  const period = await closePeriodBlocker(db,businessDate,occupancy.today,null);
+  const postCheck = canCheckPosting
+    ? await closePostCheck(db,{...occupancy,id:null},businessDate,finalProductionStatus,id,scope,period)
+    : pending;
+  return {...result,createBlockers:[],postCheck};
 }
 
 export async function readFlockDeliveryBlockers(db: EntityManager, scope: OrgScope, id: string, date: unknown) {

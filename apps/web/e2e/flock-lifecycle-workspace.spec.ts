@@ -38,7 +38,7 @@ async function workspaceFixture(page: Page, user = admin) {
       return respond({ ...document, events: [], audits: [], allowedActions: [], blockers: [] });
     }
     if (pathname === prefix + '/houses') {
-      return respond(Array.from({ length: 12 }, (_, i) => ({ ...house, house_code: 'H' + i })));
+      return respond(Array.from({ length: 12 }, (_, i) => ({ ...house, house_code: 'H' + i, occupancy_id: i === 0 ? house.occupancy_id : 'occupancy-' + i })));
     }
     return respond([]);
   });
@@ -254,3 +254,240 @@ test('recovers the same partial receipt after a lost confirmation response and r
   expect(confirmations).toBe(2);
   expect(await page.evaluate(key=>sessionStorage.getItem(key),key)).toBeNull();
 });
+
+const positiveClose = {
+  quantity: 4500, balanceVersion: 7, createBlockers: ['FLOCK_CLOSE_NONZERO_BALANCE'],
+  postCheck: { status: 'pending', reasons: [] },
+};
+const zeroClose = {
+  quantity: 0, balanceVersion: 8, createBlockers: [], postCheck: { status: 'clear', reasons: [] },
+};
+const closePath = '/breeding/flock-lifecycle/turnaround';
+const closeQuery = '?kind=CLOSE&formHouseCode=H0&formFlockNo=FL0&occupancyId=own-occupancy&date=' + date;
+const previewPath = '**' + prefix + '/occupancies/own-occupancy/close-preview?**';
+const vacancy = '已核实原舍实际腾空，待售鸡已移出本舍（如有）。';
+const clear = '本次核对未发现过账阻断，过账时将再次核验。';
+
+async function closeFixture(page: Page, user = admin) {
+  const requests = await workspaceFixture(page, user);
+  const mock = (path: string, data: unknown) => page.route('**/api/' + path, route => route.fulfill({ json: { code: 200, data } }));
+  const flockPath = prefix.slice('/api/'.length);
+  await mock(flockPath + '/houses', [
+    { ...house, house_name: 'H0', quantity: 4500 },
+    { ...house, house_name: 'H1', house_code: 'H1', flock_no: 'FL1', occupancy_id: 'zero-occupancy', quantity: 0 },
+    { ...house, house_name: 'H2', house_code: 'H2', quantity: null },
+    { ...house, house_name: 'H3', house_code: 'H3', flock_no: null, occupancy_id: null, quantity: null, entry_readiness: 'READY' },
+  ]);
+  await mock(flockPath + '/occupancies/search?**', { items: [house] });
+  await mock(flockPath + '/occupancies/own-occupancy/close-blockers?**', []);
+  await mock(flockPath + '/occupancies/own-occupancy/close-preview?**', zeroClose);
+  await mock('lookup/users**', [{ username: 'fixture', real_name_zh: 'Fixture', status: 'ACTIVE' }]);
+  await mock('crud/sys_dict?**', ['REPORTED', 'CONFIRMED_ZERO'].map(dict_code => ({
+    dict_type: 'BRD_FINAL_PRODUCTION_CONFIRM', dict_code, dict_label_zh: dict_code, status: 'ACTIVE',
+  })));
+  await page.route('**/api/upload/contract', route => route.fulfill({ status: 201, json: { fileId: 'FILE-close' } }));
+  return requests;
+}
+
+async function completeCloseEvidence(page: Page) {
+  await page.getByLabel(/业务原因或交接说明/).fill('移至独立待售位置，核实原舍腾空');
+  await page.getByRole('combobox', { name: '责任人' }).selectOption('fixture');
+  await page.locator('input[type=file]').first().setInputFiles({
+    name: 'vacancy.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n'),
+  });
+}
+
+for (const mobile of [false, true]) {
+  test.describe('closure on ' + (mobile ? 'mobile' : 'desktop'), () => {
+    if (mobile) test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    test('routes occupied, zero, unknown and ready houses and guards direct entry', async ({ page }) => {
+      const base = mobile ? '/mobile/flock-lifecycle/turnaround' : closePath;
+      const requests = await closeFixture(page);
+      await page.route(previewPath, route => route.fulfill({ json: { code: 200, data: positiveClose } }));
+      await page.goto(base + '?date=' + date);
+      const row = (code: string) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: code, exact: true }) });
+      await expect(row('H0').getByText('本群仍在栏 4,500 羽。')).toBeVisible();
+      await expect(row('H0').getByRole('button', { name: '关闭当前鸡群' })).toHaveCount(0);
+      for (const [name, kind] of [['淘汰移至待售', 'CULL'], ['登记实际死亡', 'MORTALITY'], ['只需腾出本舍：整群转舍', 'TRANSFER']]) {
+        const href = await row('H0').getByRole('link', { name }).getAttribute('href');
+        expect(Object.fromEntries(new URL(href!, 'http://localhost').searchParams)).toEqual({
+          kind, formHouseCode: 'H0', formFlockNo: 'FL0', occupancyId: 'own-occupancy', date,
+        });
+      }
+      await expect(row('H1').getByRole('button', { name: '关闭当前鸡群' })).toBeVisible();
+      await expect(row('H2').getByText('请核对当前鸡群、占栏记录与存栏余额。')).toBeVisible();
+      await expect(row('H2').getByRole('button', { name: '关闭当前鸡群' })).toHaveCount(0);
+      await expect(row('H3').getByRole('button', { name: '新建入栏' })).toBeVisible();
+      await row('H0').getByRole('button', { name: '核对关群条件' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByText('本群仍在栏 4,500 羽。')).toBeVisible();
+      await expect(dialog.getByText('生产交接未发现阻断。')).toBeVisible();
+      await expect(dialog.getByText('其余过账条件待核。')).toBeVisible();
+      await dialog.getByRole('combobox', { name: '最后产蛋确认' }).selectOption('CONFIRMED_ZERO');
+      await dialog.getByLabel('业务日期').fill('2026-11-17');
+      await expect(dialog.getByRole('link', { name: '登记实际死亡' })).toHaveAttribute('href', /date=2026-11-17/);
+      await dialog.getByRole('link', { name: '登记实际死亡' }).click();
+      await expect(page.getByLabel(/实际羽数/)).toHaveValue('');
+      await page.goto(base + closeQuery);
+      await expect(page.getByText('本群仍在栏 4,500 羽。', { exact: true }).last()).toBeVisible();
+      await expect(page.getByRole('button', { name: '保存草稿' })).toBeDisabled();
+      await expect(page.getByLabel(vacancy)).toHaveCount(0);
+      expect(requests.filter(req => req.method === 'POST' && req.pathname === prefix + '/documents')).toHaveLength(0);
+    });
+  });
+}
+
+test('refresh clears a successful preflight immediately, retries failures and saves the checked version after sign-off', async ({ page }) => {
+  await closeFixture(page);
+  let failRefresh: (() => void) | undefined;
+  let version = 8;
+  let fail = false;
+  await page.route(previewPath, async route => {
+    if (fail) {
+      await new Promise<void>(resolve => { failRefresh = resolve; });
+      return route.fulfill({ status: 400, json: { message: 'unavailable' } });
+    }
+    return route.fulfill({ json: { code: 200, data: { ...zeroClose, balanceVersion: version,
+      postCheck: version === 8 ? zeroClose.postCheck : { status: 'blocked', reasons: ['FLOCK_CLOSE_REPORT_REQUIRED'] } } } });
+  });
+  let packet;
+  await page.route('**' + prefix + '/documents', route => {
+    packet = route.request().postDataJSON();
+    return route.fulfill({ status: 201, json: { code: 201, data: { ...document, kind: 'CLOSE', status: 'DRAFT' } } });
+  });
+  await page.goto(closePath + closeQuery);
+  await expect(page.getByText(clear)).toBeVisible();
+  const save = page.getByRole('button', { name: '保存草稿' });
+  const sign = page.getByRole('checkbox', { name: vacancy });
+  await expect(sign).not.toBeChecked();
+  await sign.check();
+  await expect(save).toBeDisabled();
+  await sign.uncheck();
+  await completeCloseEvidence(page);
+  await expect(save).toBeDisabled();
+  await sign.check();
+  await expect(save).toBeEnabled();
+  fail = true;
+  const refresh = page.getByRole('button', { name: '重读核对结果' });
+  await refresh.click();
+  await expect(save).toBeDisabled();
+  await expect(page.getByText(clear)).toHaveCount(0);
+  await expect.poll(() => Boolean(failRefresh)).toBe(true);
+  failRefresh!();
+  await expect(page.getByText('核对失败，请刷新后重试。')).toBeVisible();
+  await expect(save).toBeDisabled();
+  version = 9;
+  fail = false;
+  await refresh.click();
+  await expect(page.getByText('请确认关闭日日报，或提供真实零产蛋签认和附件。')).toBeVisible();
+  await save.click();
+  await expect(page).toHaveURL(new RegExp('doc=' + id));
+  expect(packet).toMatchObject({ kind: 'CLOSE', businessDate: date, houseCode: 'H0', flockNo: 'FL0',
+    expectedVersion: 9, finalProductionStatus: 'REPORTED', houseVacatedConfirmed: true, evidence: ['FILE-close'] });
+});
+
+test('discarded slow date and production-mode reads cannot replace the current close result', async ({ page }) => {
+  await closeFixture(page);
+  let release: (() => void) | undefined;
+  await page.route(previewPath, async route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('businessDate') === date) {
+      await new Promise<void>(resolve => { release = resolve; });
+      return route.fulfill({ json: { code: 200, data: zeroClose } });
+    }
+    const staleOccupancy = { quantity: null, balanceVersion: null, createBlockers: ['FLOCK_OCCUPANCY_REQUIRED'],
+      postCheck: { status: 'pending', reasons: [] } };
+    return route.fulfill({ json: { code: 200, data: params.get('finalProductionStatus') === 'CONFIRMED_ZERO' ? staleOccupancy : positiveClose } });
+  });
+  await page.goto(closePath + closeQuery);
+  await expect.poll(() => Boolean(release)).toBe(true);
+  await page.locator('form input[type=date]:visible').fill('2026-11-15');
+  await expect(page.getByText('本群仍在栏 4,500 羽。', { exact: true }).last()).toBeVisible();
+  release!();
+  await page.getByRole('combobox', { name: '最后产蛋确认' }).selectOption('CONFIRMED_ZERO');
+  await expect(page.getByText('该业务日未找到有效占栏。')).toBeVisible();
+  await expect(page.getByText(clear)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '保存草稿' })).toBeDisabled();
+});
+
+for (const duplicate of [false, true]) {
+  test('close replay after reload ' + (duplicate ? 'exits recovery on a definitive duplicate' : 'returns the original receipt'), async ({ page }) => {
+    await closeFixture(page);
+    const writes: string[] = [];
+    let recovering = false;
+    await page.route('**' + prefix + '/documents', route => {
+      writes.push(route.request().postData()!);
+      if (!recovering) return route.abort('connectionreset');
+      if (duplicate) return route.fulfill({ status: 409, json: { code: 'FLOCK_CLOSE_DUPLICATE', existingDocumentId: id } });
+      return route.fulfill({ status: 201, json: { code: 201, data: { ...document, kind: 'CLOSE', status: 'DRAFT' } } });
+    });
+    await page.goto(closePath + closeQuery);
+    await completeCloseEvidence(page);
+    await page.getByLabel(vacancy).check();
+    await page.getByRole('button', { name: '保存草稿' }).click();
+    const retry = page.getByRole('button', { name: '用原请求查回单据' });
+    await expect(retry).toBeEnabled();
+    await page.reload();
+    recovering = true;
+    await retry.click();
+    if (duplicate) {
+      await expect(retry).toHaveCount(0);
+      await expect(page.getByRole('link', { name: '返回原单' })).toHaveAttribute('href', '/breeding/flock-lifecycle/turnaround?doc=' + id);
+      await expect(page.getByRole('button', { name: '保存草稿' })).toBeVisible();
+    } else {
+      await expect(page).toHaveURL(new RegExp('doc=' + id));
+    }
+    expect(writes.length).toBeGreaterThan(1);
+    expect(new Set(writes).size).toBe(1);
+    expect(JSON.parse(writes[0])).toMatchObject({ expectedVersion: 8, houseVacatedConfirmed: true, evidence: ['FILE-close'] });
+    expect(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.startsWith('phoenix-flock-create:')))).toBe(false);
+  });
+}
+
+for (const permitted of [true, false]) {
+  test('prior-month closure ' + (permitted ? 'binds history authorization to the original' : 'hands authorization to an eligible operator'), async ({ page }) => {
+    await closeFixture(page, permitted ? admin : reviewer);
+    const previousMonth = '2020-01-30';
+    let needsAuthorization = true;
+    let sourceDay = previousMonth;
+    let status = 'DRAFT';
+    await page.route('**' + prefix + '/documents/' + id, route => route.fulfill({ json: { code: 200, data: {
+      ...document, kind: 'CLOSE', status, business_date: sourceDay, source_key: 'source-close', periodAuthorizationRequired: needsAuthorization,
+      postCheck: { status: needsAuthorization ? 'blocked' : 'clear', reasons: needsAuthorization ? ['FLOCK_CLOSE_PERIOD_AUTH_REQUIRED'] : [] },
+      payload: { houseVacatedConfirmed: true, responsible: 'fixture', evidence: ['FILE-close'] }, allowedActions: [], blockers: [],
+    } } }));
+    const url = closePath + '?doc=' + id;
+    await page.goto(url);
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText(vacancy)).toBeVisible();
+    const history = dialog.getByRole('button', { name: '申请历史期间授权' });
+    if (permitted) {
+      await history.click();
+      await expect(page).toHaveURL(new RegExp('documentId=' + id));
+      await expect(page.getByRole('dialog').getByLabel(/原单/).first()).toHaveValue(id);
+      await completeCloseEvidence(page);
+      const receipt = '22222222-1234-4234-8234-123456789abc';
+      let packet;
+      await page.route('**' + prefix + '/documents', route => {
+        packet = route.request().postDataJSON();
+        return route.fulfill({ status: 201, json: { code: 201, data: { ...document, id: receipt, kind: 'HISTORY_AUTH', status: 'DRAFT' } } });
+      });
+      await page.getByRole('button', { name: '保存草稿' }).click();
+      await expect(page).toHaveURL(new RegExp('doc=' + receipt));
+      expect(packet).toMatchObject({ kind: 'HISTORY_AUTH', originalDocumentId: id, periodFrom: previousMonth, periodTo: previousMonth,
+        businessDate: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Singapore' }).format(new Date()), authorizedSourceKey: 'source-close' });
+    } else {
+      await expect(history).toHaveCount(0);
+      await expect(dialog.getByText(/请转交具备制单和历史期间授权权限/)).toBeVisible();
+    }
+    for (const scenario of ['authorized', 'currentMonth', 'posted']) {
+      needsAuthorization = scenario !== 'authorized';
+      sourceDay = scenario === 'currentMonth' ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Singapore' }).format(new Date()) : previousMonth;
+      status = scenario === 'posted' ? 'POSTED' : 'DRAFT';
+      await page.goto(url);
+      await expect(dialog.getByText(vacancy)).toBeVisible();
+      await expect(history).toHaveCount(0);
+      await expect(dialog.getByText(/请转交具备制单和历史期间授权权限/)).toHaveCount(0);
+    }
+  });
+}
