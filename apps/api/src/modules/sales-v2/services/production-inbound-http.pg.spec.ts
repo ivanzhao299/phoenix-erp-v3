@@ -1642,18 +1642,19 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
   });
   it('uses actual Farm HTTP routes for AM/PM and limits farm-only scope without granting inbound access',async()=>{
     await resetState(true);
+    const reportDay=singaporeBusinessDate();
     const farm=(id:number,method:'get'|'post',path:string)=>request(app.getHttpServer())[method]('/api/v3/farm'+path).auth(token(id),{type:'bearer'});
     await api(10,'get','/context?companyCode=COMP-A&houseCode=HOUSE-A').expect(200);
     await api(10,'get','/context?companyCode=COMP-B&houseCode=HOUSE-B').expect(403);
     await api(10,'get','').expect(403);
-    const p={house_code:'HOUSE-A',flock_no:'FLOCK-A',log_date:day,shift:'AM',eggs_by_grade:{GRADE_0:0,GRADE_1:100,GRADE_2:0,GRADE_3:0,GRADE_4:0,GRADE_5:0,DIRTY:0,BROKEN:0}};
+    const p={house_code:'HOUSE-A',flock_no:'FLOCK-A',log_date:reportDay,shift:'AM',eggs_by_grade:{GRADE_0:0,GRADE_1:100,GRADE_2:0,GRADE_3:0,GRADE_4:0,GRADE_5:0,DIRTY:0,BROKEN:0}};
     await farm(10,'post','/daily-logs').send(p).expect(201);
     await farm(10,'post','/daily-logs').send({...p,shift:'PM',eggs_by_grade:{...p.eggs_by_grade,GRADE_1:200}}).expect(201);
     await farm(10,'post','/daily-logs').send(p).expect(201);
     await farm(10,'post','/daily-logs').send({...p,shift:'DAILY'}).expect(400);
-    const sources=(await farm(10,'get',`/daily-logs/production-sources?date=${day}&houseCode=HOUSE-A`).expect(200)).body;
+    const sources=(await farm(10,'get',`/daily-logs/production-sources?date=${reportDay}&houseCode=HOUSE-A`).expect(200)).body;
     expect(sources.map((r:any)=>[r.shift,r.eggs_by_grade.GRADE_1,r.occupancy_id])).toEqual([['AM',100,'HTTP-OCC'],['PM',200,'HTTP-OCC']]);
-    expect((await farm(10,'get',`/daily-logs/production-sources?date=${day}&houseCode=HOUSE-B`).expect(200)).body).toEqual([]);
+    expect((await farm(10,'get',`/daily-logs/production-sources?date=${reportDay}&houseCode=HOUSE-B`).expect(200)).body).toEqual([]);
     expect((await db.query('SELECT count(*)::int AS n FROM inv_ledger'))[0].n).toBe(0);
   });
   it('requires independent finance and business signatures and serves their bound protected evidence',async()=>{
@@ -1662,14 +1663,20 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     const r=(await api(1,'post',`/${d.id}/reversals`).send({intentKey:randomUUID(),reason:'Synthetic physical return correction',segments:[{allocationId:d.lines[0].allocations[0].id,quantity:20}],evidenceFileIds:[evidence]}).expect(201)).body;
     const frozen=(await api(1,'post',`/${r.id}/ready`).send({version:r.version,submitKey:randomUUID()}).expect(201)).body;
     const financeFile=(await upload(2).expect(201)).body.fileId;
-    await api(2,'post','/posting-period').send({companyCode:'COMP-A',houseCode:'HOUSE-A',periodMonth:frozen.expected_posting_date.slice(0,7),
-      state:'OPEN',expectedVersion:0,evidenceFileId:financeFile,reason:'Synthetic independent open period'}).expect(201);
+    const path='/reversal/'+r.id;
+    const {postingDay,original}=(await review(20,path).expect(200)).body;
+    const postingMonth=postingDay.slice(0,7);
+    const requiredMonths=[...new Set([original.date.slice(0,7),postingMonth])].sort();
+    for(const periodMonth of requiredMonths) {
+      await api(2,'post','/posting-period').send({companyCode:'COMP-A',houseCode:'HOUSE-A',periodMonth,
+        state:'OPEN',expectedVersion:0,evidenceFileId:financeFile,reason:'Synthetic independent open period'}).expect(201);
+    }
     const input={contentHash:frozen.content_hash,financialEvidenceFileId:financeFile,periodStatus:'OPEN',costs:[{batchNo:d.lines[0].batch_no,costStatus:'UNKNOWN',unitCost:0}]};
     await api(1,'post',`/${r.id}/financial-clearance`).send(input).expect(403);
-    const path='/reversal/'+r.id;
     expect((await review(17).expect(200)).body.rows.map((row:any)=>row.id)).toContain(r.id);
     expect((await review(19).expect(200)).body.rows).toEqual([]);
-    expect((await review(20,path).expect(200)).body.periods[0].state).toBe('OPEN');
+    expect((await review(20,path).expect(200)).body.periods.map((p:any)=>[p.period_month,p.state]))
+      .toEqual(requiredMonths.map(month=>[month,'OPEN']));
     await review(17,path+'/evidence/'+evidence).expect(200);
     const [source]=await db.query('SELECT source_snapshot AS s FROM production_inbound_allocations WHERE document_id=$1 LIMIT 1',[d.id]);
     await review(17,path+'/evidence/'+source.s.evidenceFileId).expect(200);
@@ -1701,7 +1708,7 @@ await review(17,path+'/evidence/'+financeFile).expect(404);
     await setPrice('100000000000.000002');
     await api(17,'post','/'+r.id+'/financial-clearance').send(earlier).expect(409);
     await setPrice('0');const oldPeriod=await observed();
-    const period={companyCode:'COMP-A',houseCode:'HOUSE-A',periodMonth:frozen.expected_posting_date.slice(0,7),evidenceFileId:financeFile,reason:'Synthetic close and reopen'};
+    const period={companyCode:'COMP-A',houseCode:'HOUSE-A',periodMonth:postingMonth,evidenceFileId:financeFile,reason:'Synthetic close and reopen'};
     await api(2,'post','/posting-period').send({...period,state:'CLOSED',expectedVersion:1}).expect(201);
     await api(2,'post','/posting-period').send({...period,state:'OPEN',expectedVersion:2}).expect(201);
     await api(17,'post','/'+r.id+'/financial-clearance').send(oldPeriod).expect(409);

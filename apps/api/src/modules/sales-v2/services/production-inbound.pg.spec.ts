@@ -1,3 +1,4 @@
+import { freezeOwnedFlockClock } from '../../../test-fixtures/flock-business-clock';
 import { installProductionInboundFixture } from './production-inbound.pg-fixture';
 import {FlockLifecycleLedger1794900000000} from '../../../database/migrations/1794900000000-FlockLifecycleLedger';
 import {FlockProductionProvenance1794901000000} from '../../../database/migrations/1794901000000-FlockProductionProvenance';
@@ -394,11 +395,25 @@ fixture('Issue 381 real PostgreSQL inbound transactions and retries', () => {
   });
 
   async function activateSource(){
-    const lifecycle=new FlockLifecycleService(db.manager);const system={id:'fixture-system',admin:true},reviewer={id:'fixture-reviewer',admin:true};
-    const global={isGlobal:true,farmCode:null,siteCode:null};
-    let d=await lifecycle.create({kind:'BASELINE',sourceKey:'approved-count',houseCode:'HOUSE-A',flockNo:'FLOCK-A',businessDate:'2026-11-10',quantity:1000,expectedLegacyQty:1000,expectedVersion:0,
-      evidence:['FILE-count'],responsible:'fixture-system',reason:'owned physical-count fixture',differenceReceipt:'COUNT-RECEIPT'},global,system);
-    d=await lifecycle.transition(d.id,'submit',0,global,system);d=await lifecycle.transition(d.id,'approve',d.version,global,reviewer);await lifecycle.transition(d.id,'post',d.version,global,system);
+    const lifecycle = new FlockLifecycleService(db.manager);
+    const system = { id: 'fixture-system', admin: true };
+    const reviewer = { id: 'fixture-reviewer', admin: true };
+    const global = { isGlobal: true, farmCode: null, siteCode: null };
+    const baselineDay = '2026-11-10';
+    const releaseClock = freezeOwnedFlockClock(fixtureUrl!, true, baselineDay);
+    try {
+      let baseline = await lifecycle.create({
+        kind: 'BASELINE', sourceKey: 'approved-count', houseCode: 'HOUSE-A', flockNo: 'FLOCK-A',
+        businessDate: baselineDay, quantity: 1000, expectedLegacyQty: 1000, expectedVersion: 0,
+        evidence: ['FILE-count'], responsible: 'fixture-system', reason: 'owned physical-count fixture',
+        differenceReceipt: 'COUNT-RECEIPT',
+      }, global, system);
+      baseline = await lifecycle.transition(baseline.id, 'submit', 0, global, system);
+      baseline = await lifecycle.transition(baseline.id, 'approve', baseline.version, global, reviewer);
+      await lifecycle.transition(baseline.id, 'post', baseline.version, global, system);
+    } finally {
+      releaseClock();
+    }
     await db.query(`INSERT INTO brd_daily_logs(log_date,house_code,flock_no,shift,eggs_by_grade,eggs_produced,occupancy_id)
       SELECT '2026-11-11','HOUSE-A','FLOCK-A','DAILY','{"GRADE_1":100}',100,id FROM brd_flock_occupancies WHERE flock_no='FLOCK-A';
       INSERT INTO pkg_source_batches VALUES(1,'HOUSE-A','FLOCK-A',50,'2026-11-11','2026-11-11',false);

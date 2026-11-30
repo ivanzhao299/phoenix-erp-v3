@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
+import { freezeOwnedFlockClock } from '../../test-fixtures/flock-business-clock';
 import { DataSource } from 'typeorm';
 import { installProductionInboundFixture } from '../sales-v2/services/production-inbound.pg-fixture';
 import { FlockBaseSchema1794899000000 } from '../../database/migrations/1794899000000-FlockBaseSchema';
@@ -19,13 +20,15 @@ const suite=url?describe:describe.skip;
 const scope:OrgScope={isGlobal:false,farmCode:null,siteCode:null,companyCodes:['COMP-A']};
 const maker={id:'fixture-system',admin:true};const reviewer={id:'fixture-reviewer',admin:true};
 suite('official report grain — real Farm writes, cutover concurrency and reversible legacy keys',()=>{
-  let db:DataSource;let farm:FarmService;let lifecycle:FlockLifecycleService;let schema:string;
+  let db:DataSource;let farm:FarmService;let lifecycle:FlockLifecycleService;let schema:string;let releaseClock:(()=>void)|undefined;
+  const fixtureBusinessDate='2026-11-19';
   const migration=new OfficialProductionReportGrain1794975000000();
   const report=(shift='AM',quantity=100)=>({house_code:'HOUSE-A',flock_no:'FLOCK-A',log_date:'2026-11-18',shift,
     eggs_by_grade:{GRADE_0:0,GRADE_1:quantity,GRADE_2:0,GRADE_3:0,GRADE_4:0,GRADE_5:0,DIRTY:0,BROKEN:0}});
   const run=async(action:'up'|'down')=>{const q=db.createQueryRunner();await q.connect();try{await migration[action](q);}finally{await q.release();}};
   beforeEach(async()=>{
     const parsed=new URL(url!);if(parsed.hostname!=='127.0.0.1'||!['/installments_fixture','/phoenix_temp_reversal_fixture'].includes(parsed.pathname))throw new Error('Owned loopback fixture required');
+    releaseClock=freezeOwnedFlockClock(url!,false,fixtureBusinessDate);
     schema=`report_grain_${process.pid}_${randomUUID().slice(0,8)}`;
     db=await new DataSource({type:'postgres',url,entities:[],synchronize:false,migrationsRun:false,installExtensions:false,
       extra:{options:`-c search_path=${schema}`,max:6}}).initialize();
@@ -34,7 +37,10 @@ suite('official report grain — real Farm writes, cutover concurrency and rever
     const q=db.createQueryRunner();await q.connect();try{await new FlockBaseSchema1794899000000().up(q);}finally{await q.release();}
     farm=new FarmService(db.manager,new OrgOwnershipService(db.manager));lifecycle=new FlockLifecycleService(db.manager);
   });
-  afterEach(async()=>{if(db?.isInitialized){await db.query(`DROP SCHEMA "${schema}" CASCADE`);await db.destroy();}});
+  afterEach(async()=>{
+    try { if(db?.isInitialized){await db.query(`DROP SCHEMA "${schema}" CASCADE`);await db.destroy();} }
+    finally { releaseClock?.();releaseClock=undefined; }
+  });
   const post=async(p:any)=>{let d=await lifecycle.create({sourceKey:randomUUID(),houseCode:'HOUSE-A',flockNo:'FLOCK-A',businessDate:'2026-11-16',
     expectedVersion:0,reason:'Synthetic isolated physical evidence',evidence:['FILE-count'],responsible:'fixture-system',differenceReceipt:'SYNTHETIC',...p},scope,maker);
     d=await lifecycle.transition(d.id,'submit',d.version,scope,maker);d=await lifecycle.transition(d.id,'approve',d.version,scope,reviewer);
@@ -78,9 +84,10 @@ suite('official report grain — real Farm writes, cutover concurrency and rever
   });
   it('posts the sole missing previous-month formal shift only with authorization bound to its original draft', async () => {
     await run('up');
-    const [calendar]=await db.query(`SELECT (now() AT TIME ZONE 'Asia/Singapore')::date::text AS today,
-      (date_trunc('month',now() AT TIME ZONE 'Asia/Singapore')-interval '1 month')::date::text AS baseline,
-      (date_trunc('month',now() AT TIME ZONE 'Asia/Singapore')-interval '1 month'+interval '1 day')::date::text AS day`);
+    const [calendar]=await db.manager.query(`SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Singapore')::date::text AS today,
+      (date_trunc('month',CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Singapore')-interval '1 month')::date::text AS baseline,
+      (date_trunc('month',CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Singapore')-interval '1 month'+interval '1 day')::date::text AS day`);
+    expect(calendar.today).toBe(fixtureBusinessDate);
     await db.query("UPDATE brd_flocks SET start_date=$1 WHERE flock_no='FLOCK-A'",[calendar.baseline]);
     await post({kind:'HISTORY_AUTH',businessDate:calendar.today,periodFrom:calendar.baseline,periodTo:calendar.baseline,authorizedSourceKey:'baseline-old'});
     await post({kind:'BASELINE',businessDate:calendar.baseline,sourceKey:'baseline-old',quantity:1000,expectedLegacyQty:1000});

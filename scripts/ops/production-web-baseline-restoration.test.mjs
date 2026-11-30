@@ -28,7 +28,12 @@ function metadata(service, letter, selected, millis) {
   };
 }
 
-function fixture() {
+function fixture(incident = INCIDENT) {
+  const apiPin = { imageId: image('a'), revision: incident.apiRevision };
+  const previousPin = { imageId: image('b'), revision: incident.apiRevision };
+  const hotfixPin = { imageId: image('c'), revision: incident.webRevision };
+  const paired = { api: apiPin, web: previousPin };
+  const split = { api: apiPin, web: hotfixPin };
   let time = 250;
   let mutations = 0;
   let runtime = {
@@ -51,26 +56,26 @@ function fixture() {
   function record(owner, mode, revision, before, after, previous, active) {
     const files = Object.fromEntries([['pre', 'pre'], ['post', 'post'], ['log', 'startup']]
       .map(([name, suffix]) => [name, path.join(CONTRACT.stateDirectory, `deploy-${owner}-${suffix}-evidence.json`)]));
-    const snapshotArgs = { runId: owner, runAttempt: 1, targetSha: revision, floorSha: INCIDENT.floor, deployMode: mode };
+    const snapshotArgs = { runId: owner, runAttempt: 1, targetSha: revision, floorSha: incident.floor, deployMode: mode };
     write(files.pre, { ...getSnapshot({ ...snapshotArgs, phase: 'PRE_SNAPSHOT' }), containers: before });
     write(files.post, { ...getSnapshot({ ...snapshotArgs, phase: 'POST_SNAPSHOT' }), containers: after });
     write(files.log, {});
     write(`deploy-${owner}.json`, {
-      version: CONTRACT.version, outcome: 'SUCCESS', deployMode: mode, target: revision, configSha: revision, floorSha: INCIDENT.floor,
-      migrationBaseline: INCIDENT.apiRevision, migrationPaths: [], evidence: files, previous, active, switched: { api: mode === 'full', web: true },
+      version: CONTRACT.version, outcome: 'SUCCESS', deployMode: mode, target: revision, configSha: revision, floorSha: incident.floor,
+      migrationBaseline: incident.apiRevision, migrationPaths: [], evidence: files, previous, active, switched: { api: mode === 'full', web: true },
     });
   }
   const fullRuntime = clone(runtime);
-  record(INCIDENT.fullOwner, 'full', INCIDENT.apiRevision, fullRuntime, fullRuntime, paired, paired);
+  record(incident.fullOwner, 'full', incident.apiRevision, fullRuntime, fullRuntime, paired, paired);
   runtime = { ...runtime, web: metadata('web', 'c', hotfixPin, ++time) };
-  record(INCIDENT.webOwner, 'web', INCIDENT.webRevision, fullRuntime, runtime, paired, split);
-  write('active.json', { version: CONTRACT.version, floorSha: INCIDENT.floor, active: split, outcome: 'SUCCESS',
-    configSha: INCIDENT.webRevision, migrationBaseline: INCIDENT.apiRevision });
-  write('floor.json', { version: CONTRACT.version, phase: 'READY', floorSha: INCIDENT.floor,
+  record(incident.webOwner, 'web', incident.webRevision, fullRuntime, runtime, paired, split);
+  write('active.json', { version: CONTRACT.version, floorSha: incident.floor, active: split, outcome: 'SUCCESS',
+    configSha: incident.webRevision, migrationBaseline: incident.apiRevision });
+  write('floor.json', { version: CONTRACT.version, phase: 'READY', floorSha: incident.floor,
     chanjetPolicy: 'HOLD', readonlyApproval: null, project: 'phoenix-test' });
-  const participant = { containerId: runtime.api.id, revision: INCIDENT.apiRevision, bootId: 'same-boot' };
-  const manifest = { phase: 'OPEN', owner: INCIDENT.fullOwner, generation: INCIDENT.openGeneration,
-    targetSha: INCIDENT.apiRevision, participants: [participant] };
+  const participant = { containerId: runtime.api.id, revision: incident.apiRevision, bootId: 'same-boot' };
+  const manifest = { phase: 'OPEN', owner: incident.fullOwner, generation: incident.openGeneration,
+    targetSha: incident.apiRevision, participants: [participant] };
   const privateRecord = { ...manifest, manifestDigest: hash(manifest) };
   const mocks = {
     read, write, exists: file => database.has(key(file)), now: () => baseTime + ++time,
@@ -273,4 +278,39 @@ test('abort refuses to clear ownership if the API moves during its health probes
   assert.throws(() => run(f, 'abort', resumeOwner, restoreOwner), /Expected values/);
   assert.ok(f.database.has('transaction.json'));
   assert.deepEqual(f.read('active.json').active, split);
+});
+
+test('issue 655 restores only the verified API-aligned Web and keeps an incident-specific journal', () => {
+  const incident = {
+    apiRevision: '927987fbb7b0f6425a29b21a0a35bec58d11ab8f',
+    webRevision: 'daacdb66503e5bce62d1b53872060743fcb2684e',
+    reviewedRelease: 'd55219e44641f57e44725214ec743489a61d8867',
+    floor: '562ac964b63db7fde176bd275a419ff6f6054754',
+    fullOwner: '46135738919-1',
+    webOwner: '46228112786-1',
+    openGeneration: 165,
+  };
+  const workflowOwner = '46470000001-1';
+  const confirmation = 'RESTORE_WEB_BASELINE_46228112786';
+  const f = fixture(incident);
+  const scopedRun = (phase, token = confirmation) =>
+    restoreWebBaseline({ phase, workflowOwner, confirmation: token, target }, f.mocks);
+  const ancestry = [];
+  f.mocks.gitRead = (_root, args) => ancestry.push(args);
+
+  assert.throws(() => scopedRun('restore', 'RESTORE_WEB_BASELINE_UNKNOWN'), /CONFIRMATION/);
+  assert.throws(() => scopedRun('restore', 'RESTORE_WEB_BASELINE_45559680114'), /OWNER_BINDING|CONFIG_FLOOR/);
+  assert.equal(f.mutations(), 0);
+  assert.equal(scopedRun('preflight').restoredWeb, incident.apiRevision);
+  assert.ok(ancestry.some(args => args[2] === incident.reviewedRelease && args[3] === target));
+  assert.equal(f.mutations(), 0);
+
+  const result = scopedRun('restore');
+  assert.equal(result.api, incident.apiRevision);
+  assert.equal(result.web, incident.apiRevision);
+  assert.equal(result.generation, incident.openGeneration);
+  assert.equal(f.read('active.json').floorSha, incident.floor);
+  assert.equal(f.mutations(), 1);
+  assert.equal(f.database.has(privateName), false);
+  assert.equal(f.read('web-baseline-restoration-46228112786-1.json').restored.owner, workflowOwner);
 });

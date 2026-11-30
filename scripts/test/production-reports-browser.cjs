@@ -2,6 +2,7 @@ const {createRequire}=require('node:module');const {resolve}=require('node:path'
 const {chromium}=createRequire(resolve('apps/web/package.json'))('@playwright/test');
 const base=process.env.INSTALLMENT_WEB_URL||'http://127.0.0.1:3088',api=process.env.INSTALLMENT_HTTP_URL||'http://127.0.0.1:3188';
 if(![base,api].every(x=>new URL(x).hostname==='127.0.0.1'))throw Error('Owned loopback browser fixture required');
+const businessDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Singapore'}).format(new Date());
 const out=resolve('artifacts/production-inbound-installments-20261118/browser-reports');mkdirSync(out,{recursive:true});
 (async()=>{const browser=await chromium.launch({headless:true});const checks=[];let active;
 try{
@@ -16,7 +17,7 @@ try{
     const page=await context.newPage();active=page;page.setDefaultTimeout(30000);
     await page.goto(base+'/mobile/production-reports',{waitUntil:'domcontentloaded',timeout:90000});
     await page.getByRole('heading',{name:label('productionReports.title','正式分级产蛋日报'),exact:true}).waitFor();
-    async function choose(){await page.getByLabel(label('productionInstallments.house','鸡舍'),{exact:true}).selectOption('HOUSE-A');await page.locator('input[type=date]').fill('2026-11-18');
+    async function choose(){await page.getByLabel(label('productionInstallments.house','鸡舍'),{exact:true}).selectOption('HOUSE-A');await page.locator('input[type=date]').fill(businessDate);
       await page.getByLabel(label('productionInstallments.shift','来源班次'),{exact:true}).selectOption(shift);}
     await choose();
     const save=page.getByRole('button',{name:label('productionReports.save','确认本班次日报'),exact:true});
@@ -34,7 +35,7 @@ try{
     await page.screenshot({path:`${out}/mobile-${lang}.png`,fullPage:true});await context.close();
   }
   const login=await fetch(api+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'farm_only',password:'owned-fixture'})});const auth=await login.json();
-  const original=await fetch(api+'/api/v3/farm/daily-logs/production-sources?date=2026-11-18&houseCode=HOUSE-A',{headers:{Authorization:`Bearer ${auth.token}`}});
+  const original=await fetch(api+'/api/v3/farm/daily-logs/production-sources?'+new URLSearchParams({date:businessDate,houseCode:'HOUSE-A'}),{headers:{Authorization:`Bearer ${auth.token}`}});
   const rows=await original.json();assert.equal(rows.length,2);assert.deepEqual(rows.map(r=>[r.shift,r.eggs_by_grade.GRADE_1]),[['AM',100],['PM',200]]);checks.push('Two original persisted reports remain after refresh, a committed response lost once, and three device sessions');
 }catch(e){if(active&&!active.isClosed()){await active.screenshot({path:out+'/failure.png',fullPage:true});console.error((await active.locator('body').innerText()).slice(-5000));}throw e;
 }finally{writeFileSync(out+'/receipt.json',JSON.stringify({complete:checks.length===5,cases:checks},null,2));await browser.close();}
