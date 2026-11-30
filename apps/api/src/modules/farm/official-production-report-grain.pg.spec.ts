@@ -9,7 +9,7 @@ import { GenericCrudService } from '../generic-crud/generic-crud.service';
 import { assertNewHandoverGrades } from './daily-report-grades';
 import { lockProductionSourceReports } from '../sales-v2/services/production-source-facts';
 import { FarmService, OrgScope } from './farm.service';
-import { readFlockActionEligibility } from './flock-lifecycle-queries';
+import { readFlockActionEligibility, readFlockClosePreview } from './flock-lifecycle-queries';
 import { FlockLifecycleService } from './flock-lifecycle.service';
 import { applyFlockLossCache, planFlockLossCache } from '../../tools/flock-loss-cache-repair';
 import { OrgOwnershipService } from '../org/services/org-ownership.service';
@@ -251,6 +251,18 @@ suite('official report grain — real Farm writes, cutover concurrency and rever
 
   });
 
+  it('requires every formal shift even when the closing-day declaration says zero eggs',async()=>{
+    await run('up');await managed();await activate();
+    await farm.submitBreedingDailyLog(report('AM',0),scope);
+    const day='2026-11-18';
+    await post({kind:'CULL',businessDate:day,quantity:1000,positionCode:'SYNTHETIC-HOLDING'});
+    const [occ]=await lifecycle.occupancies(scope);
+    const preview=await readFlockClosePreview(db.manager,scope,occ.occupancy_id,day,'CONFIRMED_ZERO');
+    expect(preview).toMatchObject({quantity:0,balanceVersion:1,createBlockers:[],postCheck:{status:'blocked',reasons:['FLOCK_CLOSE_SHIFTS_INCOMPLETE']}});
+    await expect(post({kind:'CLOSE',businessDate:day,expectedVersion:1,finalProductionStatus:'CONFIRMED_ZERO',houseVacatedConfirmed:true}))
+      .rejects.toMatchObject({response:{code:'FLOCK_CLOSE_SHIFTS_INCOMPLETE'}});
+  });
+
   it('corrects an actual AM report through approval and closes only the zero-balance flock with both final shifts',async()=>{
     await run('up');await managed();await activate();await farm.submitBreedingDailyLog(report(),scope);await farm.submitBreedingDailyLog(report('PM',200),scope);
     const am=(await lifecycle.reports(scope)).find((r:any)=>r.shift==='AM');
@@ -259,7 +271,10 @@ suite('official report grain — real Farm writes, cutover concurrency and rever
     expect((await farm.getProductionReports('2026-11-18','HOUSE-A',scope)).map((r:any)=>r.eggs_by_grade.GRADE_1)).toEqual([120,200]);
     expect(Number((await db.query("SELECT current_lay_rate FROM brd_flocks WHERE flock_no='FLOCK-A'"))[0].current_lay_rate)).toBe(32);
     await post({kind:'CULL',businessDate:'2026-11-18',expectedVersion:1,quantity:1000,positionCode:'SYNTHETIC-HOLDING'});
-    await post({kind:'CLOSE',businessDate:'2026-11-18',expectedVersion:2,finalProductionStatus:'REPORTED'});
+    const [occupancy]=await lifecycle.occupancies(scope);
+    const preview=await readFlockClosePreview(db.manager,scope,occupancy.occupancy_id,'2026-11-18','CONFIRMED_ZERO');
+    expect(preview.postCheck.reasons).toContain('FLOCK_CLOSE_ZERO_PRODUCTION_CONFLICT');
+    await post({kind:'CLOSE',businessDate:'2026-11-18',expectedVersion:2,finalProductionStatus:'REPORTED',houseVacatedConfirmed:true});
     expect((await db.query("SELECT quantity,closed_on::text FROM brd_flock_balances WHERE flock_no='FLOCK-A'"))[0]).toEqual({quantity:0,closed_on:'2026-11-18'});
     expect((await db.query("SELECT ended_on::text FROM brd_flock_occupancies WHERE flock_no='FLOCK-A'"))[0].ended_on).toBe('2026-11-19');
     expect((await farm.getProductionReports('2026-11-18','HOUSE-A',scope))).toHaveLength(2);

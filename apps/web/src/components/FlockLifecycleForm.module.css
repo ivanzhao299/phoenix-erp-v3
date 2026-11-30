@@ -88,6 +88,17 @@
   background: var(--bg-muted);
   color: var(--text-secondary);
 }
+.fields .confirmVacated {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.confirmVacated input[type=checkbox] {
+  width: 18px;
+  min-height: 18px;
+  flex-shrink: 0;
+}
 .fields small {
   color: var(--text-secondary);
 }

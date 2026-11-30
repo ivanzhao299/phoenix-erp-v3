@@ -7,6 +7,7 @@ import { InjectEntityManager } from '@nestjs/typeorm';
 import { createHash, randomUUID } from 'crypto';
 import { EntityManager } from 'typeorm';
 import { FlockActor, hasFlockActionPermission, hasFlockSpecialPermission } from './flock-lifecycle-access';
+import { checkLockedClose, closePeriodBlocker, rejectClose } from './flock-close';
 import { birdCount } from './daily-stock-policy';
 import { flockHandoverBlockers } from './flock-handover-blockers';
 import { assertHouseReadyForEntry, assertHouseTurnaround, houseEntryReadiness, HOUSE_TURNAROUND_EVIDENCE, turnaroundBoundary } from './flock-house-turnaround';
@@ -29,7 +30,7 @@ export const FLOCK_DOCUMENT_KINDS = ['BASELINE','ADMIT','MORTALITY','CULL','SELL
 const payloadFields = new Set(['kind','sourceKey','houseCode','flockNo','businessDate','quantity','expectedVersion',
   'expectedHeldVersion','expectedHouseVersion','expectedLegacyQty','reason','evidence','responsible','differenceReceipt',
   'sourceCode','breedCode','placementAge','plannedEliminationDate','targetHouseCode','heldId','positionCode','salesRef',
-  'disposalMethod','receiver','originalDocumentId','replacementKind','replacementQuantity','periodApprovalRef','periodFrom','periodTo','authorizedSourceKey','customerCode','unitPrice','currencyCode','sourceKind','sourceFarmCode','sourceReceipt','dailyLogId','expectedReportHash','correction','finalProductionStatus','supplementShift','supplementOccupancyId']);
+  'disposalMethod','receiver','originalDocumentId','replacementKind','replacementQuantity','periodApprovalRef','periodFrom','periodTo','authorizedSourceKey','customerCode','unitPrice','currencyCode','sourceKind','sourceFarmCode','sourceReceipt','dailyLogId','expectedReportHash','correction','finalProductionStatus','houseVacatedConfirmed','supplementShift','supplementOccupancyId']);
 const text = (v: unknown, label: string): string => {
   if (typeof v!=='string' || !v.trim() || v!==v.trim() || v.length>1000) throw new BadRequestException(`${label}必填且不能含首尾空格`);
   return v;
@@ -87,11 +88,11 @@ export async function assertNoHealthPending(m: EntityManager,flock: string,day: 
   const [tables]=await m.query("SELECT to_regclass('brd_vaccinations') AS immune,to_regclass('brd_medication_records') AS medicines");
   if(tables.immune && !onlyWithdrawal) {
     const pending=await m.query("SELECT 1 FROM brd_vaccinations WHERE flock_no=$1 AND status IN ('PLANNED','OVERDUE') AND actual_date IS NULL LIMIT 1",[flock]);
-    if(pending.length) throw new BadRequestException('群还有未完免疫计划，请先受控执行或取消');
+    if(pending.length) throw new BadRequestException({code:'FLOCK_CLOSE_VACCINATION_PENDING',message:'群还有未完免疫计划，请先受控执行或取消'});
   }
   if(tables.medicines) {
     const pending=await m.query("SELECT 1 FROM brd_medication_records WHERE flock_no=$1 AND status<>'CANCELLED' AND (end_date IS NULL OR end_date>=$2 OR withdraw_until>=$2) LIMIT 1",[flock,day]);
-    if(pending.length) throw new BadRequestException('鸡群仍在用药或休药隔离期，不允许关闭/交付待售鸡');
+    if(pending.length) throw new BadRequestException({code:'FLOCK_WITHDRAWAL_HOLD',message:'鸡群仍在用药或休药隔离期，不允许关闭/交付待售鸡'});
   }
 }
 
@@ -109,7 +110,7 @@ export async function assertFlockEvidence(
 }
 
 type FlockCloseIntent = {
-  id: string;
+  id: string | null;
   flock_no: string;
   house_code: string;
   company_code: string;
@@ -125,22 +126,22 @@ export async function assertFlockCloseReadiness(
   const lastReports=await m.query(`SELECT flock_no,shift,occupancy_id,eggs_by_grade,eggs_produced,dirty_eggs,broken_eggs FROM brd_daily_logs
     WHERE house_code=$1 AND log_date=$2 ${lock ? 'FOR UPDATE' : ''}`,[doc.house_code,day]);
   if(lastReports.some((r:any)=>r.flock_no!==doc.flock_no||r.occupancy_id!==occupancyId)
-    ||lastReports.length>1&&lastReports.some((r:any)=>r.shift==='DAILY'))throw new BadRequestException('关闭日存在身份不符或重复覆盖的汇总/班次日报');
+    ||lastReports.length>1&&lastReports.some((r:any)=>r.shift==='DAILY'))throw new BadRequestException({code:'FLOCK_CLOSE_REPORT_IDENTITY',message:'关闭日存在身份不符或重复覆盖的汇总/班次日报'});
   if(lastReports.some((r:any)=>r.shift!=='DAILY')) {
     const [schema]=await m.query("SELECT to_regclass('production_cutover_scopes') AS scopes");
     const active=schema?.scopes?await m.query(`SELECT 1 FROM production_cutover_scopes WHERE company_code=$1
       AND house_code=$2 AND first_production_date<=$3 AND state='ACTIVE'`,[doc.company_code,doc.house_code,day]):[];
     const shifts=await m.query("SELECT dict_code FROM sys_dict WHERE dict_type='PRODUCTION_REPORT_SHIFT' AND status='ACTIVE' AND dict_code<>'DAILY'");
     if(!active.length||!shifts.length||shifts.some((s:any)=>!lastReports.some((r:any)=>r.shift===s.dict_code))
-      ||lastReports.some((r:any)=>!shifts.some((s:any)=>s.dict_code===r.shift)))throw new BadRequestException('关闭日正式班次未全部确认，请补齐含零产蛋班次的实际日报');
+      ||lastReports.some((r:any)=>!shifts.some((s:any)=>s.dict_code===r.shift)))throw new BadRequestException({code:'FLOCK_CLOSE_SHIFTS_INCOMPLETE',message:'关闭日正式班次未全部确认，请补齐含零产蛋班次的实际日报'});
   }
   const lastReport=lastReports[0];
-  if(!lastReport&&p.finalProductionStatus!=='CONFIRMED_ZERO')throw new BadRequestException('请先确认关闭当天DAILY日报，或上传真实零产蛋签认后再关闭');
-  if(p.finalProductionStatus==='CONFIRMED_ZERO'&&lastReports.some((r:any)=>Object.values(r.eggs_by_grade??{}).some(n=>Number(n)>0)||['eggs_produced','dirty_eggs','broken_eggs'].some(k=>Number(r[k]??0)>0)))throw new BadRequestException('关闭日已有实际产蛋，不得签认为零');
+  if(!lastReport&&p.finalProductionStatus!=='CONFIRMED_ZERO')throw new BadRequestException({code:'FLOCK_CLOSE_REPORT_REQUIRED',message:'请先确认关闭当天DAILY日报，或上传真实零产蛋签认后再关闭'});
+  if(p.finalProductionStatus==='CONFIRMED_ZERO'&&lastReports.some((r:any)=>Object.values(r.eggs_by_grade??{}).some(n=>Number(n)>0)||['eggs_produced','dirty_eggs','broken_eggs'].some(k=>Number(r[k]??0)>0)))throw new BadRequestException({code:'FLOCK_CLOSE_ZERO_PRODUCTION_CONFLICT',message:'关闭日已有实际产蛋，不得签认为零'});
   const blockers=await flockHandoverBlockers(m,occupancyId,day,scope);
   if (blockers.length) throw new ConflictException({code:'FLOCK_HANDOVER_CLOSE_HOLD',blockers,
     message:`该鸡群仍有交接或生产单据待核：${blockers[0].reference}，请查看关群待办`});
-  const pending=await m.query("SELECT 1 FROM brd_flock_documents WHERE flock_no=$1 AND id<>$2 AND status IN ('DRAFT','SUBMITTED','APPROVED') LIMIT 1",[doc.flock_no,doc.id]);
+  const pending=await m.query("SELECT 1 FROM brd_flock_documents WHERE flock_no=$1 AND id IS DISTINCT FROM $2 AND status IN ('DRAFT','SUBMITTED','APPROVED') LIMIT 1",[doc.flock_no,doc.id]);
   if (pending.length) throw new BadRequestException({
     code:'FLOCK_OPEN_DOCUMENTS',
     message:'还有未完生命周期单据，请有权限的人员办理或取消重复的关群单',
@@ -261,6 +262,7 @@ export class FlockLifecycleService {
     for (const k of ['sourceKey','houseCode','reason']) p[k]=text(p[k],k);
     if (p.sourceKey.length>120) throw new BadRequestException('幂等来源长度超过120');
     p.businessDate=flockBusinessDate(p.businessDate);
+    if (p.kind==='CLOSE' && (!Number.isSafeInteger(p.expectedVersion) || p.expectedVersion<0)) rejectClose('FLOCK_STALE_BALANCE');
     p.expectedVersion=birdCount(p.expectedVersion,'余额版本');
     if (['CLEAN_START','CLEAN_ACCEPT','ADMIT'].includes(p.kind)) p.expectedHouseVersion=birdCount(p.expectedHouseVersion,'鸡舍版本');
     if (!['ADMIT','CLEAN_START','CLEAN_ACCEPT'].includes(p.kind)) p.flockNo=text(p.flockNo,'鸡群');
@@ -340,6 +342,7 @@ export class FlockLifecycleService {
       await m.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`flock-doc:${initialHouse.company_code}:${p.sourceKey}`]);
       const [prior]=await m.query('SELECT *,business_date::text AS business_date FROM brd_flock_documents WHERE company_code=$1 AND source_key=$2',[initialHouse.company_code,p.sourceKey]);
       if (!prior) await this.lockHouses(m,[p.houseCode,p.targetHouseCode]);
+      if (!prior && p.kind==='CLOSE') await this.lockHouseRecords(m,[p.houseCode]);
       const h=await this.house(m,p.houseCode,scope);
       if (h.company_code!==initialHouse.company_code) throw new ConflictException('鸡舍归属已变，请重新审查单据');
       if (p.targetHouseCode) {
@@ -355,6 +358,9 @@ export class FlockLifecycleService {
       // Close locks the same balance before it checks for outstanding documents.
       const balance = p.flockNo ? await this.lockBalance(m,p.flockNo) : undefined;
       assertOrdinaryFlockState(p.kind,balance,h);
+      if (p.kind==='CLOSE') {
+        p.originalOccupancyId=await checkLockedClose(m,p.flockNo,h,p.businessDate,p);
+      }
       if (p.kind==='SELL_HELD') assertHeldSalePrice(p.unitPrice,p.quantity);
       await assertFlockEvidence(m,p,h,actor.id);
       if(p.kind==='REPORT_CORRECTION'){
@@ -380,15 +386,18 @@ export class FlockLifecycleService {
         if(zero?.payload.finalProductionStatus==='CONFIRMED_ZERO')p.originalZeroConfirmation={documentId:zero.id,contentHash:zero.content_hash,statement:'CONFIRMED_ZERO',businessDate:p.businessDate};
       }
       if (p.kind==='HISTORY_AUTH') {
-        const [target]=await m.query(`SELECT id,status,flock_no,house_code,farm_code,site_code,business_date::text AS business_date
-          FROM brd_flock_documents WHERE company_code=$1 AND source_key=$2 AND kind='REPORT_CORRECTION' AND payload ? 'supplementShift'`,
+        const [target]=await m.query(`SELECT id,kind,status,flock_no,house_code,farm_code,site_code,business_date::text AS business_date
+          FROM brd_flock_documents WHERE company_code=$1 AND source_key=$2 AND (kind='CLOSE' OR kind='REPORT_CORRECTION' AND payload ? 'supplementShift')`,
           [h.company_code,p.authorizedSourceKey]);
         if (target) {
           if (target.flock_no!==p.flockNo || target.house_code!==h.house_code || target.farm_code!==h.farm_code || target.site_code!==h.site_code
             || target.business_date!==p.periodFrom || target.business_date!==p.periodTo || !['DRAFT','SUBMITTED','APPROVED'].includes(target.status)) {
-            throw new BadRequestException('缺班授权须绑定同一范围及单一原业务日的在途草稿');
+            throw new BadRequestException('授权须绑定同一范围及单一原业务日的在途草稿');
           }
-          p.authorizedShiftDocumentId=target.id;
+          if (target.kind==='CLOSE') {
+            if (p.originalDocumentId!==undefined && p.originalDocumentId!==target.id) throw new BadRequestException('关群授权的原单编号不符');
+            p.authorizedCloseDocumentId=target.id;
+          } else p.authorizedShiftDocumentId=target.id;
         }
       }
       const id=randomUUID();
@@ -645,6 +654,11 @@ export class FlockLifecycleService {
     return lockedHouses;
   }
 
+  private async lockHouseRecords(m: EntityManager, codes: string[]) {
+    await m.query(`SELECT h.house_code FROM brd_houses h JOIN brd_farms f ON f.farm_code=h.farm_code
+      WHERE h.house_code=ANY($1) ORDER BY h.house_code FOR SHARE OF h,f`,[codes]);
+  }
+
   private async lockBalance(m: EntityManager, flockNo: string) {
     const [balance]=await m.query('SELECT *,baseline_on::text AS baseline_on,last_business_date::text AS last_business_date,closed_on::text AS closed_on FROM brd_flock_balances WHERE flock_no=$1 FOR UPDATE',[flockNo]);
     return balance;
@@ -663,12 +677,14 @@ export class FlockLifecycleService {
         houseCodes.push(...previous.map((row:{house_code:string})=>row.house_code));
       }
       const lockedHouses=await this.lockHouses(m,houseCodes);
-      if (action!=='cancel'&&['ADMIT','TRANSFER','CLEAN_START','CLEAN_ACCEPT'].includes(identity.kind)) {
-        await m.query(`SELECT h.house_code FROM brd_houses h JOIN brd_farms f ON f.farm_code=h.farm_code
-          WHERE h.house_code=ANY($1) ORDER BY h.house_code FOR SHARE OF h,f`,[lockedHouses]);
+      if (action!=='cancel'&&['ADMIT','TRANSFER','CLEAN_START','CLEAN_ACCEPT','CLOSE'].includes(identity.kind)) {
+        await this.lockHouseRecords(m,lockedHouses);
       }
       const h=await this.house(m,identity.house_code,scope);
-      if (identity.company_code!==h.company_code || identity.farm_code!==h.farm_code || identity.site_code!==h.site_code) throw new ConflictException('鸡舍归属已变，请重新审查单据');
+      if (identity.company_code!==h.company_code || identity.farm_code!==h.farm_code || identity.site_code!==h.site_code) {
+        if (identity.kind==='CLOSE') rejectClose('FLOCK_OWNERSHIP_CHANGED');
+        throw new ConflictException('鸡舍归属已变，请重新审查单据');
+      }
       let target: Awaited<ReturnType<FlockLifecycleService['house']>> | undefined;
       if (identity.payload.targetHouseCode) {
         target=await this.house(m,identity.payload.targetHouseCode,scope);
@@ -685,6 +701,9 @@ export class FlockLifecycleService {
       const checkOrdinary = action!=='cancel' && (isOrdinaryFlockAction(doc.kind) || doc.kind==='BASELINE');
       const balance = checkOrdinary ? await this.lockBalance(m,doc.flock_no) : undefined;
       if (checkOrdinary) assertOrdinaryFlockState(doc.kind,balance,h);
+      if (doc.kind==='CLOSE' && action!=='cancel') {
+        await checkLockedClose(m,doc.flock_no,h,doc.business_date,doc.payload,doc.payload.originalOccupancyId ?? '');
+      }
       if (doc.kind==='BASELINE' && (action==='submit' || action==='approve')) {
         const [flock]=await m.query('SELECT breed_code FROM brd_flocks WHERE flock_no=$1 AND house_code=$2 AND farm_code=$3 FOR SHARE',[doc.flock_no,doc.house_code,h.farm_code]);
         if (!flock || !await this.activeBreed(m,flock.breed_code)) throw new BadRequestException(baselineBreedRequired);
@@ -721,12 +740,23 @@ export class FlockLifecycleService {
   private async post(m: EntityManager, doc: any, h: any, scope: OrgScope, actor: FlockActor) {
     const p=doc.payload; const day=flockBusinessDate(p.businessDate);
     const [clock]=await m.query("SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Singapore')::date::text AS today");
+    if (doc.kind==='CLOSE') {
+      const blocker=await closePeriodBlocker(m,day,clock.today,doc.id);
+      if (blocker) rejectClose(blocker);
+    }
     if (day>clock.today) throw new BadRequestException('未来日期只能计划，不能过账');
     if (!['REPORT_CORRECTION','REVERSE'].includes(doc.kind)&&(h.status!=='ACTIVE' || h.farm_status!=='ACTIVE')) throw new BadRequestException('鸡舍或农场未启用');
     // Previous-month corrections need a named close-period approval receipt; no implicit reopening.
     const monthStart=clock.today.slice(0,7)+'-01';
     if (doc.kind==='HISTORY_AUTH') {
       if(day<monthStart || p.periodTo>=monthStart) throw new BadRequestException('历史授权须当期签发且仅覆盖已结束月份');
+      if (p.authorizedCloseDocumentId) {
+        const [target]=await m.query(`SELECT 1 FROM brd_flock_documents WHERE id=$1 AND kind='CLOSE'
+          AND status IN ('DRAFT','SUBMITTED','APPROVED') AND company_code=$2 AND farm_code=$3 AND site_code=$4
+          AND house_code=$5 AND flock_no=$6 AND source_key=$7 AND business_date=$8`,
+          [p.authorizedCloseDocumentId,doc.company_code,doc.farm_code,doc.site_code,doc.house_code,doc.flock_no,p.authorizedSourceKey,p.periodFrom]);
+        if (!target) throw new ConflictException('原关群单已变化，请刷新');
+      }
       if (p.authorizedShiftDocumentId) {
         const target=await m.query(`SELECT 1 FROM brd_flock_documents WHERE id=$1 AND company_code=$2 AND house_code=$3
           AND flock_no=$4 AND source_key=$5 AND business_date=$6 AND status IN ('DRAFT','SUBMITTED','APPROVED')
@@ -743,7 +773,7 @@ export class FlockLifecycleService {
     }
     if (p.supplementShift) {
       if (!await hasFormalReportAuthorization(m,doc.id)) throw new BadRequestException('跨月历史更正需真实已过账且绑定本单及影响期间的授权');
-    } else if (day<monthStart || impactedDay<monthStart) {
+    } else if (doc.kind!=='CLOSE' && (day<monthStart || impactedDay<monthStart)) {
       const [authorization]=await m.query(`SELECT id FROM brd_flock_documents WHERE kind='HISTORY_AUTH' AND status='POSTED'
         AND company_code=$1 AND flock_no=$2 AND house_code=$3 AND payload->>'authorizedSourceKey'=$4
         AND payload->>'periodFrom'<=$5 AND payload->>'periodTo'>=$5 AND ($6::text='' OR id=$6)
@@ -856,7 +886,6 @@ export class FlockLifecycleService {
       await m.query('UPDATE brd_flock_balances SET house_code=$2,farm_code=$3,site_code=$4 WHERE flock_no=$1',[doc.flock_no,t.house_code,t.farm_code,t.site_code]);
       await m.query('UPDATE brd_flocks SET house_code=$2,farm_code=$3,site_code=$4 WHERE flock_no=$1',[doc.flock_no,t.house_code,t.farm_code,t.site_code]);
     } else if (doc.kind==='CLOSE') {
-      if (balance.quantity!==0) throw new BadRequestException('存栏未归零，不能关闭');
       await assertFlockCloseReadiness(m,doc,occ.id,scope,{lock:true});
       // End exclusive on following day: today's eggs keep old provenance; next flock starts later.
       await m.query("UPDATE brd_flock_occupancies SET ended_on=$2::date+1,closed_document_id=$3 WHERE id=$1",[occ.id,day,doc.id]);

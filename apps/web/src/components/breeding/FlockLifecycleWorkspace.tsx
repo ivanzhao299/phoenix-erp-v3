@@ -10,6 +10,7 @@ import { EmptyState, ErrorState, PresentationalTable, StatusBadge, type ColumnV3
 import { CompanySelector, CustomerSelector, FarmSelector, HouseSelector } from '@/components/shared-selectors/MasterDataSelectors';
 import FlockLifecycle, { isFlockLifecyclePage, type FlockLifecycleFormContext } from '@/components/FlockLifecycle';
 import FlockLifecycleDocument, { LifecycleDetailDialog } from './FlockLifecycleDocument';
+import { ClosePreviewPanel, DispositionLinks, useClosePreview } from './FlockClosePreview';
 import { useLifecycleRead } from './flock-lifecycle-workspace-api';
 import { useLifecycleLabels } from './flock-lifecycle-workspace-labels';
 import {
@@ -117,13 +118,14 @@ function Workspace({ actor, section, mobile }: { actor: string; section: Lifecyc
     heldId: current.get('heldId') ?? undefined,
     documentId: current.get('documentId') ?? undefined,
     occupancyId: current.get('occupancyId') ?? undefined,
+    finalProductionStatus: current.get('finalProductionStatus') === 'CONFIRMED_ZERO' ? 'CONFIRMED_ZERO' : undefined,
   } : undefined;
 
   const query = buildDocumentQuery(section, view, current, review);
   const dataPath = resourceView || !validReview ? null
     : `/${section === 'inbox' && !review ? 'inbox' : 'documents/search'}?${query}`;
   const docs = useLifecycleRead<LifecyclePage<LifecycleDocument>>(dataPath);
-  const resource = useLifecycleRead<LifecycleRow[]>(resourceView && !pickerDay ? heldView ? '/held' : '/houses' : null);
+  const resource = useLifecycleRead<LifecycleRow[]>(resourceView && !pickerDay ? heldView ? '/held' : '/houses' : null, houseView);
   const occupancyQuery = new URLSearchParams({ date: pickerDay ?? '', limit: String(pageLimit) });
   if (cursor) occupancyQuery.set('cursor', cursor);
   const occupancy = useLifecycleRead<LifecyclePage<LifecycleRow>>(pickerDay && validPickerDay ? `/occupancies/search?${occupancyQuery}` : null);
@@ -160,6 +162,7 @@ function Workspace({ actor, section, mobile }: { actor: string; section: Lifecyc
       heldId: payload.heldId ?? null,
       documentId: payload.documentId ?? null,
       occupancyId: payload.occupancyId ?? null,
+      finalProductionStatus: payload.finalProductionStatus ?? null,
       date: payload.date ?? pickerDay,
     });
   }
@@ -280,7 +283,7 @@ function Workspace({ actor, section, mobile }: { actor: string; section: Lifecyc
           {cursorPagination}
         </>}
         {resourceView && (listLoading || resourceAvailable) && <ResourceTable
-          held={heldView} picker={picker} rows={shownResources} loading={listLoading} emptyText={listEmpty}
+          mobile={mobile} day={datePattern.test(reviewDay) ? reviewDay : businessToday()} held={heldView} picker={picker} rows={shownResources} loading={listLoading} emptyText={listEmpty}
           canCreate={canCreate} onForm={openForm} onDocument={openDocument} onBlockers={setBlockerSelection}
         />}
         {pickerDay && validPickerDay && cursorPagination}
@@ -305,7 +308,9 @@ function Workspace({ actor, section, mobile }: { actor: string; section: Lifecyc
       created={current.get('saved') === '1'} sourceId={current.get('sourceDoc') ?? undefined}
       onClose={closeDocument} onExpand={() => update({ full: '1' })} onChanged={reload}
       onOpen={openDocument} onForm={openForm} canCreate={canCreate} />}
-    {blockerSelection && !formKind && !docId && <TurnaroundBlockers row={blockerSelection} mobile={mobile} close={() => setBlockerSelection(undefined)} />}
+    {houseView && blockerSelection && !formKind && !docId && <TurnaroundBlockers row={blockerSelection} mobile={mobile} initialDate={datePattern.test(reviewDay) ? reviewDay : businessToday()}
+      canCreate={canCreate} openForm={(target, payload) => { setBlockerSelection(undefined); openForm(target, payload); }}
+      close={() => setBlockerSelection(undefined)} />}
   </div>;
 }
 
@@ -455,7 +460,8 @@ function documentColumns(
     ],
     inbox: [
       { key: 'creator', title: label('creator') },
-      { key: 'blockers', title: label('blockers'), render: row => (row.blockers ?? []).map(blockerLabel).join(' · ') || missing },
+      { key: 'blockers', title: label('blockers'), render: row => (row.blockers ?? []).map(blockerLabel).join(' · ')
+        || (row.kind === 'CLOSE' && row.nextAction === 'post' ? label('closeChecksInDetail') : missing) },
     ],
   };
   return [
@@ -473,7 +479,9 @@ function documentColumns(
   ];
 }
 
-function ResourceTable({ held, picker, rows, loading, emptyText, canCreate, onForm, onDocument, onBlockers }: {
+function ResourceTable({ day, mobile, held, picker, rows, loading, emptyText, canCreate, onForm, onDocument, onBlockers }: {
+  day: string;
+  mobile: boolean;
   held: boolean;
   picker: boolean;
   rows: LifecycleRow[];
@@ -498,6 +506,30 @@ function ResourceTable({ held, picker, rows, loading, emptyText, canCreate, onFo
       <div className={css.actions}>{cell('MORTALITY', 'createMortality', row)}{cell('CULL', 'createCull', row)}</div>
     </li>)}
   </ul> : <EmptyState title={emptyText} />;
+  function turnaroundActions(row: LifecycleRow) {
+    const hasCurrentFlock = Boolean(row.occupancy_id && row.flock_no && !row.closed_on);
+    const needsReview = row.entry_readiness === 'HISTORY_REVIEW' || row.entry_readiness === 'OCCUPIED'
+      && (!hasCurrentFlock || typeof row.quantity !== 'number' || !Number.isSafeInteger(row.quantity) || row.quantity < 0);
+    if (needsReview) return <>
+      <span>{label('reviewOccupancy')}</span>
+      {cell('BASELINE', 'createBaseline', row, { date: day })}
+    </>;
+    if (row.entry_readiness === 'OCCUPIED') return <>
+      {row.quantity === 0 ? <>
+        <span>{label('closeEffect')}</span>
+        {canCreate('CLOSE') ? cell('CLOSE', 'createClose', row, { date: day }) : <span>{label('closeHandoff')}</span>}
+      </> : <>
+        <span>{label('remainingFlock', { count: new Intl.NumberFormat(locale).format(Number(row.quantity)) })}</span>
+        {canCreate('MORTALITY') ? <DispositionLinks day={day} mobile={mobile} houseCode={String(row.house_code)}
+          occupancyId={String(row.occupancy_id)} flockNo={String(row.flock_no)} /> : <span>{label('dispositionHandoff')}</span>}
+      </>}
+      <button type="button" onClick={() => onBlockers(row)}>{label('checkBlockers')}</button>
+    </>;
+    if (['DIRTY', 'FIRST_CLEAN'].includes(String(row.entry_readiness))) return cell('CLEAN_START', 'createClean', row);
+    if (row.entry_readiness === 'CLEANING') return cell('CLEAN_ACCEPT', 'createAccept', row);
+    if (row.entry_readiness === 'READY' && !row.occupancy_id && !row.flock_no) return cell('ADMIT', 'createAdmit', row, { date: day });
+    return null;
+  }
   const leading: ColumnV3<LifecycleRow>[] = held ? [{ key: 'id', title: label('batch') }] : [];
   const facts: ColumnV3<LifecycleRow>[] = held ? [
     { key: 'position_code', title: label('position') },
@@ -516,41 +548,31 @@ function ResourceTable({ held, picker, rows, loading, emptyText, canCreate, onFo
     { key: 'quantity', title: label('balance'), align: 'right', render: row => quantity(row.quantity) },
     { key: 'actions', title: label('actions'), render: row => held
       ? Number(row.quantity) > 0 && cell('SELL_HELD', 'createSell', row, { heldId: String(row.id) })
-      : <div className={css.actions}>
-        {row.entry_readiness === 'OCCUPIED' && <>
-          {cell('CLOSE', 'createClose', row)}
-          {Boolean(row.occupancy_id) && <button type="button" onClick={() => onBlockers(row)}>{label('checkBlockers')}</button>}
-        </>}
-        {['DIRTY', 'FIRST_CLEAN'].includes(String(row.entry_readiness)) && cell('CLEAN_START', 'createClean', row)}
-        {row.entry_readiness === 'CLEANING' && cell('CLEAN_ACCEPT', 'createAccept', row)}
-        {row.entry_readiness === 'READY' && cell('ADMIT', 'createAdmit', row)}
-      </div>,
+      : <div className={css.actions}>{turnaroundActions(row)}</div>,
     },
   ];
   return <PresentationalTable columns={columns} rowKey={row => String(row.id ?? row.house_code)}
     rows={rows} loading={loading} pageSize={pageLimit} emptyText={emptyText} />;
 }
 
-function TurnaroundBlockers({ row, mobile, close }: { row: LifecycleRow; mobile: boolean; close: () => void }) {
-  const { label, blockerLabel } = useLifecycleLabels();
+function TurnaroundBlockers({ row, mobile, initialDate, canCreate, openForm, close }: {
+  row: LifecycleRow; mobile: boolean; initialDate: string; canCreate: (kind: LifecycleKind) => boolean;
+  openForm: (kind: LifecycleKind, context: FormContext) => void; close: () => void;
+}) {
+  const { label } = useLifecycleLabels();
   const canOpenWorkbench = usePermission('MENU_PROD_INBOUND').canView;
-  const [date, setDate] = useState(businessToday);
-  const path = datePattern.test(date) ? `/occupancies/${encodeURIComponent(String(row.occupancy_id))}/close-blockers?${new URLSearchParams({ businessDate: date })}` : null;
-  const blockers = useLifecycleRead<LifecycleRow[]>(path);
-  return <LifecycleDetailDialog title={label('blockers')} subtitle={String(row.house_name ?? row.house_code)} onClose={close}>
-    <label>{label('date')} <input type="date" value={date} onChange={event => setDate(event.target.value)} /></label>
-    {blockers.loading && <p role="status">{label('loading')}</p>}
-    {blockers.error && <ErrorState title={label(errorTitle(blockers.error.status))} onRetry={blockers.reload} compact />}
-    {blockers.data?.length === 0 && <p>{label('noBlockers')}</p>}
-    {blockers.data?.map((blocker, index) => {
-      const code = String(blocker.reason ?? '');
-      if (code === 'OTHER_SCOPE_REVIEW') return <p key={code}>{label('blockedOtherScope')}</p>;
-      return <div className={css.event} key={`${code}:${index}`}>
-        <p>{blockerLabel(code)} · {stringify(blocker.reference)}</p>
-        <p>{label('handoverHandoff')}</p>
-      </div>;
-    })}
-    {canOpenWorkbench && blockers.data?.some(row => row.reason !== 'OTHER_SCOPE_REVIEW') &&
-      <p><Link href={mobile ? '/mobile/production-inbound' : '/breeding/production-inbound'}>{label('reviewBack')}</Link></p>}
+  const [date, setDate] = useState(initialDate);
+  const [production, setProduction] = useState('REPORTED');
+  const houseCode = String(row.house_code);
+  const flockNo = String(row.flock_no);
+  const occupancyId = String(row.occupancy_id);
+  const day = datePattern.test(date) ? date : '';
+  const checks = useClosePreview(occupancyId, day, production);
+  return <LifecycleDetailDialog title={label('checkBlockers')} subtitle={String(row.house_name ?? row.house_code)} onClose={close}>
+    <label>{label('date')} <input type="date" required value={date} onChange={event => setDate(event.target.value)} /></label>
+    <ClosePreviewPanel {...{ checks, production, setProduction, day, mobile, houseCode, flockNo, occupancyId, canOpenWorkbench }}
+      canCreateDisposition={canCreate('MORTALITY')} />
+    {checks.canDraft && canCreate('CLOSE') && <button type="button" onClick={() =>
+      openForm('CLOSE', { houseCode, flockNo, occupancyId, date: day, finalProductionStatus: production })}>{label('createClose')}</button>}
   </LifecycleDetailDialog>;
 }

@@ -79,13 +79,13 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
    INSERT INTO sys_organizations(id,org_code,org_name,org_type,level,status,company_code,parent_id,sort_order) VALUES
     (1,'CA','Company A','COMPANY',2,'ACTIVE','CA',NULL,0),(2,'CB','Company B','COMPANY',2,'ACTIVE','CB',NULL,0),
     (3,'SA','Site A','SITE',3,'ACTIVE','CA',1,0),(4,'SA2','Site A2','SITE',3,'ACTIVE','CA',1,0),(5,'SB','Site B','SITE',3,'ACTIVE','CB',2,0) ON CONFLICT DO NOTHING;
-   INSERT INTO sys_role VALUES('ROLE_KEEPER','ACTIVE'),('ROLE_REVIEWER','ACTIVE'),('ROLE_POSTER','ACTIVE'),('ROLE_ADMIN','ACTIVE') ON CONFLICT DO NOTHING;
-   INSERT INTO fixture_users VALUES(1,'keeper','ROLE_KEEPER'),(2,'reviewer','ROLE_REVIEWER'),(3,'poster','ROLE_POSTER'),(4,'other_farm','ROLE_KEEPER'),(5,'unbound','ROLE_KEEPER'),(6,'admin','ROLE_ADMIN'),(7,'foreign','ROLE_KEEPER') ON CONFLICT DO NOTHING;
-   INSERT INTO sys_user_farm_scopes(user_id,farm_code) SELECT id,'A' FROM fixture_users WHERE id IN(1,2,3) AND NOT EXISTS(SELECT 1 FROM sys_user_farm_scopes s WHERE s.user_id=fixture_users.id);
+   INSERT INTO sys_role VALUES('ROLE_KEEPER','ACTIVE'),('ROLE_REVIEWER','ACTIVE'),('ROLE_POSTER','ACTIVE'),('ROLE_VIEWER','ACTIVE'),('ROLE_ADMIN','ACTIVE') ON CONFLICT DO NOTHING;
+   INSERT INTO fixture_users VALUES(1,'keeper','ROLE_KEEPER'),(2,'reviewer','ROLE_REVIEWER'),(3,'poster','ROLE_POSTER'),(4,'other_farm','ROLE_KEEPER'),(5,'unbound','ROLE_KEEPER'),(6,'admin','ROLE_ADMIN'),(7,'foreign','ROLE_KEEPER'),(8,'viewer','ROLE_VIEWER') ON CONFLICT DO NOTHING;
+   INSERT INTO sys_user_farm_scopes(user_id,farm_code) SELECT id,'A' FROM fixture_users WHERE id IN(1,2,3,8) AND NOT EXISTS(SELECT 1 FROM sys_user_farm_scopes s WHERE s.user_id=fixture_users.id);
    INSERT INTO sys_user_farm_scopes(user_id,farm_code) SELECT id,CASE WHEN id=4 THEN 'A2' ELSE 'B' END FROM fixture_users WHERE id IN(4,7) AND NOT EXISTS(SELECT 1 FROM sys_user_farm_scopes s WHERE s.user_id=fixture_users.id);
    INSERT INTO fixture_permissions VALUES('ROLE_KEEPER','MENU_FARM_DATA:V'),('ROLE_KEEPER','MENU_FLOCK_CREATE:E'),('ROLE_KEEPER','MENU_FLOCK_BASELINE:A'),
     ('ROLE_REVIEWER','MENU_FARM_DATA:V'),('ROLE_REVIEWER','MENU_FLOCK_APPROVE:A'),('ROLE_REVIEWER','MENU_FLOCK_BASELINE:A'),
-    ('ROLE_POSTER','MENU_FARM_DATA:V'),('ROLE_POSTER','MENU_FLOCK_POST:E'),('ROLE_POSTER','MENU_FLOCK_BASELINE:A'),('ROLE_ADMIN','*'),('ROLE_KEEPER','MENU_FLOCK_REPORT:A'),('ROLE_REVIEWER','MENU_FLOCK_REPORT:A'),('ROLE_POSTER','MENU_FLOCK_REPORT:A'),('ROLE_KEEPER','MENU_FLOCK_CLEAN:A'),('ROLE_REVIEWER','MENU_FLOCK_CLEAN:A'),('ROLE_POSTER','MENU_FLOCK_CLEAN:A') ON CONFLICT DO NOTHING;
+    ('ROLE_VIEWER','MENU_FARM_DATA:V'),('ROLE_POSTER','MENU_FARM_DATA:V'),('ROLE_POSTER','MENU_FLOCK_POST:E'),('ROLE_POSTER','MENU_FLOCK_BASELINE:A'),('ROLE_ADMIN','*'),('ROLE_KEEPER','MENU_FLOCK_CLOSE:A'),('ROLE_REVIEWER','MENU_FLOCK_CLOSE:A'),('ROLE_POSTER','MENU_FLOCK_CLOSE:A'),('ROLE_KEEPER','MENU_FLOCK_REPORT:A'),('ROLE_REVIEWER','MENU_FLOCK_REPORT:A'),('ROLE_POSTER','MENU_FLOCK_REPORT:A'),('ROLE_KEEPER','MENU_FLOCK_CLEAN:A'),('ROLE_REVIEWER','MENU_FLOCK_CLEAN:A'),('ROLE_POSTER','MENU_FLOCK_CLEAN:A') ON CONFLICT DO NOTHING;
    INSERT INTO sys_dict(dict_type,dict_code,dict_label_zh,status) VALUES
     ('BRD_BREED','BREED','approved breed','ACTIVE'),('BRD_BREED','OTHER','another breed','ACTIVE'),('BRD_BREED','RETIRED_BREED','retired breed','INACTIVE') ON CONFLICT DO NOTHING;
    INSERT INTO sys_menu(menu_code,menu_name_zh,domain) VALUES('MENU_FARM_DATA','Flock data','FARM'),('MENU_PRC2_ORDER','Purchase order','PRC') ON CONFLICT DO NOTHING;`);
@@ -115,7 +115,7 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
   await db.query(`TRUNCATE brd_flock_admission_receipts,brd_flock_activity_sources,brd_flock_sales_settlements,inv_flock_source_links,brd_egg_source_receipts,brd_egg_day_routes,brd_flock_events,brd_flock_document_audits,brd_flock_daily_balances,brd_flock_held_balances,brd_flock_house_states,brd_flock_balances,brd_flock_occupancies,brd_flock_documents,brd_daily_logs,brd_flocks CASCADE;
     DELETE FROM sys_audit_log WHERE action='CONFIRM_BREED';
     INSERT INTO brd_flocks(flock_no,house_code,farm_code,company_code,site_code,breed_code,start_date,placement_date,initial_qty,current_qty,status) VALUES('FA','HA','A','CA','SA','BREED','2026-01-01','2026-01-01',100,100,'LAYING');`);
-  for(let id=1;id<=7;id++)scopeService.invalidate(String(id));
+  for(let id=1;id<=8;id++)scopeService.invalidate(String(id));
  });
  afterAll(async()=>{
   if(process.env.FLOCK_HTTP_HOLD==='1'){console.log('Owned HTTP/browser fixture ready');await new Promise<void>(done=>process.once('SIGUSR2',done));}
@@ -151,6 +151,48 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
   expect((await current(3)).body.data).toMatchObject({allowedActions:['post'],blockers:[]});
   await api(3,'post',`/documents/${loss.id}/post`).send({version:loss.version}).expect(201);
   expect((await db.query('SELECT quantity FROM brd_flock_balances'))[0].quantity).toBe(96);
+ });
+ it('binds close creation to the current zero preview, and keeps post-only checks separate from the next action',async()=>{
+  const evidence=[(await upload().expect(201)).body.fileId];
+  const submit=(id:string)=>api(1,'post',`/documents/${id}/submit`).send({version:0}).expect(201);
+  const approve=(id:string)=>api(2,'post',`/documents/${id}/approve`).send({version:1}).expect(201);
+  const post=(id:string)=>api(3,'post',`/documents/${id}/post`).send({version:2});
+  const reachPost=async(id:string)=>{await submit(id);await approve(id);await post(id).expect(201);};
+  const baseline=await api(1,'post','/documents').send(payload({evidence})).expect(201);
+  await reachPost(baseline.body.data.id);
+  const [occ]=await db.query("SELECT id FROM brd_flock_occupancies WHERE flock_no='FA'");
+  const businessDate='2026-11-11';
+  const url=`/occupancies/${occ.id}/close-preview`;
+  const preview=(mode='REPORTED')=>api(1,'get',url).query({businessDate,finalProductionStatus:mode}).expect(200);
+  const intent=payload({kind:'CLOSE',evidence,businessDate,finalProductionStatus:'REPORTED'});
+  const draft=(extra:Record<string,unknown>)=>api(1,'post','/documents').send({...intent,...extra});
+  expect((await preview()).body.data).toMatchObject({occupancyId:occ.id,businessDate,quantity:100,balanceVersion:0,
+    createBlockers:['FLOCK_CLOSE_NONZERO_BALANCE'],postCheck:{status:'pending',reasons:[]}});
+  await api(4,'get',url).query({businessDate}).expect(404);
+  expect((await draft({houseVacatedConfirmed:true}).expect(400)).body.code).toBe('FLOCK_CLOSE_NONZERO_BALANCE');
+  const cull=await api(1,'post','/documents').send(payload({kind:'CULL',evidence,businessDate,quantity:100,positionCode:'SEPARATE-HOLD'})).expect(201);
+  await reachPost(cull.body.data.id);
+  const zero=(await preview()).body.data;
+  expect(zero).toMatchObject({quantity:0,balanceVersion:1,createBlockers:[],postCheck:{status:'blocked',reasons:['FLOCK_CLOSE_REPORT_REQUIRED']}});
+  expect((await preview('CONFIRMED_ZERO')).body.data.postCheck).toEqual({status:'clear',reasons:[]});
+  const viewOnly=(await api(8,'get',url).query({businessDate}).expect(200)).body.data;
+  expect(viewOnly).toMatchObject({quantity:0,createBlockers:[],postCheck:{status:'pending',reasons:[]}});
+  for (const confirmation of [undefined,false,'true',1]) {
+    expect((await draft({expectedVersion:zero.balanceVersion,houseVacatedConfirmed:confirmation}).expect(400)).body.code)
+      .toBe('FLOCK_HOUSE_VACATED_UNCONFIRMED');
+  }
+  expect((await draft({houseVacatedConfirmed:true}).expect(409)).body.code).toBe('FLOCK_STALE_BALANCE');
+  const d=(await draft({expectedVersion:zero.balanceVersion,houseVacatedConfirmed:true}).expect(201)).body.data;
+  expect((await preview()).body.data).toMatchObject({createBlockers:['FLOCK_CLOSE_DUPLICATE'],postCheck:{status:'pending'}});
+  const detail=(actor:number)=>api(actor,'get',`/documents/${d.id}`).expect(200);
+  expect((await detail(1)).body.data).toMatchObject({blockers:[],nextAction:'submit',payload:{houseVacatedConfirmed:true,originalOccupancyId:occ.id},
+    postCheck:{status:'blocked',reasons:['FLOCK_CLOSE_REPORT_REQUIRED']}});
+  expect((await detail(8)).body.data).toMatchObject({allowedActions:[],postCheck:{status:'pending',reasons:[]}});
+  await submit(d.id);
+  expect((await detail(2)).body.data).toMatchObject({blockers:[],nextAction:'approve'});
+  await approve(d.id);
+  expect((await detail(3)).body.data).toMatchObject({nextAction:'post',blockers:['FLOCK_CLOSE_REPORT_REQUIRED']});
+  expect((await post(d.id).expect(400)).body.code).toBe('FLOCK_CLOSE_REPORT_REQUIRED');
  });
  it('guides first placement before submission and keeps a legacy approval intact until real inspection',async()=>{
   const evidence=(await upload(1,'HNEW').expect(201)).body.fileId;
@@ -391,8 +433,11 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
   const open='40000000-0000-0000-0000-000000000003';
   await db.query(`INSERT INTO brd_flock_documents(id,source_key,content_hash,kind,company_code,farm_code,site_code,house_code,flock_no,business_date,payload,status,created_by)
     VALUES($1,'opening','hash','BASELINE','CA','A','SA','HA','FA','2025-01-01','{}','POSTED','keeper')`,[open]);
+  const transfer='40000000-0000-0000-0000-000000000005';
+  await db.query(`INSERT INTO brd_flock_documents(id,source_key,content_hash,kind,company_code,farm_code,site_code,house_code,flock_no,business_date,payload,status,created_by)
+    VALUES($1,'transfer','hash','TRANSFER','CA','A','SA','HA','FA','2026-11-10','{"targetHouseCode":"HX"}','POSTED','keeper')`,[transfer]);
   await db.query(`INSERT INTO brd_flock_occupancies(id,flock_no,house_code,company_code,farm_code,site_code,began_on,ended_on,opened_document_id,capacity_snapshot)
-    VALUES($1,'FA','HA','CA','A','SA','2025-01-01','2026-11-10',$3,200),($2,'FA','HX','CA','A2','SA2','2026-11-10',NULL,$3,200)`,[oa,ox,open]);
+    VALUES($1,'FA','HA','CA','A','SA','2025-01-01','2026-11-10',$3,200),($2,'FA','HX','CA','A2','SA2','2026-11-10',NULL,$4,200)`,[oa,ox,open,transfer]);
   const [old]=await db.query(`INSERT INTO brd_daily_logs(flock_no,house_code,log_date,shift,occupancy_id)
     VALUES('FA','HA','2025-01-01','EARLY',$1) RETURNING id`,[oa]);
   await db.query(`INSERT INTO brd_daily_logs(flock_no,house_code,log_date,shift,occupancy_id)
@@ -415,16 +460,20 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
   expect((await api(1,'get','/occupancies/search').query({flockNo:'FA',date:'2026-11-10'}).expect(200)).body.data.items).toEqual([]);
   expect((await api(4,'get','/occupancies/search').query({id:ox,date:'2026-11-10'}).expect(200)).body.data.items).toMatchObject([{occupancy_id:ox}]);
   const held='40000000-0000-0000-0000-000000000004';
+  expect((await api(4,'get',`/occupancies/${ox}/close-preview`).query({businessDate:'2026-11-11'}).expect(200)).body.data)
+    .toMatchObject({quantity:null,balanceVersion:null,createBlockers:['FLOCK_BASELINE_REQUIRED'],postCheck:{status:'pending',reasons:[]}});
   await db.query(`INSERT INTO brd_flock_balances(flock_no,company_code,farm_code,site_code,house_code,quantity,baseline_on,last_business_date)
     VALUES('FA','CA','A2','SA2','HX',10,'2025-01-01','2026-11-10')`);
   await db.query(`INSERT INTO brd_flock_held_balances(id,flock_no,company_code,farm_code,house_code,position_code,quantity,document_id)
     VALUES($1,'FA','CA','A','HA','fixture-position',10,$2)`,[held,open]);
+  await db.query("UPDATE brd_flocks SET house_code='HX',farm_code='A2',site_code='SA2' WHERE flock_no='FA'");
+  await db.query("INSERT INTO brd_flock_house_states(house_code,state,document_id) VALUES('HX','OCCUPIED',$1)",[transfer]);
   const closeFromOldHouse=()=>api(1,'get',`/occupancies/${oa}/close-preview`).query({businessDate:'2026-11-09'}).expect(200);
-  expect((await closeFromOldHouse()).body.data).toEqual({blockers:['FLOCK_OWNERSHIP_CHANGED']});
+  expect((await closeFromOldHouse()).body.data).toMatchObject({quantity:null,balanceVersion:null,createBlockers:['FLOCK_OWNERSHIP_CHANGED'],postCheck:{status:'pending',reasons:[]}});
   expect((await api(4,'get',`/occupancies/${ox}/close-preview`).query({businessDate:'2026-11-11'}).expect(200)).body.data)
-    .toEqual({blockers:['FLOCK_CLOSE_NONZERO_BALANCE']});
+    .toMatchObject({quantity:10,balanceVersion:0,createBlockers:['FLOCK_CLOSE_NONZERO_BALANCE'],postCheck:{status:'pending',reasons:[]}});
   await db.query("UPDATE brd_flock_balances SET quantity=0,closed_on='2026-11-11' WHERE flock_no='FA'");
-  expect((await closeFromOldHouse()).body.data).toEqual({blockers:['FLOCK_OWNERSHIP_CHANGED']});
+  expect((await closeFromOldHouse()).body.data).toMatchObject({quantity:null,balanceVersion:null,createBlockers:['FLOCK_OWNERSHIP_CHANGED'],postCheck:{status:'pending',reasons:[]}});
   const delivery=`/held/${held}/delivery-blockers`;
   expect((await api(1,'get',delivery).query({businessDate:'2026-11-11'}).expect(200)).body.data)
     .toEqual({blocked:true,reason:'FLOCK_REQUIRED_HOUSE_SCOPE'});

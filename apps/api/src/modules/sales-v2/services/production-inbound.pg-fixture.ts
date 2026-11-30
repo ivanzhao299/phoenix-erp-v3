@@ -106,6 +106,8 @@ export async function installProductionInboundFixture(db: DataSource, grades: st
     await db.query(`ALTER TABLE brd_houses ADD COLUMN IF NOT EXISTS max_capacity int DEFAULT 5000, ADD COLUMN IF NOT EXISTS capacity int;
       ALTER TABLE brd_flocks ADD COLUMN IF NOT EXISTS initial_qty int DEFAULT 1000,ADD COLUMN IF NOT EXISTS current_qty int DEFAULT 1000,
         ADD COLUMN IF NOT EXISTS company_code text,ADD COLUMN IF NOT EXISTS site_code text,ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now();
+      UPDATE brd_flocks x SET company_code=f.company_code,site_code=f.mapped_site_code
+        FROM ${OrgOwnershipService.FARM_TABLE} f WHERE f.farm_code=x.farm_code;
       ALTER TABLE brd_daily_logs ADD COLUMN IF NOT EXISTS company_code text, ADD COLUMN IF NOT EXISTS flock_no text,ADD COLUMN IF NOT EXISTS shift text DEFAULT 'DAILY',
         ADD COLUMN IF NOT EXISTS mortality_qty int DEFAULT 0,ADD COLUMN IF NOT EXISTS elimination_qty int DEFAULT 0,
         ADD COLUMN IF NOT EXISTS opening_qty int,ADD COLUMN IF NOT EXISTS closing_qty int,ADD COLUMN IF NOT EXISTS eggs_produced int DEFAULT 0,ADD COLUMN IF NOT EXISTS lay_rate numeric;

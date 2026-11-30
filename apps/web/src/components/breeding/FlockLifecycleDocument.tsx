@@ -6,13 +6,14 @@ import { usePermission } from '@/hooks/usePermission';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { downloadProtectedPdf } from '@/lib/attachments';
 import FlockSettlementFinance from './FlockSettlementFinance';
+import { FlockPostCheck } from './FlockClosePreview';
 import FlockBreedConfirmation from './FlockBreedConfirmation';
 import {
   detailPath, readLifecycleDocument, readLifecycleEvidence, sendLifecycleAction, useLifecycleRead,
 } from './flock-lifecycle-workspace-api';
 import { useLifecycleLabels } from './flock-lifecycle-workspace-labels';
 import {
-  asRow, documentIdPattern, missing, stringify,
+  asRow, businessToday, datePattern, documentIdPattern, missing, stringify,
   type LifecycleAction, type LifecycleDocument, type LifecycleKind, type LifecycleRow,
 } from './flock-lifecycle-workspace';
 import css from './FlockLifecycleWorkspace.module.css';
@@ -205,7 +206,8 @@ export default function FlockLifecycleDocument({
             setReceipt({ action, version: current.version, status: current.status });
           }
         } else {
-          setActionError(error.message || label('actionFailed'));
+          const code = (error as { businessCode?: unknown }).businessCode;
+          setActionError(typeof code === 'string' ? blockerLabel(code) : detail.kind === 'CLOSE' ? label('closeCheckFailed') : error.message || label('actionFailed'));
         }
       } catch {
         setUnknownResult(true);
@@ -249,6 +251,7 @@ export default function FlockLifecycleDocument({
   const payload = asRow(detail?.payload);
   const settlement = asRow(detail?.settlement);
   const blockers = detail?.blockers ?? [];
+  const actionBlockers = blockers.filter(code => !detail?.postCheck?.reasons.includes(code));
   const createdVersion = detail?.audits?.find(event => String(event.action).toUpperCase() === 'CREATE')?.version;
   const images = Array.isArray(payload.evidence) ? payload.evidence.filter((value): value is string => typeof value === 'string') : [];
   const next = detail?.nextAction ?? nextStep[detail?.status ?? ''];
@@ -299,12 +302,18 @@ export default function FlockLifecycleDocument({
     ADJUST: [['difference', quantity(payload.quantity)], ['receipt', payload.differenceReceipt]],
     REPORT_CORRECTION: [['report', payload.dailyLogId || missing], ['occupancy', payload.originalOccupancyId],
       ['receipt', payload.differenceReceipt]],
+    CLOSE: [['vacatedSignoff', label(payload.houseVacatedConfirmed === true ? 'vacatedStatement' : 'FLOCK_HOUSE_VACATED_UNCONFIRMED')]],
     HISTORY_AUTH: [['sourceDate', `${date(payload.periodFrom)} – ${date(payload.periodTo)}`]],
   };
   const canReverse = detail?.status === 'POSTED' && ['MORTALITY', 'CULL', 'ADJUST'].includes(detail.kind)
     && Boolean(detail.reversal) && !asRow(detail.reversal).already_reversed && canCreate('REVERSE');
-  const canAuthorize = detail && ['DRAFT', 'SUBMITTED', 'APPROVED'].includes(detail.status)
-    && ['ADJUST', 'REVERSE', 'REPORT_CORRECTION'].includes(detail.kind) && canCreate('HISTORY_AUTH');
+  const active = detail && ['DRAFT', 'SUBMITTED', 'APPROVED'].includes(detail.status);
+  const closeDay = detail?.business_date?.slice(0, 10) ?? '';
+  const closeNeedsAuth = active && detail.kind === 'CLOSE' && datePattern.test(closeDay)
+    && closeDay.slice(0, 7) < businessToday().slice(0, 7)
+    && detail.periodAuthorizationRequired === true;
+  const canAuthorize = active && (closeNeedsAuth || ['ADJUST', 'REVERSE', 'REPORT_CORRECTION'].includes(detail.kind))
+    && canCreate('HISTORY_AUTH');
 
   return <>
     <LifecycleDetailDialog title={detail ? label(detail.kind) : label('detail')} subtitle={id}
@@ -337,9 +346,11 @@ export default function FlockLifecycleDocument({
         {typeof payload.supplementShift === 'string' && <p>{t('flockForm.missingShiftSelected')} · {t(String('flockForm.shift.' + payload.supplementShift),payload.supplementShift)}</p>}
         <ReportDifference payload={payload} />
       </>}
-      {blockers.length > 0 && <section className={css.detailSection}>
+      {detail.kind === 'CLOSE' && detail.postCheck && <FlockPostCheck check={detail.postCheck} />}
+      {closeNeedsAuth && !canAuthorize && <p>{label('historyHandoff')}</p>}
+      {actionBlockers.length > 0 && <section className={css.detailSection}>
         <h3>{label('blockers')}</h3>
-        <ul>{blockers.map(code => <li key={code}>{blockerLabel(code)}</li>)}</ul>
+        <ul>{actionBlockers.map(code => <li key={code}>{blockerLabel(code)}</li>)}</ul>
       </section>}
       {(detail.breed_confirmation_required || blockers.includes('FLOCK_BASELINE_BREED_REQUIRED')) && <section className={css.detailSection}>
         <p role="status">{blockerLabel('FLOCK_BASELINE_BREED_REQUIRED')}</p>
