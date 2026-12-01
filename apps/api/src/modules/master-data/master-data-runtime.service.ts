@@ -1007,7 +1007,7 @@ export class MasterDataRuntimeService {
         const [locked] = await manager.query(`SELECT status FROM ${c.table} WHERE ${c.codeCol}=$1 FOR UPDATE NOWAIT`, [code]);
         if (!locked || !rule.from.includes(locked.status)) throw new BadRequestException('主数据状态已变化，请刷新');
         await this.refs.lockArchiveReferences(c.objectType, manager);
-        const report = await this.refs.compute(c.objectType, code, manager);
+        const report = await this.refs.compute(c.objectType, code, manager, undefined, true);
         if (report.isReferenced) throw new BadRequestException(c.objectType === 'SUPPLIER' ? '供应商仍被业务单据引用，无法归档' : `归档被阻断：${code} 仍被 ${report.totalReferences} 处业务引用`);
         await manager.query(`UPDATE ${c.table} SET status='ARCHIVED',updated_at=NOW() WHERE ${c.codeCol}=$1`, [code]);
         await manager.query(`INSERT INTO mst_audit_trail (object_type,object_code,action,before_json,after_json,operator,reason)

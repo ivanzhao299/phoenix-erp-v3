@@ -68,8 +68,10 @@ const port = Number(process.env.VET_FULL_FIXTURE_PORT);
       const noStock = 'ZERO-'+key;
       await m.query("INSERT INTO mst_materials(material_code,material_name,material_type,unit,status,vet_kind) VALUES($1,$1,'VET_DRUG','瓶','ACTIVE','VACCINE')",[noStock]);
       await immune.create({...id,material_code:noStock,plan_date:day,planned_heads:30},'fixture');
+      const refs = new MasterDataReferencesService(m);
+      expect(await refs.compute('MATERIAL',noStock)).toMatchObject({ isReferenced:false });
       const realMaster = new MasterDataRuntimeService(scopeDb,{} as never,new MasterDataAuditService(scopeDb),
-        {} as never,new MasterDataReferencesService(m),cls,{} as never);
+        {} as never,refs,cls,{} as never);
       await expect(realMaster.transition('material',noStock,'archive','fixture')).rejects.toThrow('归档被阻断');
 
       const actual={actual_heads:49,issue_lines:[{inventory_batch_no:lot.batch_no,qty:2,unit_code:'瓶'}]};
