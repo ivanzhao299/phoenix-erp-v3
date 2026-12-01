@@ -20,6 +20,7 @@ import { cachedGet, invalidateCache, TTL } from '@/lib/request-cache';
 import { DictSelect } from './DictSelect';
 import { Search } from 'lucide-react';
 import { useToast } from '@/contexts/ToastContext';
+import { useVetKindLabel } from '@/hooks/useVetKindLabel';
 import { useLanguage } from '@/contexts/LanguageContext';
 
 export interface MaterialRow {
@@ -29,6 +30,8 @@ export interface MaterialRow {
   spec?: string;
   unit?: string;
   existing?: boolean;
+  effective_vet_kind?: string | null;
+  vet_kind_source?: 'EXPLICIT' | 'LEGACY' | 'UNCLASSIFIED' | null;
 }
 
 interface MaterialPickerProps {
@@ -53,6 +56,8 @@ function normalize(r: any): MaterialRow {
     material_type: r.material_type ?? r.materialType ?? undefined,
     spec: r.spec ?? undefined,
     unit: r.unit ?? undefined,
+    effective_vet_kind: r.effective_vet_kind,
+    vet_kind_source: r.vet_kind_source,
   };
 }
 
@@ -89,6 +94,8 @@ export function MaterialPicker({
   value, onChange, onPickRaw, disabled, placeholder, style,
 }: MaterialPickerProps) {
   const { t } = useLanguage();
+  const vetKindLabel = useVetKindLabel();
+  const [existingVetMaterial, setExistingVetMaterial] = useState<MaterialRow>();
   const toast = useToast();
   const resolvedPlaceholder = placeholder ?? t('ui.搜索或新建物料', '搜索或新建物料');
   const [list, setList] = useState<MaterialRow[]>([]);
@@ -171,6 +178,7 @@ export function MaterialPicker({
   }, [onChange, onPickRaw]);
 
   const openCreate = useCallback(() => {
+    setExistingVetMaterial(undefined);
     setNName(query.trim());
     setNType('');
     setNSpec('');
@@ -203,12 +211,19 @@ export function MaterialPicker({
         spec: (data.spec ?? nSpec.trim()) || undefined,
         unit: (data.unit ?? nUnit.trim()) || undefined,
         existing: data.existing === true,
+        effective_vet_kind: data.effective_vet_kind,
+        vet_kind_source: data.vet_kind_source,
       };
       // 失效缓存并并入本地列表（避免等 5min TTL）
       invalidateCache(`lookup:${MATERIAL_LOOKUP}`);
       setList(prev => [row, ...prev.filter(m => m.material_code !== row.material_code)]);
+      if (row.existing && row.material_type === 'VET_DRUG') {
+        setExistingVetMaterial(row);
+        return;
+      }
       pick(row);
       toast.success(row.existing ? `${t('ui.物料','物料')}「${row.material_name}」${t('ui.已存在，已为你选中','已存在，已为你选中')}` : `${t('ui.物料','物料')}「${row.material_name}」${t('ui.已新建','已新建')}`);
+      if (row.vet_kind_source === 'UNCLASSIFIED') toast.success(t('vet.procurementPending', '兽药已建档，请联系物料档案维护人补用途。'));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : t('ui.新建物料失败','新建物料失败'));
     } finally {
@@ -281,7 +296,7 @@ export function MaterialPicker({
             >
               <span style={{ fontWeight: 500 }}>{m.material_name}</span>
               <span style={{ color: 'var(--text-secondary)', marginLeft: 6, fontSize: 11.5 }}>
-                {m.material_code}{m.spec ? ` · ${m.spec}` : ''}{m.unit ? ` · ${m.unit}` : ''}
+                {m.material_code}{m.spec ? ` · ${m.spec}` : ''}{m.unit ? ` · ${m.unit}` : ''}{m.material_type === 'VET_DRUG' ? ` · ${vetKindLabel(m)}` : ''}
               </span>
             </div>
           ))}
@@ -302,7 +317,12 @@ export function MaterialPicker({
             </div>
           )}
 
-          {creating && (
+          {creating && existingVetMaterial && <div>
+            <p>{existingVetMaterial.material_name} · {existingVetMaterial.material_code} · {existingVetMaterial.spec || '—'} · {existingVetMaterial.unit || '—'} · {vetKindLabel(existingVetMaterial)}</p>
+            <button type="button" onClick={() => pick(existingVetMaterial)}>{t('vet.confirmExistingMaterial', '使用该物料')}</button>
+            <button type="button" onClick={() => setExistingVetMaterial(undefined)}>{t('ui.返回', '返回')}</button>
+          </div>}
+          {creating && !existingVetMaterial && (
             <div
               onMouseDown={e => e.stopPropagation()}
               style={{

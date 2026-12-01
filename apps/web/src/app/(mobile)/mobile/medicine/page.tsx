@@ -11,7 +11,8 @@ import {
 import { mobileApi, invalidateCache, MedicineWarehouse, MedStockRow, MedLedgerEntry } from '@/lib/mobile-api';
 import { useMobileTheme } from '@/contexts/MobileThemeContext';
 import { usePermission } from '@/hooks/usePermission';
-import { useMedicineInbound } from '@/hooks/useMedicineInbound';
+import { useMedicineInbound, type MedicineInboundReceipt } from '@/hooks/useMedicineInbound';
+import { useVetKindLabel } from '@/hooks/useVetKindLabel';
 import { useMobilePermission } from '@/hooks/useMobilePermission';
 import { useLanguage } from '@/contexts/LanguageContext';
 
@@ -36,6 +37,7 @@ function MedicineWorkbench({ actor, readonly }: { actor: string; readonly: boole
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Singapore' }).format(new Date());
   const { isDark, toggle, t } = useMobileTheme();
   const { t: tr } = useLanguage();
+  const classificationLabel = useVetKindLabel();
   const inbound = useMedicineInbound(actor, '/api/farm/medicine/inbound/receipted');
   const CHANGE_LABELS_TR: Record<string, string> = {
     MED_INBOUND:  tr('mob.brd.inbound', '入库'),
@@ -50,7 +52,7 @@ function MedicineWorkbench({ actor, readonly }: { actor: string; readonly: boole
   const [loading, setLoading] = useState(false);
   const [saving, setSaving]   = useState(false);
   const [saved, setSaved]     = useState(false);
-  const [receiptLines, setReceiptLines] = useState<{ batchNo: string; ledgerId: number }[]>([]);
+  const [receiptLines, setReceiptLines] = useState<MedicineInboundReceipt['lines']>([]);
   const [error, setError]     = useState('');
 
   const [entries, setEntries] = useState<Record<string, EntryRow>>({});
@@ -252,7 +254,12 @@ function MedicineWorkbench({ actor, readonly }: { actor: string; readonly: boole
 
       {/* 错误 */}
       {receiptLines.length > 0 && <p role="status">{tr('ui.药品入库回执', '药品入库回执')}
-        {receiptLines.map(line => <span key={line.ledgerId}> · {line.batchNo} #{line.ledgerId}</span>)}
+        {receiptLines.map(line => {
+          const material = stock.find(row => row.material_code === line.materialCode);
+          return <span key={line.ledgerId}> · {line.materialCode ? `${line.materialCode} · ` : ''}{line.batchNo} #{line.ledgerId}
+            {' · '}{material ? classificationLabel(material) : tr('vet.kindUnknown', '用途信息暂不可用')}
+          </span>;
+        })}
       </p>}
       {inbound.pending && !readonly && <div role="status">
         {tr('ui.药品入库结果待核', '药品入库结果待核')} · {inbound.pending.date}
@@ -285,7 +292,7 @@ function MedicineWorkbench({ actor, readonly }: { actor: string; readonly: boole
                 }}>
                   <div>
                     <div style={{ fontSize: 14, fontWeight: 600, color: m.qty > 0 ? t.text : t.textMuted }}>{m.medication_name}</div>
-                    {!m.material_code && <small>{tr('breeding.vet.legacyLot', '历史药品库存，领用前须核实实物、物料和单位')}</small>}
+                    <small>{m.material_code ? `${m.material_code} · ` : ''}{classificationLabel(m)}</small>
                     <div style={{ fontSize: 11, color: t.textFaint, marginTop: 2 }}>{m.dosage}</div>
                   </div>
                   <div className={u.tar}>
@@ -334,6 +341,7 @@ function MedicineWorkbench({ actor, readonly }: { actor: string; readonly: boole
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 14px 6px' }}>
                     <div>
                       <div style={{ fontSize: 14, fontWeight: 600, color: t.text }}>{m.medication_name}</div>
+                      <small>{m.material_code} · {classificationLabel(m)}</small>
                       <div style={{ fontSize: 11, color: t.textFaint }}>{m.dosage}</div>
                     </div>
                     <div style={{ textAlign: 'right', fontSize: 12, color: t.textFaint }}>{tr('mob.brd.stock', '库存')} {m.qty} {m.unit}</div>

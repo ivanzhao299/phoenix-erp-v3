@@ -242,6 +242,9 @@ export interface MedicineWarehouse {
 }
 
 export interface MedStockRow {
+  vet_kind?: string | null;
+  effective_vet_kind?: string | null;
+  vet_kind_source?: 'EXPLICIT' | 'LEGACY' | 'UNCLASSIFIED' | null;
   material_code: string | null;
   other_units?: Array<{ qty: number; unit: string }>;
   medication_code: string;

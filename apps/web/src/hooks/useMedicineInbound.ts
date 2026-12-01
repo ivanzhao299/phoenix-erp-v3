@@ -20,8 +20,8 @@ interface MedicineInboundDraft {
   actionKey: string;
 }
 
-interface MedicineInboundReceipt {
-  lines: { batchNo: string; ledgerId: number }[];
+export interface MedicineInboundReceipt {
+  lines: { batchNo: string; ledgerId: number; materialCode?: string }[];
 }
 
 function readDraft(key: string): MedicineInboundDraft | null {

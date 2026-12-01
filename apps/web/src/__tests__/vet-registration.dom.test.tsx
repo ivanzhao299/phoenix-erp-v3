@@ -90,3 +90,18 @@ it('registers a medicine lot in its stock unit for the selected flock',async()=>
   expect(api.createMedicationRecord).toHaveBeenCalledWith(expect.objectContaining({flock_no:'F',house_code:'H',site_code:'SITE',
     material_code:'MAT-RX',actual_heads:21,actual_qty:1,qty_unit:'瓶',inventory_batch_no:'LOT'}));
 });
+
+it('reports a failed catalog and refreshes the selected flock without dropping the plan date', async () => {
+  api.listImmuneVaccines.mockRejectedValueOnce(Object.assign(new Error('denied'), { status: 403 }));
+  await act(async()=>root.render(<ImmunePage/>));
+  await click('新增免疫计划');
+  await change('[aria-label="鸡群批次"]','F');
+  await change('[aria-label="计划免疫日期"]','2026-12-05');
+  expect(document.body.textContent).toContain('无权读取该鸡群的疫苗目录');
+  expect(api.listImmuneInventoryBatches).not.toHaveBeenCalled();
+  await click('刷新目录');
+  expect(document.body.textContent).toContain('测试疫苗');
+  expect(document.querySelector<HTMLInputElement>('[aria-label="计划免疫日期"]')?.value).toBe('2026-12-05');
+  await change('[aria-label="疫苗"]','MAT');
+  expect(api.listImmuneInventoryBatches).toHaveBeenCalledWith({site_code:'SITE',company_code:'CO',material_code:'MAT'});
+});

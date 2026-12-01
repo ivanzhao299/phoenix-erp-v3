@@ -33,14 +33,14 @@ describe('FarmMedicineService', () => {
     const { ds, svc } = buildSvc();
     ds.query
       .mockResolvedValueOnce([
-        { medication_code: 'MED001', medication_name: '药品A', dosage: '瓶', unit:'瓶' },
-        { medication_code: 'MED002', medication_name: '药品B', dosage: '盒', unit:'盒' },
+        { medication_code: 'MED001', material_code:'MED001', medication_name: '药品A', dosage: '瓶', unit:'瓶', vet_kind:null, effective_vet_kind:'VACCINE', vet_kind_source:'LEGACY' },
+        { medication_code: 'MED002', material_code:'MED002', medication_name: '药品B', dosage: '盒', unit:'盒', vet_kind:null, effective_vet_kind:null, vet_kind_source:'UNCLASSIFIED' },
       ])
-      .mockResolvedValueOnce([{ medication_code: 'MED001', unit:'瓶', qty: '15' }]);
+      .mockResolvedValueOnce([{ medication_code: 'MED001', material_code:'MED001', unit:'瓶', qty: '15' }]);
 
     await expect(svc.getCatalog()).resolves.toEqual([
-      { medication_code: 'MED001', medication_name: '药品A', dosage: '瓶', qty: 15, unit: '瓶',other_units:[] },
-      { medication_code: 'MED002', medication_name: '药品B', dosage: '盒', qty: 0, unit: '盒',other_units:[] },
+      { material_code:'MED001', vet_kind:null, effective_vet_kind:'VACCINE', vet_kind_source:'LEGACY', medication_code: 'MED001', medication_name: '药品A', dosage: '瓶', qty: 15, unit: '瓶',other_units:[] },
+      { material_code:'MED002', vet_kind:null, effective_vet_kind:null, vet_kind_source:'UNCLASSIFIED', medication_code: 'MED002', medication_name: '药品B', dosage: '盒', qty: 0, unit: '盒',other_units:[] },
     ]);
     expect(ds.query.mock.calls[1][0]).toContain("w.type = 'MEDICINE'");
     expect(ds.query.mock.calls[1][0]).toContain("b.expire_date >= CURRENT_DATE");
