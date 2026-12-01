@@ -102,7 +102,7 @@ function newLine(): LineItem {
 // 物料类型枚举（PRC_MATERIAL_TYPE 字典 8 类）
 const MATERIAL_TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: 'FEED_RAW', label: '饲料原料' },
-  { value: 'VET_DRUG', label: '兽药（含疫苗）' },
+  { value: 'VET_DRUG', label: 'VET_DRUG' },
   { value: 'PACKAGING', label: '包装材料' },
   { value: 'EQUIPMENT', label: '设备及配件' },
   { value: 'CONSTRUCTION', label: '建筑材料' },
