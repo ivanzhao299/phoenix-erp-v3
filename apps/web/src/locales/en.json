@@ -4416,6 +4416,7 @@
   "menu.wh-zones": "Zone Management",
   "menu.wh-loc": "Location Management",
   "menu.wh-expiry": "Expiry Alerts",
+  "menu.wh-egg-daily": "Daily Egg Inventory",
   "menu.wh-daily": "Daily Reconciliation",
   "menu.wh-loss": "Loss Management",
   "menu.tp-plan": "Distribution Plan",

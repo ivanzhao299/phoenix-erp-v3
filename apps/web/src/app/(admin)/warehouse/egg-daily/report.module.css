@@ -1,0 +1,93 @@
+.page {
+  padding: 1rem;
+  min-width: 0;
+}
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.85rem;
+  margin: 1rem 0;
+}
+.controls input,
+.controls select,
+.controls button,
+.details > button {
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--border, #ccd2da);
+  border-radius: 0.35rem;
+  background: var(--bg-card, white);
+  color: inherit;
+}
+.scroll {
+  overflow-x: auto;
+}
+.page table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.page caption {
+  text-align: left;
+  padding: 0.75rem 0;
+}
+.page th,
+.page td {
+  border: 1px solid var(--border, #ccd2da);
+  padding: 0.55rem;
+  text-align: right;
+  white-space: nowrap;
+}
+.page th:first-child {
+  text-align: left;
+  position: sticky;
+  left: 0;
+  background: var(--bg-card, white);
+}
+.page td button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.page td button:hover,
+.page td button:focus-visible {
+  text-decoration: underline;
+}
+.page small {
+  display: block;
+  font-weight: normal;
+}
+.closing {
+  font-weight: bold;
+  background: var(--bg-muted, #f2f5f8);
+}
+.details {
+  margin-top: 1.5rem;
+}
+@media print {
+  @page {
+    size: landscape;
+    margin: 8mm;
+  }
+  .controls,
+  .details {
+    display: none;
+  }
+  .page {
+    padding: 0;
+  }
+  .scroll {
+    overflow: visible;
+  }
+  .page th,
+  .page td {
+    white-space: normal;
+    font-size: 8pt;
+    padding: 2px;
+  }
+  .page th:first-child {
+    position: static;
+  }
+}

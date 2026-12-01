@@ -54,6 +54,7 @@ const TITLE_KEY_MAP: Record<string, string> = {
   "/warehouse/zones":              "menu.wh-zones",
   "/warehouse/locations":          "menu.wh-loc",
   "/warehouse/expiry":             "menu.wh-expiry",
+  "/warehouse/egg-daily":          "menu.wh-egg-daily",
   "/warehouse/daily-close":        "menu.wh-daily",
   "/warehouse/loss-report":        "menu.wh-loss",
   "/store":                        "menu.st-wb",

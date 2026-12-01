@@ -136,6 +136,7 @@ export const MENU: MenuItem[] = [
     { id: "wh-stock",    path: "/warehouse/stocktake",    Icon: ListChecks,      label: "盘点管理",   perm: "MENU_WMS_INOUT" },
     { id: "wh-ledger",   path: "/warehouse/ledger",       Icon: ScrollText,      label: "出入库流水", perm: "MENU_WMS_VIEW"  },
     { id: "wh-query",    path: "/warehouse/query",        Icon: Search,          label: "库存查询",   perm: "MENU_WMS_VIEW"  },
+    { id: "wh-egg-daily", path: "/warehouse/egg-daily",    Icon: Egg,             label: "鸡蛋库存日报", perm: "MENU_WMS_VIEW" },
     { id: "wh-expiry",   path: "/warehouse/expiry",       Icon: AlertTriangle,   label: "临期库存",   perm: "MENU_WMS_VIEW"  },
     { id: "wh-daily",    path: "/warehouse/daily-close",  Icon: ClipboardCheck,  label: "日结对账",   perm: "MENU_WMS_INOUT" },
     { id: "wh-loss",     path: "/warehouse/loss-report",  Icon: TrendingDown,    label: "损耗管理",   perm: "MENU_WMS_INOUT" },

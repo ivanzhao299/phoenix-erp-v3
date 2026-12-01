@@ -4416,6 +4416,7 @@
   "menu.wh-zones": "库区管理",
   "menu.wh-loc": "库位管理",
   "menu.wh-expiry": "临期预警",
+  "menu.wh-egg-daily": "鸡蛋库存日报",
   "menu.wh-daily": "日结对账",
   "menu.wh-loss": "报损管理",
   "menu.tp-plan": "配货计划",
