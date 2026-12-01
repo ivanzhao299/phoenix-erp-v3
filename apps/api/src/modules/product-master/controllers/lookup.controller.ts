@@ -285,11 +285,14 @@ export class LookupController {
   @Get('materials')
   async materials() {
     const rows = await this.em.query(
-      `SELECT material_code AS code, material_name AS name, material_type AS "materialType",
-              spec, unit, default_currency AS "defaultCurrency", status
-         FROM mst_materials
-         WHERE status='ACTIVE'
-         ORDER BY material_type, material_name`,
+      `SELECT mat.material_code AS code, mat.material_name AS name, mat.material_type AS "materialType",
+              mat.spec, mat.unit, mat.default_currency AS "defaultCurrency", mat.status, mat.vet_kind,
+              vet.effective_vet_kind,
+              CASE WHEN vet.material_code IS NULL THEN NULL WHEN mat.vet_kind IS NOT NULL THEN 'EXPLICIT'
+                   WHEN vet.effective_vet_kind IS NOT NULL THEN 'LEGACY' ELSE 'UNCLASSIFIED' END AS vet_kind_source
+         FROM mst_materials mat LEFT JOIN brd_vet_material_catalog vet USING (material_code)
+         WHERE mat.status='ACTIVE'
+         ORDER BY mat.material_type, mat.material_name`,
     );
     return { code: 200, data: rows };
   }
@@ -378,13 +381,22 @@ export class LookupController {
     if (name.length > 120) throw new BadRequestException('物料名称过长');
 
     const materialType = String(body?.material_type ?? body?.materialType ?? 'OTHER').trim() || 'OTHER';
-    const [existing] = await this.em.query(
-      `SELECT material_code, material_name, material_type, spec, unit, default_currency, status
-         FROM mst_materials
-        WHERE status = 'ACTIVE' AND lower(trim(material_name)) = lower(trim($1))
-        LIMIT 1`,
+    const spec = String(body?.spec ?? '').trim();
+    const unit = String(body?.unit ?? '').trim();
+    const existingRows = await this.em.query(
+      `SELECT mat.material_code, mat.material_name, mat.material_type, mat.spec, mat.unit, mat.default_currency,
+              mat.status, mat.vet_kind, vet.effective_vet_kind
+         FROM mst_materials mat LEFT JOIN brd_vet_material_catalog vet USING (material_code)
+        WHERE mat.status = 'ACTIVE' AND lower(trim(mat.material_name)) = lower(trim($1))
+        ORDER BY mat.material_code`,
       [name],
     );
+    const veterinaryMatch = materialType === 'VET_DRUG' || existingRows.some((row: { material_type: string }) => row.material_type === 'VET_DRUG');
+    const existing = existingRows[0];
+    if (veterinaryMatch && existing && (existingRows.length !== 1 || existing.material_type !== materialType ||
+        String(existing.spec ?? '').trim() !== spec || String(existing.unit ?? '').trim() !== unit)) {
+      throw new BadRequestException('存在同名但类型、规格或单位不同的物料，请由物料主数据维护人核对后选择');
+    }
     if (existing) {
       return {
         code: 200,
@@ -397,6 +409,10 @@ export class LookupController {
           default_currency: existing.default_currency,
           status: existing.status,
           existing: true,
+          vet_kind: existing.vet_kind ?? null,
+          effective_vet_kind: existing.effective_vet_kind ?? null,
+          vet_kind_source: existing.material_type !== 'VET_DRUG' ? null
+            : existing.vet_kind ? 'EXPLICIT' : existing.effective_vet_kind ? 'LEGACY' : 'UNCLASSIFIED',
         },
       };
     }
@@ -404,8 +420,8 @@ export class LookupController {
     const dto = {
       material_name: name,
       material_type: materialType,
-      spec: String(body?.spec ?? '').trim() || undefined,
-      unit: String(body?.unit ?? '').trim() || undefined,
+      spec: spec || undefined,
+      unit: unit || undefined,
       default_currency: String(body?.default_currency ?? body?.defaultCurrency ?? 'CNY').trim() || 'CNY',
       remark: String(body?.remark ?? '').trim() || undefined,
     };
@@ -423,6 +439,7 @@ export class LookupController {
         default_currency: dto.default_currency,
         status: 'ACTIVE',
         existing: false,
+        vet_kind_source: dto.material_type === 'VET_DRUG' ? 'UNCLASSIFIED' : null,
       },
     };
   }

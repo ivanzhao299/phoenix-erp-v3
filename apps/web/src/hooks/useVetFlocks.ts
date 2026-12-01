@@ -33,8 +33,9 @@ export function useVetChoices(flock: VetFlock | undefined, material: string, kin
   type Rows = Record<string,unknown>[];
   const [catalog,setCatalog] = useState<{key:string;rows:Rows;error?:string}>();
   const [stock,setStock] = useState<{key:string;rows:Rows;error?:string}>();
+  const [revision, setRevision] = useState(0);
   const site = flock?.site_code, company = flock?.company_code;
-  const catalogKey = JSON.stringify([site,company,kind,drawerKey]);
+  const catalogKey = JSON.stringify([site,company,kind,drawerKey,revision]);
   const lotKey = JSON.stringify([catalogKey,material,startDate]);
   useEffect(() => {
     if (!site || !company || !drawerKey) return;
@@ -42,7 +43,7 @@ export function useVetChoices(flock: VetFlock | undefined, material: string, kin
     const list = kind === 'VACCINE' ? farmProductionApi.listImmuneVaccines : farmProductionApi.listVetMedications;
     list({site_code:site,company_code:company})
       .then(({data})=>{if (active) setCatalog({key:catalogKey,rows:data});})
-      .catch((e:Error)=>{if (active) setCatalog({key:catalogKey,rows:[],error:e.message});});
+      .catch((e:Error & {status?:number})=>{if (active) setCatalog({key:catalogKey,rows:[],error:e.status===403 ? 'FORBIDDEN' : (e.message || 'FAILED')});});
     return () => {active=false;};
   }, [catalogKey,company,site,kind,drawerKey]);
   useEffect(() => {
@@ -51,9 +52,19 @@ export function useVetChoices(flock: VetFlock | undefined, material: string, kin
     const list = kind === 'VACCINE' ? farmProductionApi.listImmuneInventoryBatches : farmProductionApi.listMedicineLots;
     list({site_code:site,company_code:company,material_code:material,...(startDate ? {start_date:startDate} : {})})
       .then(({data})=>{if(active) setStock({key:lotKey,rows:data});})
-      .catch((e:Error)=>{if(active) setStock({key:lotKey,rows:[],error:e.message});});
+      .catch((e:Error & {status?:number})=>{if(active) setStock({key:lotKey,rows:[],error:e.status===403 ? 'FORBIDDEN' : (e.message || 'FAILED')});});
     return () => {active=false;};
   },[lotKey,company,site,material,startDate,kind,drawerKey]);
-  return {materials:catalog?.key===catalogKey ? catalog.rows : [], lots:stock?.key===lotKey ? stock.rows : [],
-    error:(catalog?.key===catalogKey && catalog.error) || (stock?.key===lotKey && stock.error) || ''};
+  const currentCatalog = catalog?.key === catalogKey ? catalog : undefined;
+  const currentStock = stock?.key === lotKey ? stock : undefined;
+  return {
+    materials: currentCatalog?.rows ?? [],
+    lots: currentStock?.rows ?? [],
+    catalogLoading: !!(site && company && drawerKey && !currentCatalog),
+    lotLoading: !!(site && company && drawerKey && material && !currentStock),
+    catalogError: currentCatalog?.error,
+    lotError: currentStock?.error,
+    error: currentCatalog?.error || currentStock?.error || '',
+    refresh: () => setRevision(value => value + 1),
+  };
 }

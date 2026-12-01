@@ -102,7 +102,7 @@ function newLine(): LineItem {
 // 物料类型枚举（PRC_MATERIAL_TYPE 字典 8 类）
 const MATERIAL_TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: 'FEED_RAW', label: '饲料原料' },
-  { value: 'VET_DRUG', label: '兽药疫苗' },
+  { value: 'VET_DRUG', label: 'VET_DRUG' },
   { value: 'PACKAGING', label: '包装材料' },
   { value: 'EQUIPMENT', label: '设备及配件' },
   { value: 'CONSTRUCTION', label: '建筑材料' },
@@ -134,7 +134,7 @@ function MaterialPicker(props: MaterialPickerProps) {
   // 物料类型兜底标签的 i18n（dict 未命中时使用）
   const materialTypeI18n: Record<string, string> = {
     FEED_RAW: t('mob.biz.mat_feed_raw', '饲料原料'),
-    VET_DRUG: t('mob.biz.mat_vet_drug', '兽药疫苗'),
+    VET_DRUG: t('vet.procurementType', '兽药（含疫苗）'),
     PACKAGING: t('mob.biz.mat_packaging', '包装材料'),
     EQUIPMENT: t('mob.biz.mat_equipment', '设备及配件'),
     CONSTRUCTION: t('mob.biz.mat_construction', '建筑材料'),
@@ -224,7 +224,9 @@ function MaterialPicker(props: MaterialPickerProps) {
         onCreated(opt);
         pick(opt.name);
       } else {
-        setErr(json.message ?? json.msg ?? t('mob.biz.create_failed_retry', '新建失败，请重试'));
+        setErr(res.status === 403
+          ? t('vet.procurementNoCreatePermission', '请联系物料档案维护人建档，再返回选择物料。')
+          : json.message ?? json.msg ?? t('mob.biz.create_failed_retry', '新建失败，请重试'));
       }
     } catch {
       setErr(t('mob.biz.network_error_retry', '网络错误，请重试'));
@@ -315,6 +317,11 @@ function MaterialPicker(props: MaterialPickerProps) {
                   ))}
                 </select>
               </div>
+              {newType === 'VET_DRUG' && (
+                <div style={{ fontSize: 12, color: 'var(--status-warning)' }}>
+                  {t('mob.biz.vet_kind_pending', '兽药用途待补充，请由物料主数据维护人分类后再用于免疫或治疗登记')}
+                </div>
+              )}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                 <div>
                   <span style={labelSt}>{t('mob.biz.spec_model', '规格型号')}</span>

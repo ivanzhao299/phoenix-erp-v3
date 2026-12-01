@@ -1369,6 +1369,7 @@ export class ChanjetErpMasterBusinessReviewService {
           specs.length ? `single observed specification ${specs[0]}` : 'no conflicting specification observed',
           'source account-book product code retained in deterministic ERP material code',
           'master identity only; no quantity, cost or inventory fact imported',
+          ...(materialType === 'VET_DRUG' ? ['兽药用途待确认，由物料主数据维护人分类'] : []),
         ]),
         decision: 'CREATE_MASTER',
         targetTable: 'mst_materials',
@@ -1562,7 +1563,9 @@ export class ChanjetErpMasterBusinessReviewService {
           payload.materialType,
           payload.spec,
           payload.unit,
-          remark,
+          payload.materialType === 'VET_DRUG'
+            ? [remark, '兽药用途待补充，由物料主数据维护人分类后方可用于免疫或治疗登记。'].filter(Boolean).join('；')
+            : remark,
         ],
       );
       return rows.length === 1;

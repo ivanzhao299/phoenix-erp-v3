@@ -38,6 +38,7 @@ const REFERENCE_MAP: Record<string, Array<{
   refTable: string;
   refDocType: string;
   fkColumn: string;
+  archiveOnly?: boolean;
   predicate?: string; // Static trusted predicate for exact JSON references.
   noField: string;     // 业务单号字段
   linkPattern: string; // 前端跳转 URL 模式
@@ -85,6 +86,10 @@ const REFERENCE_MAP: Record<string, Array<{
     { refTable: 'prc2_order_items', refDocType: '采购订单明细', fkColumn: 'item_code', noField: 'id::text', linkPattern: '/procurement2/orders' },
     { refTable: 'prc2_receipt_items', refDocType: '采购收货明细', fkColumn: 'item_code', noField: 'id::text', linkPattern: '/procurement2/receipts' },
     { refTable: 'inv_batches', refDocType: '库存批次', fkColumn: 'material_code', noField: 'batch_no', linkPattern: '/warehouse' },
+    { refTable: 'brd_vaccinations', archiveOnly: true, refDocType: '免疫计划', fkColumn: 'material_code', noField: 'id::text', linkPattern: '/breeding/immune' },
+    { refTable: 'brd_vaccination_issue_lines', archiveOnly: true, refDocType: '疫苗领用', fkColumn: 'material_code', noField: 'id::text', linkPattern: '/breeding/immune' },
+    { refTable: 'brd_medication_records', archiveOnly: true, refDocType: '用药记录', fkColumn: 'material_code', noField: 'id::text', linkPattern: '/breeding/medicine' },
+    { refTable: 'brd_medication_issue_lines', archiveOnly: true, refDocType: '用药领用', fkColumn: 'material_code', noField: 'id::text', linkPattern: '/breeding/medicine' },
     { refTable: 'inv_ledger', refDocType: '库存流水', fkColumn: 'material_code', noField: 'id::text', linkPattern: '/warehouse' },
     { refTable: 'wms_outbound', refDocType: '出库单', fkColumn: 'material_code', noField: 'outbound_no', linkPattern: '/warehouse/outbound' },
   ],
@@ -155,7 +160,7 @@ export class MasterDataReferencesService {
     }
   }
 
-  async compute(objectType: string, objectCode: string, manager: EntityManager = this.em, scopes?: ReadonlyMap<string, DataScopeContext>): Promise<ReferenceReport> {
+  async compute(objectType: string, objectCode: string, manager: EntityManager = this.em, scopes?: ReadonlyMap<string, DataScopeContext>, includeArchiveOnly = false): Promise<ReferenceReport> {
     const normalizedType = objectType.toUpperCase();
     const mappings = REFERENCE_MAP[normalizedType] ?? [];
     // Product/material safety checks fail closed; keep unrelated historical display behavior unchanged.
@@ -170,6 +175,8 @@ export class MasterDataReferencesService {
     }
 
     for (const m of mappings) {
+      // Veterinary references govern archiving without exposing records across scopes.
+      if (m.archiveOnly && !includeArchiveOnly) continue;
       const scope = scopes?.get(m.refTable);
       if (scopes && !scope) continue;
       const params: unknown[] = [referenceValue];
@@ -189,7 +196,7 @@ export class MasterDataReferencesService {
       );
       const count = parseInt(cntRows[0]?.c ?? '0', 10);
       if (count > 0) {
-        const exRows = await query<{ no: string }>(
+        const exRows = m.archiveOnly ? [] : await query<{ no: string }>(
           `SELECT ${m.noField} AS no FROM ${m.refTable} WHERE ${predicate} ORDER BY created_at DESC NULLS LAST LIMIT 5`,
           params,
         );

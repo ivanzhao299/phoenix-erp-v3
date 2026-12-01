@@ -45,6 +45,7 @@ export interface MdField {
   filterBy?: { warehouseField?: string; zoneField?: string; companyField?: string };  // 级联过滤
   readOnlyOnEdit?: boolean;
   /** Atomic selector updates (code, canonical name and a default business name). */
+  visibleWhen?: (form: Record<string, unknown>) => boolean;
   referenceUpdate?: (previous: Record<string, unknown>, code: string, raw: Record<string, unknown> | null) => Record<string, unknown>;
   // g200p: 分组(同 group 字段渲染到同一 section);page 模式下按 group 切 Panel;drawer 模式无效
   group?: string;
@@ -56,7 +57,7 @@ export interface MasterDataRuntimePanelProps {
   codeKey: string;       // customer_no / supplier_code ...
   nameKey: string;
   fields: MdField[];     // 表单字段（不含编码，编码自动生成）
-  columns: { key: string; label: string; displayKind?: MasterDataDisplayKind }[];  // 列表展示列
+  columns: { key: string; label: string; dictType?: string; displayKind?: MasterDataDisplayKind }[];  // 列表展示列
   objectType?: string;   // G5.5-D：用于引用关系查询（CUSTOMER/SUPPLIER/...）；默认按 type 推断
   /** UIX-7：点击编码触发详情 drawer（产品化 — 不传则编码列仅显示） */
   onCodeClick?: (code: string, row: Record<string, any>) => void;
@@ -210,6 +211,7 @@ export function MasterDataRuntimePanel(props: MasterDataRuntimePanelProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");   // G92：关键字段变更转审批等正向提示
+  const [vetKindFilter, setVetKindFilter] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
   const scope = `${productCode ?? ""}|${filterStatus}`;
   const [cursor, setCursor] = useState({ scope: "", page: 1 });
@@ -231,6 +233,7 @@ export function MasterDataRuntimePanel(props: MasterDataRuntimePanelProps) {
     try {
       const qs = new URLSearchParams();
       if (filterStatus) qs.set("status", filterStatus);
+      if (type === "material" && vetKindFilter) qs.set("vet_kind_filter", vetKindFilter);
       if (type === "sku") {
         if (productCode) qs.set("product_code", productCode);
         qs.set("page", String(page));
@@ -244,7 +247,7 @@ export function MasterDataRuntimePanel(props: MasterDataRuntimePanelProps) {
     } catch (e: unknown) {
       if (sequence === loadSequence.current) { setRows([]); setManagement(null); setError(friendlyError(e instanceof Error ? e.message : "", title)); }
     } finally { if (sequence === loadSequence.current) setLoading(false); }
-  }, [type, filterStatus, productCode, page, canView, title]);
+  }, [type, filterStatus, vetKindFilter, productCode, page, canView, title]);
 
   useRefreshToken(load);
   // G131：挂载时读 query（?create=1 / returnTo）；create=1 且有权 → 自动打开「新增」抽屉
@@ -345,6 +348,16 @@ export function MasterDataRuntimePanel(props: MasterDataRuntimePanelProps) {
             filter
           />
         </div>
+        {type === "material" && <SelectField
+          value={vetKindFilter}
+          onChange={setVetKindFilter}
+          emptyLabel={t('vet.allMaterials', '全部物料用途')}
+          allowEmpty
+          options={[
+            { value: "pending", label: t('vet.pendingFilter', '兽药用途待补（含历史兼容）') },
+            { value: "unclassified", label: t('breeding.vet.kindUnclassified', '用途待确认') },
+          ]}
+        />}
         <button data-testid="master-data-refresh" onClick={load} disabled={loading} className="bg-bg-muted border border-border text-text-muted"
           style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 14px", borderRadius: 7, fontSize: 13, cursor: "pointer" }}>
           <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> {t('ui.刷新','刷新')}
@@ -401,14 +414,20 @@ export function MasterDataRuntimePanel(props: MasterDataRuntimePanelProps) {
                         // Older supplier rows use supplier_type while the
                         // governed runtime projection exposes supply_category.
                         const raw = r[c.key] ?? (type === "supplier" && c.key === "supply_category" ? r.supplier_type : undefined);
-                        const dt  = fieldByKey[c.key]?.dictType;
+                        const dt = c.dictType ?? fieldByKey[c.key]?.dictType;
                         // task #25：名称列按当前语言取 <nameKey>_<lang>（缺则回退中文）；
                         //   兼容部分页面把名称列配成 <nameKey>_zh（如 products/warehouses）
                         const i18nName = I18N_NAME_TYPES.has(type) && (c.key === nameKey || c.key === `${nameKey}_zh`);
                         const legacyTypeDomain = type === "supplier" && c.key === "supply_category" ? "supplierType"
                           : type === "warehouse" && c.key === "type" ? "warehouseType" : undefined;
                         // g200o:dict 字段查 codeMap 转中文,fallback 原值
-                        const shown = c.displayKind === "company" ? formatCompany(r, raw, lang)
+                        const sourceLabels: Record<string, string> = {
+                          EXPLICIT: t('breeding.vet.kindExplicit', '主档已维护'),
+                          LEGACY: t('breeding.vet.kindLegacy', '历史兼容，主档待补'),
+                          UNCLASSIFIED: t('breeding.vet.kindUnclassified', '用途待确认'),
+                        };
+                        const shown = c.key === "vet_kind_source" ? sourceLabels[String(raw)]
+                          : c.displayKind === "company" ? formatCompany(r, raw, lang)
                           : c.displayKind ? formatBusinessEnum(c.displayKind, raw, lang)
                           : i18nName ? (localizedMasterName(r, nameKey, lang) || r[codeKey])
                           : dt && raw != null && raw !== '' ? (dictCodeMap[String(raw)] ?? (legacyTypeDomain ? formatBusinessEnum(legacyTypeDomain, raw, lang) : raw)) : raw;
@@ -491,12 +510,13 @@ export function MasterDataRuntimePanel(props: MasterDataRuntimePanelProps) {
                 <span>{t('ui.编码将在保存时自动生成,无需手填','编码将在保存时自动生成,无需手填')}</span>
               </div>
             )}
-            {formFields.map(f => (
+            {formFields.filter(f => !f.visibleWhen || f.visibleWhen(form) || Boolean(form[f.key])).map(f => (
               <div key={f.key} style={{ marginBottom: 14 }}>
                 <label style={formLabel}>
                   {translateLiteral(f.label)}{f.required && <span style={{ color: "var(--status-danger)", marginLeft: 4 }}>*</span>}
                 </label>
                 {renderMdFieldInput(f, form, setForm, t, translateLiteral, lang)}
+                {f.key === "vet_kind" && <small>{t('vet.classificationHelp', '采购可先建档。用于免疫或治疗前，请按物料实际用途分类并填写库存单位。')}</small>}
               </div>
             ))}
             </div>

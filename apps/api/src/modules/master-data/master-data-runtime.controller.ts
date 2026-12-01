@@ -26,8 +26,9 @@ export class MasterDataRuntimeController {
   }
 
   @Get(':type')
-  list(@Param('type') type: string, @Query('status') status?: string, @Query('keyword') keyword?: string) {
-    return this.rt.list(type, { status, keyword });
+  list(@Param('type') type: string, @Query('status') status?: string, @Query('keyword') keyword?: string,
+    @Query('vet_kind_filter') vetKindFilter?: string) {
+    return this.rt.list(type, { status, keyword, vetKindFilter });
   }
 
   @Get(':type/active')

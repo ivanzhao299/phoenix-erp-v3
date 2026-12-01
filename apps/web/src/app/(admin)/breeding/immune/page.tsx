@@ -135,9 +135,11 @@ export default function ImmunePage() {
   const flock = flocks.find(row => row.flock_no === form.batchNo);
   const [executing, setExecuting] = useState<ImmunePlan | null>(null);
   const [saving, setSaving] = useState(false);
-  const {materials:vaccineOpts,lots,error:lotError} = useVetChoices(flock,form.vaccine,'VACCINE',
+  const materialPermission = usePermission('MENU_MD_MATERIAL');
+  const {materials:vaccineOpts,lots,catalogLoading,lotLoading,catalogError,lotError,refresh} = useVetChoices(flock,form.vaccine,'VACCINE',
     showDrawer ? String(executing?.id || form.recordNo) : '');
   const inventoryLots = lots as unknown as InventoryLot[];
+  const vaccineUnavailable = !!form.vaccine && !vaccineOpts.some(row => row.material_code === form.vaccine);
   const loadData = useCallback(async () => {
     const data = await fetchRecords();
     const today = businessToday();
@@ -193,7 +195,7 @@ export default function ImmunePage() {
   };
   const handleSubmit = async () => {
     setSubmitError('');
-    if (saving || !flock || !form.vaccine || !Number.isInteger(Number(form.plannedHeads)) ||
+    if (saving || !flock || !form.vaccine || vaccineUnavailable || !Number.isInteger(Number(form.plannedHeads)) ||
         Number(form.plannedHeads)<=0 || Number(form.plannedHeads)>flock.current_qty) {
       toast.error('请选择鸡群和疫苗，羽数须在当前存栏内'); return;
     }
@@ -416,8 +418,23 @@ export default function ImmunePage() {
             vaccine: e.target.value, issueLines:EMPTY_FORM.issueLines, inventoryBatchNo:''
           }))} className={s.inp}>
               <option value="">{t('ui.请选择疫苗', '请选择疫苗')}</option>
+              {vaccineUnavailable && <option value={form.vaccine} disabled>{form.vaccine}</option>}
               {vaccineOpts.map(v => <option key={String(v.material_code)} value={String(v.material_code)}>{String(v.material_name)} · {String(v.material_code)}</option>)}
             </select>
+            <p>{t('vet.catalogSource', '疫苗来自物料档案中的有效疫苗。')}{' '}
+              {materialPermission.canView && materialPermission.canEdit
+                ? <a href="/master-data/materials" target="_blank" rel="noopener noreferrer">{t('md.materialArchive', '物料档案')}</a>
+                : t('vet.contactMaterialOwner', '缺少品种时请联系物料档案维护人。')}
+            </p>
+            {flock && <button type="button" className={s.btnSecondary} onClick={refresh} disabled={catalogLoading}>{t('vet.refreshCatalog', '刷新目录')}</button>}
+            <p role="status">
+              {!flock ? t('vet.selectFlockFirst', '请先选择鸡群。')
+                : catalogLoading ? t('vet.catalogLoading', '正在加载疫苗目录…')
+                : catalogError === 'FORBIDDEN' ? t('vet.catalogForbidden', '无权读取该鸡群的疫苗目录。')
+                : catalogError ? t('vet.catalogFailed', '疫苗目录加载失败，请重试。')
+                : vaccineUnavailable ? t('vet.vaccineUnavailable', '原选疫苗已不可用。请核对物料档案；已固定物料的计划需要核实后处理。')
+                : !vaccineOpts.length ? t('vet.catalogEmpty', '暂无符合条件的疫苗，请核对物料档案。') : null}
+            </p>
           </div>
           {!executing && <>
           <div className={s.field}>
@@ -470,11 +487,22 @@ export default function ImmunePage() {
           </div>
           <div className={s.field}>
             <label className={s.lbl}>{t('ui.ERP库存批次分配', 'ERP库存批次分配')} <span style={{ fontSize: 11, color: 'var(--color-primary)', fontWeight: 400 }}>{t('ui.执行时按批次扣减并写入库存流水', '（执行时按批次扣减并写入库存流水）')}</span></label>
-            {form.vaccine && !inventoryLots.length && <p role="status">{lotError || '本群所属公司、场站及授权药品仓暂无可选批次。请核对物料用途分类，或办理入库、调拨。'}</p>}
+            <p role="status">
+              {!form.vaccine ? t('vet.selectVaccineFirst', '请先选择疫苗。')
+                : lotLoading ? t('vet.lotsLoading', '正在加载库存批次…')
+                : lotError === 'FORBIDDEN' ? t('vet.lotsForbidden', '无权读取可领用的药品仓批次。')
+                : lotError ? t('vet.lotsFailed', '库存批次加载失败，请刷新目录后重试。')
+                : vaccineUnavailable ? null
+                : !inventoryLots.length ? t('vet.lotsEmpty', '本群授权药品仓暂无可领批次。')
+                : form.issueLines.some(line => line.inventoryBatchNo && !inventoryLots.some(lot => lot.batch_no === line.inventoryBatchNo))
+                  ? t('vet.lotUnavailable', '原选批次已不可用，请重新选择。') : null}
+            </p>
             {form.issueLines.map((line, index) => (
               <div key={`issue-line-${index}`} style={{ display: 'grid', gridTemplateColumns: '1fr 90px auto', gap: 6, marginBottom: 6 }}>
                 <select aria-label="ERP库存批次" value={line.inventoryBatchNo} onChange={e => setForm(p => ({ ...p, issueLines: p.issueLines.map((x, i) => i === index ? { ...x, inventoryBatchNo: e.target.value } : x), inventoryBatchNo: index === 0 ? e.target.value : p.inventoryBatchNo }))} className={s.inp}>
-                  <option value="">{inventoryLots.length ? t('ui.请选择库存批次', '请选择库存批次') : t('ui.暂无可用库存批次', '暂无可用库存批次')}</option>
+                  <option value="">{t('ui.请选择库存批次', '请选择库存批次')}</option>
+                  {line.inventoryBatchNo && !inventoryLots.some(lot => lot.batch_no === line.inventoryBatchNo) &&
+                    <option value={line.inventoryBatchNo} disabled>{line.inventoryBatchNo}</option>}
                   {inventoryLots.map(lot => <option key={lot.batch_no} value={lot.batch_no}>{lot.batch_no} · {lot.qty_available ?? 0}{lot.unit ? ` ${lot.unit}` : ''}{lot.expire_date ? ` · ${lot.expire_date}` : ''}</option>)}
                 </select>
                 <input type="number" min="0" step="0.001" value={line.quantity} onChange={e => setForm(p => ({ ...p, issueLines: p.issueLines.map((x, i) => i === index ? { ...x, quantity: e.target.value } : x) }))} className={s.inp} aria-label={executing?'实际耗用数量':'计划耗用数量'} placeholder={inventoryLots.find(b=>b.batch_no===line.inventoryBatchNo)?.unit || '库存数量'} />
@@ -503,7 +531,7 @@ export default function ImmunePage() {
           marginTop: 6
         }}>
           <button type="button" onClick={() => { setShowDrawer(false); }} style={{ ...secondaryActionButton, flex: 1, justifyContent: "center" }}>{t('common.cancel', '取消')}</button>
-            <button type="button" disabled={saving} onClick={handleSubmit} style={{ ...primaryActionButton, flex: 2, justifyContent: "center" }}>{executing?'确认实际耗用并执行':t('ui.建立计划', '建立计划')}</button>
+            <button type="button" disabled={saving || vaccineUnavailable || catalogLoading || (lotLoading && (!!executing || form.issueLines.some(line => !!line.inventoryBatchNo)))} onClick={handleSubmit} style={{ ...primaryActionButton, flex: 2, justifyContent: "center" }}>{executing?'确认实际耗用并执行':t('ui.建立计划', '建立计划')}</button>
           </div>
         </div>
       </RightDrawer>

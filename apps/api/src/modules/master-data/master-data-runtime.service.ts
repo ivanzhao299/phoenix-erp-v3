@@ -1,5 +1,5 @@
 import { supplierVisibility } from './supplier-visibility';
-import { Injectable, BadRequestException, ForbiddenException, NotFoundException, Logger } from '@nestjs/common';
+import { Injectable, BadRequestException, ConflictException, ForbiddenException, NotFoundException, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { SkuPolicy } from '../product-master/services/sku-policy';
@@ -397,6 +397,8 @@ export class MasterDataRuntimeService {
     const inScope = (f: string) => !scope || scope.has(f);
     const nonEmpty = (x: any) => x != null && String(x).trim() !== '';
 
+    if (type === 'material' && record.vet_kind && (inScope('vet_kind') || inScope('material_type') || inScope('unit'))
+        && !String(record.unit ?? '').trim()) errors.push('已分类兽药须填写库存单位');
     if (type === 'material' && record.vet_kind && (inScope('vet_kind') || inScope('material_type'))) {
       if (record.material_type !== 'VET_DRUG' || !await this.isDictValue('BRD_VET_MATERIAL_KIND', record.vet_kind))
         errors.push('请选择兽药疫苗物料的有效用途分类');
@@ -575,6 +577,7 @@ export class MasterDataRuntimeService {
 
   /** Canonical company names are read-only projections; the business row remains authoritative for company_code. */
   private runtimeReadFrom(c: MdTypeConfig): string {
+    if (c.table === 'mst_materials') return 'mst_materials base LEFT JOIN brd_vet_material_catalog vet ON vet.material_code = base.material_code';
     if (!c.companyCol) return `${c.table} base`;
     return `${c.table} base LEFT JOIN sys_organizations company_org
       ON company_org.org_type = 'COMPANY'
@@ -586,13 +589,16 @@ export class MasterDataRuntimeService {
       ? `, COALESCE(base.supply_category, CASE WHEN base.supplier_type IN ('CHICK','FEED','RAW_MATERIAL','PACKAGING','VACCINE','VETERINARY','EQUIPMENT','MEDICINE','SERVICE','OTHER') THEN base.supplier_type END) AS supply_category,
           COALESCE(base.sourcing_type, CASE WHEN base.supplier_type IN ('LOCAL','OVERSEAS','AGENT') THEN base.supplier_type ELSE 'UNSPECIFIED' END) AS sourcing_type`
       : '';
+    if (c.table === 'mst_materials') return `base.*, vet.effective_vet_kind,
+      CASE WHEN vet.material_code IS NULL THEN NULL WHEN base.vet_kind IS NOT NULL THEN 'EXPLICIT'
+           WHEN vet.effective_vet_kind IS NOT NULL THEN 'LEGACY' ELSE 'UNCLASSIFIED' END AS vet_kind_source`;
     if (!c.companyCol) return `base.*${compatibility}`;
     return `base.*${compatibility}, company_org.org_name AS company_display_name,
       company_org.org_name_cn AS company_display_name_zh`;
   }
 
   /** 列表（管理用，可按状态/关键词筛选） */
-  async list(type: string, opts: { status?: string; keyword?: string; limit?: number } = {}): Promise<any[]> {
+  async list(type: string, opts: { status?: string; keyword?: string; limit?: number; vetKindFilter?: string } = {}): Promise<any[]> {
     const c = this.cfg(type);
     const where: string[] = []; const params: any[] = [];
     // G71：公司数据隔离（有 company 维度的实体按 DataScope 过滤）
@@ -602,6 +608,11 @@ export class MasterDataRuntimeService {
     if (type === 'supplier') where.push(await this.supplierReadScope(params));
     if (opts.status) { params.push(opts.status); where.push(`base.status = $${params.length}`); }
     if (opts.keyword) { params.push(`%${opts.keyword}%`); where.push(`(base.${c.codeCol} ILIKE $${params.length} OR base.${c.nameCol} ILIKE $${params.length})`); }
+    if (type === 'material' && opts.vetKindFilter) {
+      if (!['pending', 'unclassified'].includes(opts.vetKindFilter)) throw new BadRequestException('无效兽药用途筛选');
+      where.push("base.material_type = 'VET_DRUG'", 'base.vet_kind IS NULL');
+      if (opts.vetKindFilter === 'unclassified') where.push('vet.effective_vet_kind IS NULL');
+    }
     const sql = `SELECT ${this.runtimeReadSelect(c)} FROM ${this.runtimeReadFrom(c)} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY base.updated_at DESC NULLS LAST LIMIT ${Math.min(opts.limit ?? 200, 1000)}`;
     const rows = await this.ds.query(sql, params);
     return type === 'supplier' ? rows.map((row: Record<string, unknown>) => this.filterSupplierBankFields(row)) : rows;
@@ -720,9 +731,17 @@ export class MasterDataRuntimeService {
       if (dto[col] !== undefined) { cols.push(col); vals.push(dto[col]); }
     }
     const placeholders = vals.map((_, i) => `$${i + 1}`).join(',');
-    await this.ds.query(`INSERT INTO ${c.table} (${cols.join(',')}) VALUES (${placeholders})`, vals);
-
-    await this.audit.log({ objectType: c.objectType, objectCode: code, action: 'CREATE', after: { ...dto, status: 'ACTIVE', _autoApproved: true }, operator: operator ?? 'AUTO' });
+    const sql = `INSERT INTO ${c.table} (${cols.join(',')}) VALUES (${placeholders})`;
+    const auditEntry = { objectType: c.objectType, objectCode: code, action: 'CREATE', after: { ...dto, status: 'ACTIVE', _autoApproved: true }, operator: operator ?? 'AUTO' } as const;
+    if (type === 'material' && dto.vet_kind) {
+      await this.ds.transaction(async manager => {
+        await manager.query(sql, vals);
+        await this.audit.logInTransaction(manager, auditEntry);
+      });
+    } else {
+      await this.ds.query(sql, vals);
+      await this.audit.log(auditEntry);
+    }
     return { code, status: 'ACTIVE' };
   }
 
@@ -765,9 +784,17 @@ export class MasterDataRuntimeService {
       if (dto[col] !== undefined) { cols.push(col); vals.push(dto[col]); }
     }
     const placeholders = vals.map((_, i) => `$${i + 1}`).join(',');
-    await this.ds.query(`INSERT INTO ${c.table} (${cols.join(',')}) VALUES (${placeholders})`, vals);
-
-    await this.audit.log({ objectType: c.objectType, objectCode: code, action: 'CREATE', after: { ...dto, status: 'ACTIVE', _quick: true }, operator });
+    const sql = `INSERT INTO ${c.table} (${cols.join(',')}) VALUES (${placeholders})`;
+    const auditEntry = { objectType: c.objectType, objectCode: code, action: 'CREATE', after: { ...dto, status: 'ACTIVE', _quick: true }, operator } as const;
+    if (type === 'material' && dto.vet_kind) {
+      await this.ds.transaction(async manager => {
+        await manager.query(sql, vals);
+        await this.audit.logInTransaction(manager, auditEntry);
+      });
+    } else {
+      await this.ds.query(sql, vals);
+      await this.audit.log(auditEntry);
+    }
     return { code, name };
   }
 
@@ -791,14 +818,14 @@ export class MasterDataRuntimeService {
   }
 
   /** 直接落库一组列变更（内部复用：扩展字段 / 降级路径） */
-  private async applyCols(c: MdTypeConfig, code: string, changes: Record<string, any>): Promise<void> {
+  private async applyCols(c: MdTypeConfig, code: string, changes: Record<string, any>, db: Pick<DataSource, 'query'> = this.ds): Promise<void> {
     const cols = Object.keys(changes);
     if (!cols.length) return;
     const sets: string[] = []; const params: any[] = [];
     for (const col of cols) { params.push(changes[col]); sets.push(`${col} = $${params.length}`); }
     sets.push(`updated_at = NOW()`);
     params.push(code);
-    await this.ds.query(`UPDATE ${c.table} SET ${sets.join(', ')} WHERE ${c.codeCol} = $${params.length}`, params);
+    await db.query(`UPDATE ${c.table} SET ${sets.join(', ')} WHERE ${c.codeCol} = $${params.length}`, params);
   }
 
   /**
@@ -844,6 +871,42 @@ export class MasterDataRuntimeService {
     const errors = await this.validate(type, c, merged, code, new Set(changedCols));
     if (errors.length) throw new BadRequestException(`自动审批未通过：${errors.join('；')}`);
     await this.assertWritableCompanyScope(c, merged);
+
+    if (type === 'material' && (before.material_type === 'VET_DRUG' || merged.material_type === 'VET_DRUG') &&
+        ['material_type', 'material_name', 'vet_kind', 'unit'].some(field => changedCols.includes(field))) {
+      await this.ds.transaction(async manager => {
+        const [current] = await manager.query('SELECT * FROM mst_materials WHERE material_code = $1 FOR UPDATE', [code]);
+        const compared = new Set([...changedCols, 'material_type', 'material_name', 'vet_kind', 'unit', 'status']);
+        if (!current || (dto.updated_at != null && new Date(dto.updated_at).getTime() !== new Date(current.updated_at).getTime())
+            || [...compared].some(field => !this.eqVal(before[field], current[field]))) {
+          throw new ConflictException('物料已被更新，请刷新后重试');
+        }
+        if (merged.material_type === 'VET_DRUG' && !merged.vet_kind &&
+            (current.vet_kind || (before.vet_kind_source === 'LEGACY' && changedCols.includes('material_name')))) {
+          throw new BadRequestException('请在本次编辑明确兽药用途');
+        }
+        if (changedCols.includes('unit')) {
+          const [stock] = await manager.query(
+            `SELECT 1 FROM inv_batches WHERE material_code = $1 AND qty <> 0
+              AND COALESCE(NULLIF(trim(unit), ''), NULLIF(trim($3::text), '')) IS DISTINCT FROM NULLIF(trim($2::text), '') LIMIT 1`,
+            [code, merged.unit, current.unit]);
+          if (stock) throw new BadRequestException('物料尚有库存，请先核对库存单位并通过库存流程处理');
+        }
+        const nextKind = merged.material_type === 'VET_DRUG' ? (merged.vet_kind || before.effective_vet_kind) : null;
+        if (before.effective_vet_kind === 'VACCINE' && (nextKind !== 'VACCINE' || changedCols.includes('unit'))) {
+          const [pending] = await manager.query(
+            "SELECT 1 FROM brd_vaccinations WHERE material_code = $1 AND status IN ('PLANNED', 'OVERDUE') AND actual_date IS NULL LIMIT 1",
+            [code]);
+          if (pending) throw new BadRequestException('该物料还有未执行免疫计划，请核对并处理计划后再改用途、类型或单位');
+        }
+        await this.applyCols(c, code, changes, manager);
+        await this.audit.logInTransaction(manager, {
+          objectType: c.objectType, objectCode: code, action: 'UPDATE',
+          before: this.pick(current, changedCols), after: changes, operator: operator ?? 'AUTO',
+        });
+      });
+      return { code, pendingChange: false };
+    }
 
     // G126：拆分「财务敏感字段」与「普通字段」。敏感字段仅对 live(ACTIVE/FROZEN) 记录拦截转审批。
     const sensitive = SENSITIVE_APPROVAL_FIELDS[type] ?? [];
@@ -920,6 +983,7 @@ export class MasterDataRuntimeService {
       }
       const errors = await this.validate(type, c, before, code);
       if (errors.length) throw new BadRequestException(`自动审批未通过：${errors.join('；')}`);
+      if (type === 'material') return this.transitionMaterialStatus(code, cur, 'ACTIVE', 'UPDATE', operator, '自动审批通过');
       await this.ds.query(`UPDATE ${c.table} SET status = 'ACTIVE', updated_at = NOW() WHERE ${c.codeCol} = $1`, [code]);
       await this.audit.log({ objectType: c.objectType, objectCode: code, action: 'UPDATE', before: { status: cur }, after: { status: 'ACTIVE', _autoApproved: true }, operator: operator ?? 'AUTO', reason: '自动审批通过' });
       return { status: 'ACTIVE' };
@@ -943,7 +1007,7 @@ export class MasterDataRuntimeService {
         const [locked] = await manager.query(`SELECT status FROM ${c.table} WHERE ${c.codeCol}=$1 FOR UPDATE NOWAIT`, [code]);
         if (!locked || !rule.from.includes(locked.status)) throw new BadRequestException('主数据状态已变化，请刷新');
         await this.refs.lockArchiveReferences(c.objectType, manager);
-        const report = await this.refs.compute(c.objectType, code, manager);
+        const report = await this.refs.compute(c.objectType, code, manager, undefined, true);
         if (report.isReferenced) throw new BadRequestException(c.objectType === 'SUPPLIER' ? '供应商仍被业务单据引用，无法归档' : `归档被阻断：${code} 仍被 ${report.totalReferences} 处业务引用`);
         await manager.query(`UPDATE ${c.table} SET status='ARCHIVED',updated_at=NOW() WHERE ${c.codeCol}=$1`, [code]);
         await manager.query(`INSERT INTO mst_audit_trail (object_type,object_code,action,before_json,after_json,operator,reason)
@@ -985,8 +1049,25 @@ export class MasterDataRuntimeService {
       }
     }
 
+    if (type === 'material') return this.transitionMaterialStatus(code, cur, rule.to, rule.audit, operator, reason);
     await this.ds.query(`UPDATE ${c.table} SET status = $1, updated_at = NOW() WHERE ${c.codeCol} = $2`, [rule.to, code]);
     await this.audit.log({ objectType: c.objectType, objectCode: code, action: rule.audit, before: { status: cur }, after: { status: rule.to }, operator, reason });
     return { status: rule.to };
+  }
+
+  private async transitionMaterialStatus(code: string, from: string, to: string,
+    action: Parameters<MasterDataAuditService['log']>[0]['action'], operator?: string, reason?: string) {
+    return this.ds.transaction(async manager => {
+      const rows = await manager.query(`WITH changed AS (
+        UPDATE mst_materials SET status = $1, updated_at = NOW()
+        WHERE material_code = $2 AND status = $3 RETURNING material_code
+      ) SELECT material_code FROM changed`, [to, code, from]);
+      if (!rows.length) throw new ConflictException('物料状态已变化，请刷新后重试');
+      await this.audit.logInTransaction(manager, {
+        objectType: 'MATERIAL', objectCode: code, action, before: { status: from },
+        after: { status: to }, operator, reason,
+      });
+      return { status: to };
+    });
   }
 }

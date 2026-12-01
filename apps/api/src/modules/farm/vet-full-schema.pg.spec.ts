@@ -2,6 +2,7 @@ import { VetMaterialIdentity1795500100000 } from '../../database/migrations/1795
 import { randomUUID } from 'crypto';
 import { DataSource } from 'typeorm';
 import { MasterDataRuntimeService } from '../master-data/master-data-runtime.service';
+import { MasterDataReferencesService } from '../master-data/master-data-references.service';
 import { MasterDataAuditService } from '../master-data/master-data-audit.service';
 import { WmsService } from '../wms/wms.service';
 import { FarmMedicineService } from './farm-medicine.service';
@@ -30,14 +31,22 @@ const port = Number(process.env.VET_FULL_FIXTURE_PORT);
       const scopeDb=m as unknown as DataSource;
       const stock=new FarmMedicineService(scopeDb,{assertWritableWarehouse:()=>{}} as any,cls);
       const master=new MasterDataRuntimeService(scopeDb,{} as never,new MasterDataAuditService(scopeDb),{} as never,{} as never,cls,{} as never);
-      await master.update('material',mat,{vet_kind:'VACCINE'},'fixture');
       await master.update('material',rx,{vet_kind:'MEDICATION',vet_withdraw_days:2},'fixture');
-      expect(await m.query("SELECT after_json->>'vet_kind' AS kind FROM mst_audit_trail WHERE object_code=$1",[mat])).toEqual([{kind:'VACCINE'}]);
       const day=(await m.query("SELECT (now() AT TIME ZONE 'Asia/Singapore')::date::text AS day"))[0].day;
       await new WmsService(m,cls).inboundFromReceipt(m,{refNo:key,warehouseCode:key,storeCode:key,operator:'fixture',inboundDate:day,
         items:[{itemType:'MATERIAL',itemCode:mat,qty:15,batchNo:key},{itemType:'MATERIAL',itemCode:rx,qty:15,batchNo:rx}]});
       const immune=new ImmuneService(scopeDb,cls);
       const medicine=new MedicationRecordService(scopeDb,cls);
+      expect((await immune.listVaccines({site_code:key,company_code:key})).some((row: {material_code:string}) => row.material_code === mat)).toBe(false);
+      expect((await stock.getCatalog()).find(row => row.material_code === mat)).toMatchObject({ qty:15, vet_kind_source:'UNCLASSIFIED' });
+      expect((await master.list('material',{vetKindFilter:'unclassified'})).some(row => row.material_code === mat)).toBe(true);
+      const legacySeed = await master.get('material','MAT-VET-NDV');
+      expect(legacySeed).toMatchObject({ vet_kind:null, effective_vet_kind:'VACCINE', vet_kind_source:'LEGACY' });
+      await expect(master.update('material','MAT-VET-NDV',{ material_name:'fixture renamed NDV' },'fixture')).rejects.toThrow('明确兽药用途');
+      await master.update('material','MAT-VET-NDV',{ material_name:'fixture renamed NDV', vet_kind:'VACCINE' },'fixture');
+      expect(await master.get('material','MAT-VET-NDV')).toMatchObject({ vet_kind:'VACCINE', effective_vet_kind:'VACCINE', vet_kind_source:'EXPLICIT' });
+      await master.update('material',mat,{vet_kind:'VACCINE'},'fixture');
+      expect(await m.query("SELECT after_json->>'vet_kind' AS kind FROM mst_audit_trail WHERE object_code=$1",[mat])).toEqual([{kind:'VACCINE'}]);
       const vaccineOptions=await immune.listVaccines({site_code:key,company_code:key});
       expect(vaccineOptions.some((row:any)=>row.material_code===mat)).toBe(true);
       expect(vaccineOptions.some((row:any)=>row.material_code===rx)).toBe(false);
@@ -54,6 +63,17 @@ const port = Number(process.env.VET_FULL_FIXTURE_PORT);
         issue_lines:[{inventory_batch_no:lot.batch_no,qty:3,unit_code:'瓶'}]},'fixture');
       await expect(immune.create({...id,material_code:mat,plan_date:day,planned_heads:60},'fixture')).rejects.toThrow('已存在');
       expect(plan).toMatchObject({material_code:mat,vaccine_code:null,vaccine_name:'fixture vaccine',stock_unit:'瓶'});
+      await expect(master.update('material',mat,{vet_kind:null},'fixture')).rejects.toThrow('明确兽药用途');
+      await expect(master.update('material',mat,{vet_kind:'MEDICATION'},'fixture')).rejects.toThrow('未执行免疫计划');
+      const noStock = 'ZERO-'+key;
+      await m.query("INSERT INTO mst_materials(material_code,material_name,material_type,unit,status,vet_kind) VALUES($1,$1,'VET_DRUG','瓶','ACTIVE','VACCINE')",[noStock]);
+      await immune.create({...id,material_code:noStock,plan_date:day,planned_heads:30},'fixture');
+      const refs = new MasterDataReferencesService(m);
+      expect(await refs.compute('MATERIAL',noStock)).toMatchObject({ isReferenced:false });
+      const realMaster = new MasterDataRuntimeService(scopeDb,{} as never,new MasterDataAuditService(scopeDb),
+        {} as never,refs,cls,{} as never);
+      await expect(realMaster.transition('material',noStock,'archive','fixture')).rejects.toThrow('归档被阻断');
+
       const actual={actual_heads:49,issue_lines:[{inventory_batch_no:lot.batch_no,qty:2,unit_code:'瓶'}]};
       await immune.execute(plan.id,actual,'fixture');await immune.execute(plan.id,actual,'fixture');
       await expect(medicine.create({...id,material_code:rx,start_date:day,actual_heads:21,actual_qty:1,

@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import u from "@/styles/uix-utils.module.css";
 import PageHeader from '@/components/PageHeader';
 import { usePermission } from '@/hooks/usePermission';
+import { useVetKindLabel } from '@/hooks/useVetKindLabel';
 import { useMedicineInbound } from '@/hooks/useMedicineInbound';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { formatBusinessEnum, formatMasterData } from '@/lib/business-display';
@@ -27,6 +28,9 @@ async function apiFetch<T>(path: string): Promise<T> {
 interface MedicineWarehouse {warehouse_code:string;site_code:string;company_code:string}
 interface MedStock {
   material_code?:string;
+  vet_kind?:string|null;
+  effective_vet_kind?:string|null;
+  vet_kind_source?:'EXPLICIT'|'LEGACY'|'UNCLASSIFIED'|null;
   medication_code: string;
   medication_name: string;
   dosage: string;
@@ -76,7 +80,8 @@ function MedStockWorkbench({ actor, canEdit }: { actor: string; canEdit: boolean
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [receiptLines, setReceiptLines] = useState<{ batchNo: string; ledgerId: number }[]>([]);
+  const classificationLabel = useVetKindLabel();
+  const [receiptLines, setReceiptLines] = useState<{ batchNo: string; ledgerId: number; materialCode?:string }[]>([]);
   const [error, setError] = useState('');
   const [warehouses,setWarehouses] = useState<MedicineWarehouse[]>([]);
   const [warehouseCode,setWarehouseCode] = useState('');
@@ -216,7 +221,11 @@ function MedStockWorkbench({ actor, canEdit }: { actor: string; canEdit: boolean
       </div>
 
       {receiptLines.length > 0 && <p role="status">{t('ui.药品入库回执', '药品入库回执')}
-        {receiptLines.map(line => <span key={line.ledgerId}> · {line.batchNo} #{line.ledgerId}</span>)}
+        {receiptLines.map(line => {
+          const item = stock.find(row => row.material_code === line.materialCode);
+          return <span key={line.ledgerId}> · {item?.medication_name ?? line.materialCode ?? t('ui.未知','未知')} {line.batchNo} #{line.ledgerId}
+            {item && ` · ${classificationLabel(item)}`}</span>;
+        })}
       </p>}
       {inbound.pending && canEdit && <div role="status">
         {t('ui.药品入库结果待核', '药品入库结果待核')} · {inbound.pending.date}
@@ -278,7 +287,7 @@ function MedStockWorkbench({ actor, canEdit }: { actor: string; canEdit: boolean
               </thead>
               <tbody>
                 {loading ? <tr><td colSpan={5} className={u.emptyCenter}>{t('ui.加载中…', '加载中…')}</td></tr> : filteredStock.length === 0 ? <tr><td colSpan={5} className={u.emptyCenter}>{t('ui.暂无数据', '暂无数据')}</td></tr> : filteredStock.map(m => <tr key={(m.material_code ? 'MATERIAL:' : 'LEGACY:') +m.medication_code}>
-                      <td>{m.medication_name}{!m.material_code && <small style={{display:'block'}}>{t('breeding.vet.legacyLot', '历史药品库存，领用前须核实实物、物料和单位')}</small>}</td>
+                      <td>{m.medication_name}<small style={{display:'block'}}>{classificationLabel(m)} · {m.material_code || m.medication_code}</small></td>
                       <td className={u.muted}>{m.dosage}</td>
                       <td style={{
                 textAlign: 'right',
@@ -333,7 +342,7 @@ function MedStockWorkbench({ actor, canEdit }: { actor: string; canEdit: boolean
             return <tr key={m.medication_code} style={{
               background: e.qty > 0 ? 'rgba(139,92,246,0.04)' : undefined
             }}>
-                    <td>{m.medication_name}{!m.material_code && <small style={{display:'block'}}>{t('breeding.vet.legacyLot', '历史药品库存，领用前须核实实物、物料和单位')}</small>}</td>
+                    <td>{m.medication_name}<small style={{display:'block'}}>{classificationLabel(m)} · {m.material_code || m.medication_code}</small></td>
                     <td className={u.muted}>{m.dosage}</td>
                     <td style={{
                 textAlign: 'right',

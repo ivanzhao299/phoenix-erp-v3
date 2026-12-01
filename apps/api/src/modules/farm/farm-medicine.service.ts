@@ -128,6 +128,10 @@ export interface MedicineInboundReceipt {
 }
 
 export interface MedStockRow {
+  material_code?: string | null;
+  vet_kind?: string | null;
+  effective_vet_kind?: string | null;
+  vet_kind_source?: 'EXPLICIT' | 'LEGACY' | 'UNCLASSIFIED' | null;
   medication_code: string;
   medication_name: string;
   dosage:          string;
@@ -306,10 +310,17 @@ export class FarmMedicineService {
       ? `AND (m.store_code = ANY($${medicationParams.push(context.allowedSiteCodes)}) OR m.store_code='ALL' OR m.store_code IS NULL)` : '';
     const historyScope = this.inventoryScope('historical',medicationParams,medicationParams.length);
     const meds = await this.ds.query<any[]>(`
-      SELECT mat.material_code,mat.material_code AS medication_code,mat.material_name AS medication_name,mat.spec AS dosage,mat.unit
-      FROM mst_materials mat WHERE mat.status='ACTIVE' AND mat.material_type='VET_DRUG'
+      SELECT mat.material_code,mat.material_code AS medication_code,mat.material_name AS medication_name,
+             mat.spec AS dosage,mat.unit,mat.vet_kind,vet.effective_vet_kind,
+             CASE WHEN mat.vet_kind IS NOT NULL THEN 'EXPLICIT'
+                  WHEN vet.effective_vet_kind IS NOT NULL THEN 'LEGACY'
+                  ELSE 'UNCLASSIFIED' END AS vet_kind_source
+      FROM mst_materials mat
+      LEFT JOIN brd_vet_material_catalog vet ON vet.material_code=mat.material_code
+      WHERE mat.status='ACTIVE' AND mat.material_type='VET_DRUG'
       UNION ALL
-      SELECT NULL,m.medication_code,m.medication_name,m.dosage,COALESCE(NULLIF(NULLIF(m.unit_code,'UNIT'),''),NULLIF(m.dosage,''),m.unit_code)
+      SELECT NULL,m.medication_code,m.medication_name,m.dosage,COALESCE(NULLIF(NULLIF(m.unit_code,'UNIT'),''),NULLIF(m.dosage,''),m.unit_code),
+             NULL::varchar,NULL::varchar,NULL::text
       FROM brd_medications m WHERE m.status='ACTIVE' ${legacyScope} AND EXISTS (SELECT 1 FROM inv_batches historical JOIN wms_warehouses w ON w.warehouse_code=historical.warehouse_code WHERE ${historyScope} AND w.domain='OPERATIONAL' AND w.type='MEDICINE' AND historical.product_code=m.medication_code AND historical.material_code IS NULL AND historical.item_type IS NULL AND historical.sku_code IS NULL)
       ORDER BY medication_name,medication_code`,medicationParams);
     if (meds.length === 0) return [];
@@ -339,7 +350,9 @@ export class FarmMedicineService {
     return meds.map(m => {
       const balances = stocks.filter(row => row.medication_code === m.medication_code && row.material_code===m.material_code);
       return {
-        material_code:m.material_code, medication_code: m.medication_code, medication_name: m.medication_name, dosage: m.dosage ?? '',
+        material_code:m.material_code ?? null, vet_kind:m.vet_kind ?? null,
+        effective_vet_kind:m.effective_vet_kind ?? null, vet_kind_source:m.vet_kind_source ?? null,
+        medication_code: m.medication_code, medication_name: m.medication_name, dosage: m.dosage ?? '',
         qty: Number(balances.find(row => row.unit === m.unit)?.qty ?? 0), unit: m.unit,
         other_units: balances.filter(row => row.unit !== m.unit).map(row => ({qty:Number(row.qty), unit:row.unit})),
       };
