@@ -1,6 +1,6 @@
 import { ProcurementController } from './procurement.controller';
 import { ProcurementService } from './procurement.service';
-import { GoneException } from '@nestjs/common';
+import { GoneException, ServiceUnavailableException } from '@nestjs/common';
 
 describe('ProcurementController', () => {
   let controller: ProcurementController;
@@ -35,6 +35,13 @@ describe('ProcurementController', () => {
     svc.createPurchaseOrder.mockResolvedValue({ po_no: 'PO-1' } as never);
     await expect(controller.createPO(body)).resolves.toEqual({ po_no: 'PO-1' });
     expect(svc.createPurchaseOrder).toHaveBeenCalledWith(body);
+  });
+
+  it('returns an explicit unavailable response for the legacy feed reconciliation', async () => {
+    await expect(controller.getFeedReconciliation()).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(controller.getFeedReconciliation()).rejects.toMatchObject({
+      response: { code: 'FEED_RECONCILIATION_UNAVAILABLE' },
+    });
   });
 
   it('seals both legacy receipt routes with HTTP 410 without touching inventory', async () => {

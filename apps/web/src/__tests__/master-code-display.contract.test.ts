@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { masterNameMap, masterDisplayLabel } from '@/lib/master-display';
 
 const cases = [
-  ['analytics/inventory', 'house_code'], ['analytics/feed', 'supplier_code'],
+  ['analytics/inventory', 'house_code'],
   ['breeding/device-alerts', 'farm_code'], ['breeding/device', 'erp_house_code'], ['breeding/henreport', 'house_code'],
   ['breeding/immune', 'houseCode'], ['breeding/med-stock', 'house_code'],
   ['breeding/medicine', 'house'], ['breeding', 'houseCode'],

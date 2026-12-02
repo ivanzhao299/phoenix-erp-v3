@@ -1,5 +1,6 @@
+import { lockMaterialName } from '../master-data/material-name-lock';
 import { SkuPolicy } from '../product-master/services/sku-policy';
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash } from 'crypto';
 import { DataSource, QueryRunner } from 'typeorm';
@@ -1550,6 +1551,15 @@ export class ChanjetErpMasterBusinessReviewService {
       }, String(payload.skuCode ?? ''), String(payload.skuName ?? ''), actor);
     }
     if (candidate.targetTable === 'mst_materials') {
+      const matches = await lockMaterialName(runner, String(payload.materialName ?? ''));
+      if (matches.some((material: { material_code: string }) => material.material_code !== payload.materialCode)) {
+        throw new ConflictException('好业财候选存在同名 ERP 物料，请审核原单、规格和单位后办理映射');
+      }
+      const [activeType] = await runner.query(
+        "SELECT 1 FROM sys_dict WHERE dict_type='PRC_MATERIAL_TYPE' AND dict_code=$1 AND status='ACTIVE' LIMIT 1",
+        [payload.materialType],
+      );
+      if (!activeType) throw new BadRequestException('好业财候选的 ERP 物料类型未启用');
       const rows = await runner.query(
         `INSERT INTO mst_materials
           (material_code, material_name, material_type, spec, unit,

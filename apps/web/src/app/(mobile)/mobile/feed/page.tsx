@@ -274,7 +274,7 @@ function MaterialCard({
 
 // ── 主页面 ────────────────────────────────────────────────────────────────────
 
-function LegacyFeedLedger() {
+function LegacyFeedLedger({ editable }: { editable: boolean }) {
   const router = useRouter();
   const {
     isDark,
@@ -288,7 +288,7 @@ function LegacyFeedLedger() {
     readonly
   } = useMobilePermission('feed');
   const { canEdit: canEditMenu } = usePermission('MENU_BREEDING');
-  const canEdit = canEditMenu && !readonly;
+  const canEdit = editable && canEditMenu && !readonly;
   const toast = useToast();
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Singapore' }).format(new Date());
   const [date, setDate] = useState(today);
@@ -565,7 +565,7 @@ export default function MobileFeedLedger() {
   const { allowed, readonly } = useMobilePermission('feed');
   const { t } = useLanguage();
   if (!allowed) return null;
-  return <FeedLedgerRollout readonly={readonly} legacy={<LegacyFeedLedger />} renderStandalone={content => (
+  return <FeedLedgerRollout readonly={readonly} legacy={editable => <LegacyFeedLedger editable={editable} />} renderStandalone={content => (
     <MobilePageShell title={t('mob.brd.feed_ledger', '饲料台账')} left={
       <Link href="/mobile/home" aria-label={t('common.back', '返回')}
         style={{ display: 'grid', placeItems: 'center', width: 44, height: 44, color: 'inherit' }}>

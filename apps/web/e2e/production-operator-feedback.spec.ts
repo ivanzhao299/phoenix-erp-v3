@@ -18,7 +18,7 @@ test('scoped feed ledger distinguishes issues and blocks writes after a failed d
     if (fail) return route.fulfill({ status: 503, json: { message: 'fixture' } });
     const date = new URL(route.request().url()).searchParams.get('date');
     return route.fulfill({ json: { code: 200, data: { date, company_code: 'CO', farm_code: 'A', version: 0,
-      warehouseCoverage: 'ALL', rows: [{ materialCode: 'CORN', name: '样料', unit: 'kg', canWrite: true, issued: '7', movements: [] }],
+      canWrite: true, warehouseCoverage: 'ALL', issueCoverage: 'VERIFIED', rows: [{ materialCode: 'CORN', name: '样料', unit: 'kg', canWrite: true, issued: '7', movements: [] }],
     } } });
   });
   await page.goto('/breeding/feed');
@@ -26,6 +26,7 @@ test('scoped feed ledger distinguishes issues and blocks writes after a failed d
   await page.getByRole('spinbutton', { name: '样料 · 实际耗用' }).fill('4');
   await expect(page.getByRole('button', { name: '保存', exact: true })).toBeEnabled();
   fail = true;
+  page.once('dialog', dialog => dialog.accept());
   await page.locator('input[type=date]').fill('2026-11-18');
   await expect(page.getByRole('alert').filter({ hasText: '读取失败' })).toBeVisible();
   await expect(page.getByText('样料', { exact: true })).toHaveCount(0);
@@ -56,26 +57,47 @@ test('equipment alert page renders transport and partial data errors as unknown'
   await expect(page.getByText('本次查询未返回告警', { exact: true })).toBeVisible();
 });
 
-test('new Web preserves the original feed form when the previous API has no rollout route', async ({ page }) => {
-  let fail = false;
+test('an unavailable rollout API never opens the legacy ledger as a fallback', async ({ page }) => {
+  let legacyReads = 0;
   await page.route('**/api/farm/feed/scoped/rollout', route => route.fulfill({ status: 404, json: {} }));
-  await page.route('**/api/farm/feed/houses', route => route.fulfill({
-    json: { code: 200, data: [{ house_code: 'H1', house_name: '一号鸡舍' }] },
-  }));
   await page.route('**/api/farm/feed/ledger?**', route => {
-    if (fail) return route.fulfill({ status: 503, json: { message: 'fixture' } });
-    return route.fulfill({ json: { code: 200, data: [{ material_name: '玉米', unit: '公斤', outbound_detail: {} }] } });
+    legacyReads++;
+    return route.fulfill({ json: { code: 200, data: [] } });
   });
   await page.goto('/breeding/feed');
-  await expect(page.getByRole('columnheader', { name: '一号鸡舍' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '保存', exact: true })).toBeEnabled();
-  fail = true;
-  await page.locator('input[type=date]').fill('2026-11-17');
-  await expect(page.getByRole('alert').filter({ hasText: '读取失败' })).toContainText('503');
-  await expect(page.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
-  await page.locator('input[type=date]').fill('');
-  await expect(page.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
+  await expect(page.getByRole('alert').filter({ hasText: '暂时无法确认饲料账的启用状态' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '重试' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '保存', exact: true })).toHaveCount(0);
+  expect(legacyReads).toBe(0);
 });
+
+for (const path of ['/breeding/feed', '/mobile/feed']) {
+  test('read-only farm catalog finds a zero-inventory feed code at ' + path, async ({ page }) => {
+    await page.route('**/api/farm/feed/scoped/rollout', route => route.fulfill({
+      json: { code: 200, data: { phase: 'LEGACY', canReadLegacy: false, canWriteLegacy: false } },
+    }));
+    await page.route('**/api/farm/feed/scoped/farms', route => route.fulfill({
+      json: { code: 200, data: [{ company_code: 'CO', farm_code: 'A', farm_name: '一号场', status: 'ACTIVE' }] },
+    }));
+    await page.route('**/api/farm/feed/scoped/day?**', route => {
+      const date = new URL(route.request().url()).searchParams.get('date');
+      return route.fulfill({ json: { code: 200, data: { date, company_code: 'CO', farm_code: 'A', version: 0,
+        canWrite: false, warehouseCoverage: 'NONE', issueCoverage: 'NONE',
+        rows: [
+          { materialCode: 'FEED-NEW', name: '刚改类的饲料', unit: 'kg', canWrite: true, issued: null, movements: [] },
+          { materialCode: 'CORN', name: '玉米', unit: 'kg', canWrite: true, issued: null, movements: [] },
+        ],
+      } } });
+    });
+    if (path === '/mobile/feed') await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(path);
+    await page.getByRole('searchbox', { name: '物料查询' }).fill('FEED-NEW');
+    await expect(page.getByRole('row').filter({ hasText: 'FEED-NEW' })).toBeVisible();
+    await expect(page.getByText('玉米', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '查阅旧版手工账' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
+  });
+}
 
 test('legacy mobile report accepts explicit zero and retries only the unresolved house', async ({ page }) => {
   await page.route('**/api/crud/brd_flocks?**', route => route.fulfill({ json: { data: [

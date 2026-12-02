@@ -67,6 +67,18 @@ export class OutboundController {
     return await this.wmsService.updateStandaloneOutbound(outboundNo, body, req.user);
   }
 
+  @Get('feed/:outbound_no/receipt')
+  @RequireMenu('MENU_WMS_INOUT', 'V', ['MENU_WMS_ISSUE'])
+  async getFeedReceipt(@Param('outbound_no') outboundNo: string, @Req() req: any) {
+    return this.wmsService.getFeedOutboundReceipt(outboundNo, req.user);
+  }
+
+  @Post('feed/:outbound_no/cancel')
+  @RequireMenu('MENU_WMS_INOUT', 'D', ['MENU_WMS_ISSUE'])
+  async cancelFeed(@Param('outbound_no') outboundNo: string, @Body() body: { reason?: string }, @Req() req: any) {
+    return this.wmsService.cancelFeedOutbound(outboundNo, body?.reason, req.user);
+  }
+
   @Post('orders/:order_no/receive-sign')
   @RequireMenu('MENU_WMS_INOUT', 'E')
   async receiveSign() {

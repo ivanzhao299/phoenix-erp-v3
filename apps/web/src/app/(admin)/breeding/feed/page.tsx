@@ -55,7 +55,7 @@ const ALERT_COLOR: Record<string, string> = {
   CRITICAL: 'var(--status-danger)',
   WARN: 'var(--status-warning)'
 };
-function LegacyFeedLedger() {
+function LegacyFeedLedger({ editable }: { editable: boolean }) {
   const {
     t
   } = useLanguage();
@@ -63,7 +63,8 @@ function LegacyFeedLedger() {
   // P1-3 修:饲料台账保存调 POST /api/farm/feed/ledger,后端守卫 MENU_BREEDING:E。
   //   原 gate 用 MENU_FARM_FEED(仅 1 角色持有)→ 5 个持 MENU_BREEDING:E 的角色看不到保存按钮且后端会 403 漂移。
   //   对齐到 MENU_BREEDING 与端点守卫一致。
-  const { canEdit } = usePermission('MENU_BREEDING');
+  const { canEdit: canEditMenu } = usePermission('MENU_BREEDING');
+  const canEdit = editable && canEditMenu;
   const inout = usePermission('MENU_WMS_INOUT');
   const issue = usePermission('MENU_WMS_ISSUE');
   const [date, setDate] = useState(today());
@@ -378,5 +379,5 @@ function LegacyFeedLedger() {
 }
 
 export default function FeedLedgerPage() {
-  return <FeedLedgerRollout legacy={<LegacyFeedLedger />} />;
+  return <FeedLedgerRollout legacy={editable => <LegacyFeedLedger editable={editable} />} />;
 }

@@ -388,58 +388,6 @@ export class ProcurementService {
     }
   }
 
-  // ─── 饲料耗料对账 ─────────────────────────────────────────────────────────────
-  async getFeedReconciliation(startDate: string, endDate: string, houseCode?: string) {
-    if (!startDate || !endDate) return { code: 400, msg: '缺少时间范围' };
-    try {
-      let deviceSql = `
-        SELECT erp_house_code AS house, SUM(max_val) AS total, COUNT(*) AS days
-        FROM mon_device_property_daily_agg
-        WHERE property_code = '2488' AND agg_date >= $1 AND agg_date <= $2
-      `;
-      const deviceParams: any[] = [startDate, endDate];
-      if (houseCode) { deviceSql += ` AND erp_house_code = $3`; deviceParams.push(houseCode); }
-      deviceSql += ` GROUP BY erp_house_code`;
-
-      const deviceRows = await this.em.query(deviceSql, deviceParams).catch(() => []);
-      let deviceTotal = 0;
-      const deviceByHouse: Record<string, any> = {};
-      for (const r of deviceRows) {
-        deviceTotal += Number(r.total) || 0;
-        deviceByHouse[r.house] = { device_total: Number(r.total), days: r.days };
-      }
-
-      const procRows = await this.em.query(`
-        SELECT DATE(created_at) AS receipt_date, product_code AS item,
-               SUM(qty) AS proc_qty, COUNT(*) AS receipt_count
-        FROM inv_batches
-        WHERE created_at >= $1::date AND created_at <= $2::date + interval '1 day'
-        GROUP BY DATE(created_at), product_code
-        ORDER BY receipt_date DESC
-      `, [startDate, endDate]).catch(() => []);
-
-      let procTotal = 0;
-      for (const r of procRows) procTotal += Number(r.proc_qty) || 0;
-
-      const variance    = Math.round(procTotal - deviceTotal);
-      const variancePct = procTotal > 0 ? Math.round((variance / procTotal) * 100) : 0;
-      let status = 'OK', note = '采购入库与设备消耗基本平衡';
-      if (variance > procTotal * 0.1)                           { status = 'OVER_PROCURED';  note = '采购量显著大于设备消耗，可能存在库存积压。'; }
-      else if (variance < -(procTotal * 0.1) && deviceTotal > 0) { status = 'UNDER_PROCURED'; note = '设备消耗大于采购入库，可能存在未记账采购。'; }
-
-      return {
-        code: 200,
-        data: {
-          device_consumption:   { total_kg: Math.round(deviceTotal), by_house: deviceByHouse },
-          procurement_receipts: { total_kg: Math.round(procTotal),   detail: procRows },
-          reconciliation:       { status, variance_kg: variance, variance_pct: Math.abs(variancePct), note },
-        },
-      };
-    } catch (e: any) {
-      return { code: 500, msg: e.message };
-    }
-  }
-
   // ─── 采购申请 (prc_purchase_requests) ──────────────────────────────────────
 
   /** 获取采购申请列表（org 隔离） */

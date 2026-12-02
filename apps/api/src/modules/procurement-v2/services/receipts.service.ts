@@ -1,3 +1,4 @@
+import { validateFeedPurchaseLines } from './feed-purchase-lines';
 import {
   Injectable, NotFoundException, ConflictException, BadRequestException,
 } from '@nestjs/common';
@@ -417,6 +418,7 @@ export class ReceiptsService {
       if (!items.some(item => Number(item.actualQty) > 0 || Number(item.rejectedQty) > 0)) {
         throw new BadRequestException('至少填写一行实收或拒收数量');
       }
+      await validateFeedPurchaseLines(mgr, items.filter(item => Number(item.actualQty) > 0 && !!item.unit), true);
       const unitPriceByPoItem = new Map<string, number>();
       const seenPoItems = new Set<string>();
       for (const item of items) {

@@ -53,6 +53,21 @@ export class OrgOwnershipService {
             )`;
   }
 
+  static async lockActiveHouseOwnership(manager: EntityManager, houseCode: string | null) {
+    const [row] = await manager.query(`SELECT f.farm_code, f.company_code FROM brd_houses h
+      JOIN ${OrgOwnershipService.FARM_TABLE} f ON f.farm_code=h.farm_code
+      WHERE h.house_code=$1 AND h.status='ACTIVE' AND f.status='ACTIVE' FOR SHARE OF h,f`, [houseCode]);
+    return row as { farm_code: string; company_code: string } | undefined;
+  }
+
+  static async matchesHistoricalFarmSite(manager: EntityManager, farmCode: string | null, companyCode: string, sites: string[]) {
+    if (!sites.length) return false;
+    const [allowed] = await manager.query(`SELECT 1 FROM ${OrgOwnershipService.FARM_TABLE} f
+      WHERE f.farm_code=$1 AND f.company_code=$2 AND ${OrgOwnershipService.FARM_SITE_SQL}=ANY($3::text[])`,
+      [farmCode, companyCode, sites]);
+    return Boolean(allowed);
+  }
+
   constructor(@InjectEntityManager() private readonly em: EntityManager) {}
 
   /**

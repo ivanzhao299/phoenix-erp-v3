@@ -4,64 +4,88 @@ import { REQUIRE_MENU_KEY } from '../../common/guards/menu.guard';
 
 describe('FarmFeedController ledger save payload compatibility', () => {
   const date = '2026-07-20';
-  const originalScope = process.env.FARM_FEED_SCOPED_WRITES;
-  afterEach(() => {
-    if (originalScope === undefined) delete process.env.FARM_FEED_SCOPED_WRITES;
-    else process.env.FARM_FEED_SCOPED_WRITES = originalScope;
+  const env = process.env;
+  beforeEach(() => {
+    process.env = { ...env, FARM_FEED_HISTORY_READERS: '01', FARM_FEED_HISTORY_WRITERS: '02', FARM_FEED_CUTOVER_OPERATORS: '03' };
   });
+  afterEach(() => { process.env = env; });
 
   function setup() {
     const feedService = {
       saveScopedDay: jest.fn().mockResolvedValue({ version: 1 }),
       saveLedger: jest.fn().mockResolvedValue({ code: 200, data: [] }),
       getHouses: jest.fn().mockResolvedValue([]),
-    } as unknown as jest.Mocked<Pick<FarmFeedService, 'saveScopedDay' | 'saveLedger' | 'getHouses'>>;
-    return {
-      controller: new FarmFeedController(feedService as unknown as FarmFeedService),
-      saveScopedDay: feedService.saveScopedDay,
-      saveLedger: feedService.saveLedger,
-      getHouses: feedService.getHouses,
+      getControl: jest.fn().mockResolvedValue({ state: 'LEGACY', today: date }),
+      getLedger: jest.fn().mockResolvedValue({ code: 200, data: [] }),
+      getLedgerRange: jest.fn(),
+      changeControl: jest.fn().mockResolvedValue({ state: 'FROZEN', version: 1 }),
     };
+    return { controller: new FarmFeedController(feedService as unknown as FarmFeedService), ...feedService };
   }
 
-  it('keeps both legacy payloads available until rollout', async () => {
-    delete process.env.FARM_FEED_SCOPED_WRITES;
-    const { controller, saveLedger, saveScopedDay } = setup();
+  function request(userId: string, isGlobal = true) {
+    return { dataScope: { isGlobal }, user: { userId, permissions: ['MENU_BREEDING:V,E', 'MENU_FARM_FEED:V,E'] } };
+  }
+
+  it('keeps both legacy payload keys for the named writer and isolates read authority', async () => {
+    const { controller, saveLedger, getLedger } = setup();
     const items = [{ material_name: 'A' }];
-    const request = { user: { username: 'operator' } };
-    await expect(controller.saveLedger({ date, items }, request)).resolves.toEqual({ code: 200, data: [] });
-    await controller.saveLedger({ date, rows: items }, request);
-    expect(saveLedger).toHaveBeenNthCalledWith(1, date, items, 'operator');
-    expect(saveLedger).toHaveBeenNthCalledWith(2, date, items, 'operator');
-    await expect(controller.saveScopedDay({ date, companyCode: 'CO', farmCode: 'FA' }, request)).rejects.toThrow('尚未开放登记');
+    await expect(controller.saveLedger({ date, items }, request('02'))).resolves.toEqual({ code: 200, data: [] });
+    await controller.saveLedger({ date, rows: items }, request('02'));
+    expect(saveLedger).toHaveBeenNthCalledWith(2, date, items, '02');
+    await expect(controller.saveLedger({ date, items }, request('01'))).rejects.toThrow('登记经办资格');
+    await expect(controller.getLedger(date, request('02'))).rejects.toThrow('历史经办人');
+    await controller.getLedger(date, request('01'));
+    expect(getLedger).toHaveBeenCalledWith(date, false);
+  });
+
+  it('refuses unlisted global administrators and local users on both historical read routes', async () => {
+    const { controller, getLedger, getLedgerRange } = setup();
+    const admin = { ...request('04'), user: { userId: '04', roles: ['ROLE_ADMIN'], permissions: ['*'] } };
+    await expect(controller.getLedger(date, admin)).rejects.toThrow('历史经办人');
+    await expect(controller.getLedgerRange(date, date, request('01', false))).rejects.toThrow('历史经办人');
+    expect(getLedger).not.toHaveBeenCalled();
+    expect(getLedgerRange).not.toHaveBeenCalled();
+  });
+
+  it('removes legacy reads after test ledger retirement even for a previously authorized reader', async () => {
+    const { controller, getControl, getLedger, getLedgerRange } = setup();
+    getControl.mockResolvedValue({ state: 'OPEN', today: date, legacy_retired: true } as never);
+    await expect(controller.scopedRollout(request('01'))).resolves.toMatchObject({
+      data: { phase: 'ACTIVE', canReadLegacy: false, canWriteLegacy: false },
+    });
+    await expect(controller.getLedger(date, request('01'))).rejects.toMatchObject({ status: 410 });
+    await expect(controller.getLedgerRange(date, date, request('01'))).rejects.toMatchObject({ status: 410 });
+    expect(getLedger).not.toHaveBeenCalled();
+    expect(getLedgerRange).not.toHaveBeenCalled();
+  });
+
+  it('requires a separately named cutover operator and a real session actor', async () => {
+    const { controller, changeControl, saveScopedDay } = setup();
+    await expect(controller.changeCutover({ action: 'FREEZE' }, request('02'))).rejects.toThrow('切换经办资格');
+    await controller.changeCutover({ action: 'FREEZE' }, request('03'));
+    expect(changeControl).toHaveBeenCalledWith({ action: 'FREEZE' }, '03');
+    await expect(controller.saveScopedDay({}, { user: { username: 'username-only' } })).rejects.toThrow('会话经办人');
     expect(saveScopedDay).not.toHaveBeenCalled();
   });
 
-  it('reports a malformed rollout setting without opening either write path', async () => {
-    process.env.FARM_FEED_SCOPED_WRITES = 'CO/*';
-    const { controller, saveLedger, saveScopedDay } = setup();
-    await expect(controller.saveLedger({ date, items: [] }, {})).rejects.toThrow('饲料账启用配置无效');
-    await expect(controller.saveScopedDay({ date, companyCode: 'CO', farmCode: 'FA' }, {})).rejects.toThrow('饲料账启用配置无效');
-    expect(saveLedger).not.toHaveBeenCalled();
-    expect(saveScopedDay).not.toHaveBeenCalled();
-  });
-
-  it('closes unscoped writes only after the full cutover', async () => {
-    process.env.FARM_FEED_SCOPED_WRITES = '*';
-    const { controller, saveLedger } = setup();
-    await expect(controller.saveLedger({ date, items: [] }, {})).rejects.toThrow('旧饲料账写入已关闭');
-    expect(saveLedger).not.toHaveBeenCalled();
-  });
-
-  it('limits pilot writes to the configured farm and keeps the authorized actor', async () => {
-    process.env.FARM_FEED_SCOPED_WRITES = 'CO/FA';
-    const { controller, saveScopedDay } = setup();
-    const dataScope = { isGlobal: true };
-    const body = { date, companyCode: 'CO', farmCode: 'FA', version: 0, items: [] };
-    const request = { dataScope, user: { userId: '01' } };
-    await expect(controller.saveScopedDay({ ...body, farmCode: 'FB' }, request)).rejects.toThrow('尚未开放登记');
-    await expect(controller.saveScopedDay(body, request)).resolves.toEqual({ code: 200, data: { version: 1 } });
-    expect(saveScopedDay).toHaveBeenCalledWith(dataScope, body, '01', { isGlobal: false, allowedWarehouseCodes: [] });
+  it('returns cutover state to a named operator with global scope and performs no write', async () => {
+    const { controller, getControl, changeControl } = setup();
+    const scoped = request('03', false);
+    const impersonated = { ...request('03'), user: { ...request('03').user, impersonatedBy: '01' } };
+    for (const caller of [request('02'), scoped, impersonated]) {
+      await expect(controller.getCutover(caller)).rejects.toThrow('切换经办资格');
+    }
+    expect(getControl).not.toHaveBeenCalled();
+    const control = { state: 'FROZEN', version: 3, today: date };
+    getControl.mockResolvedValueOnce(control);
+    await expect(controller.getCutover(request('03'))).resolves.toEqual({ code: 200, data: control });
+    getControl.mockResolvedValueOnce(null);
+    await expect(controller.getCutover(request('03'))).resolves.toEqual({ code: 200, data: null });
+    expect(changeControl).not.toHaveBeenCalled();
+    expect(Reflect.getMetadata(REQUIRE_MENU_KEY, FarmFeedController.prototype.getCutover)).toMatchObject({
+      menu: 'MENU_BREEDING', perm: 'E',
+    });
   });
 
   it('guards local henhouse creation with the create action, not the edit action', () => {

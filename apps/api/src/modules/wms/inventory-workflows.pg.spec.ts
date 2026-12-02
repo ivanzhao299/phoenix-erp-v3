@@ -1,3 +1,24 @@
+import { hydrateMenuRegistry } from '../../common/guards/menu-registry.service';
+import { Injectable } from '@nestjs/common';
+import { PassportModule, PassportStrategy } from '@nestjs/passport';
+import { Test } from '@nestjs/testing';
+import { ClsModule, ClsService } from 'nestjs-cls';
+import { ExtractJwt, Strategy } from 'passport-jwt';
+import { sign } from 'jsonwebtoken';
+import request = require('supertest');
+import { FarmFeedController } from '../farm/farm-feed.controller';
+import { FarmFeedService } from '../farm/farm-feed.service';
+import { DataScopeService } from '../org/services/data-scope.service';
+import { DataScopeHelper } from '../org/helpers/data-scope.helper';
+import { ReceiptsController } from '../procurement-v2/controllers/receipts.controller';
+import { ReceiptsService as ProcurementReceiptsService } from '../procurement-v2/services/receipts.service';
+import { Prc2ReceiptEntity } from '../procurement-v2/entities/prc2-receipt.entity';
+import { Prc2ReceiptItemEntity } from '../procurement-v2/entities/prc2-receipt-item.entity';
+import { Prc2ShipmentEntity } from '../procurement-v2/entities/prc2-shipment.entity';
+import { Prc2PurchaseOrderEntity } from '../procurement-v2/entities/prc2-purchase-order.entity';
+import { Prc2OrderItemEntity } from '../procurement-v2/entities/prc2-order-item.entity';
+import { Prc2ApprovalEntity } from '../procurement-v2/entities/prc2-approval.entity';
+import { OutboundController } from './outbound.controller';
 import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import { InventoryStocktakeSubmissions1795658500000 } from '../../database/migrations/1795658500000-InventoryStocktakeSubmissions';
@@ -40,12 +61,166 @@ pg('inventory workflows against the complete migration chain', () => {
     if (url.hostname !== '127.0.0.1' || url.pathname !== '/inventory_validation') {
       throw new Error('A dedicated loopback inventory_validation database is required');
     }
-    db = await new DataSource({ type: 'postgres', url: connection, database: 'inventory_validation', synchronize: false, entities: [] }).initialize();
+    db = await new DataSource({ type: 'postgres', url: connection, database: 'inventory_validation', synchronize: false, entities: [Prc2ReceiptEntity, Prc2ReceiptItemEntity, Prc2ShipmentEntity,
+      Prc2PurchaseOrderEntity, Prc2OrderItemEntity, Prc2ApprovalEntity] }).initialize();
     await db.query(`INSERT INTO wms_warehouses(warehouse_code,warehouse_name,company_code,type,domain)
       VALUES ($1,'Inventory validation',$2,'GENERAL','OPERATIONAL')`, [warehouse, company]);
   });
 
   afterAll(async () => { if (db?.isInitialized) await db.destroy(); });
+
+  it('issues fractional feed lines through both confirmation entrances exactly once', async () => {
+    const wms = new WmsService(db.manager, cls);
+    const operator = { userId: 'fixture-warehouse', permissions: ['MENU_WMS_ISSUE:V,C,E,D'] };
+    const farm = 'INVENTORY-FEED-FARM';
+    const house = 'INVENTORY-FEED-HOUSE';
+    const first = 'INVENTORY-FEED-CORN';
+    const second = 'INVENTORY-FEED-MEAL';
+    await db.query("INSERT INTO brd_farms(farm_code,farm_name,company_code,status) VALUES($1,'Feed fixture',$2,'ACTIVE')", [farm, company]);
+    await db.query("INSERT INTO brd_houses(house_code,house_name,farm_code,status) VALUES($1,'Feed fixture house',$2,'ACTIVE')", [house, farm]);
+    await db.query("INSERT INTO mst_materials(material_code,material_name,material_type,unit,status) VALUES($1,'Feed corn fixture','FEED_RAW','kg','ACTIVE'),($2,'Feed meal fixture','FEED_RAW','kg','ACTIVE')", [first, second]);
+    await db.query(`INSERT INTO inv_batches(batch_no,material_code,item_type,material_type,qty,qty_available,warehouse_code,company_code,unit,status)
+      VALUES('FEED-FRACTION-A',$1,'MATERIAL','FEED_RAW',10,10,$3,$4,'kg','AVAILABLE'),
+        ('FEED-FRACTION-B',$2,'MATERIAL','FEED_RAW',10,10,$3,$4,'kg','AVAILABLE')`, [first, second, warehouse, company]);
+    const document = {
+      outbound_no: 'INVENTORY-FEED-01', type: 'FEED_DISTRIBUTION', warehouse_code: warehouse,
+      date: '2026-12-02', destination_type: 'HOUSE', destination_code: house,
+      items: [
+        { item_type: 'MATERIAL', material_code: first, qty: '0.375', unit: 'kg' },
+        { item_type: 'MATERIAL', material_code: second, qty: '1.625', unit: 'kg', batch_no: 'FEED-FRACTION-B' },
+      ],
+    };
+    const badBatch = { ...document, outbound_no: 'INVENTORY-FEED-WRONG', items: [{ ...document.items[0], batch_no: 'FEED-FRACTION-B' }] };
+    await expect(wms.createBatchStandaloneOutbound({ documents: [badBatch] }, operator)).rejects.toThrow('饲料批次的原码');
+    const create = () => wms.createBatchStandaloneOutbound({ documents: [document] }, operator);
+    const responses = await Promise.all([create(), create()]);
+    expect(responses.map(response => response.data[0].idempotent).sort()).toEqual([false, true]);
+    await expect(wms.createBatchStandaloneOutbound({ documents: [{ ...document, items: [document.items[0]] }] }, operator))
+      .rejects.toThrow('不同的原单内容');
+    const confirmations = await Promise.all([
+      wms.confirmStandaloneOutbound(document.outbound_no, operator),
+      wms.confirmBatchStandaloneOutbound({ documents: [document.outbound_no] }, operator),
+    ]);
+    const [single, batch] = confirmations;
+    expect(single.data).toEqual(batch.data[0].data);
+    expect(single.data.movements).toEqual([
+      { batchNo: 'FEED-FRACTION-A', materialCode: first, quantity: '0.375', unit: 'kg', houseCode: house },
+      { batchNo: 'FEED-FRACTION-B', materialCode: second, quantity: '1.625', unit: 'kg', houseCode: house },
+    ]);
+    expect(await db.query('SELECT qty,actual_qty FROM wms_outbound_items WHERE outbound_no=$1 ORDER BY id', [document.outbound_no]))
+      .toEqual([{ qty: '0.375', actual_qty: '0.375' }, { qty: '1.625', actual_qty: '1.625' }]);
+    expect(await db.query('SELECT qty_available FROM inv_batches WHERE batch_no IN ($1,$2) ORDER BY batch_no', ['FEED-FRACTION-A', 'FEED-FRACTION-B']))
+      .toEqual([{ qty_available: '9.625' }, { qty_available: '8.375' }]);
+    expect(await db.query('SELECT material_code,qty_change FROM inv_ledger WHERE ref_no=$1 ORDER BY material_code', [document.outbound_no]))
+      .toEqual([{ material_code: first, qty_change: '-0.375' }, { material_code: second, qty_change: '-1.625' }]);
+  });
+
+  it('chains purchase inventory, warehouse issue and next-day field counts without a second deduction', async () => {
+    const feedWarehouse = 'INVENTORY-FEED-RECEIPT';
+    const farm = 'INVENTORY-FEED-CHAIN';
+    const house = 'INVENTORY-FEED-CHAIN-H';
+    const material = 'INVENTORY-FEED-CHAIN-CORN';
+    const [{ date, next_day: nextDay }] = await db.query(`SELECT ((clock_timestamp() AT TIME ZONE 'Asia/Singapore')::date-1)::text AS date,
+      (clock_timestamp() AT TIME ZONE 'Asia/Singapore')::date::text AS next_day`);
+    await db.query("INSERT INTO wms_warehouses(warehouse_code,warehouse_name,company_code,type,domain) VALUES($1,'Receipt fixture',$2,'FEED','OPERATIONAL')", [feedWarehouse, company]);
+    await db.query("INSERT INTO brd_farms(farm_code,farm_name,company_code,status) VALUES($1,'Chain farm',$2,'ACTIVE')", [farm, company]);
+    await db.query("INSERT INTO brd_houses(house_code,house_name,farm_code,status) VALUES($1,'Chain house',$2,'ACTIVE')", [house, farm]);
+    await db.query("INSERT INTO mst_materials(material_code,material_name,material_type,unit,status) VALUES($1,'Chain corn','FEED_RAW','kg','ACTIVE')", [material]);
+    const poNo = 'INVENTORY-CHAIN-PO';
+    const [po] = await db.query(`INSERT INTO prc2_purchase_orders(po_no,company_code,subject,status,purchase_type,plan_qty,received_qty)
+      VALUES($1,$2,'Chain receipt fixture','APPROVED','MATERIAL',100,0) RETURNING id`, [poNo, company]);
+    const lines = await db.query(`INSERT INTO prc2_order_items(po_id,po_no,item_code,item_name,unit,qty,unit_price,received_qty)
+      VALUES($1,$2,$3,'Chain corn','kg',10,1,0),($1,$2,$3,'Chain corn','kg',90,1,0) RETURNING id,qty`, [po.id, poNo, material]);
+    await hydrateMenuRegistry(db.manager);
+    const secret = 'inventory-validation-feed-jwt-fixture';
+    @Injectable()
+    class FixtureFeedJwt extends PassportStrategy(Strategy) {
+      constructor() { super({ jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(), secretOrKey: secret }); }
+      validate(payload: { sub: string }) {
+        const permissions: Record<string, string[]> = {
+          warehouse: ['MENU_WMS_ISSUE:V,C,E', 'MENU_PRC2_RECEIPT:V,C,E'],
+          field: ['MENU_BREEDING:V,E', 'MENU_WMS_ISSUE:V'],
+          view: ['MENU_BREEDING:V'],
+        };
+        const allowed = permissions[payload.sub];
+        return allowed ? { userId: ({ warehouse: '40101', field: '40102', view: '40103' } as Record<string, string>)[payload.sub],
+          roles: ['ROLE_OPERATOR'], permissions: allowed } : null;
+      }
+    }
+    const module = await Test.createTestingModule({
+      imports: [PassportModule, ClsModule.forRoot({ global: true, middleware: { mount: true } })],
+      controllers: [OutboundController, FarmFeedController, ReceiptsController],
+      providers: [
+        FixtureFeedJwt,
+        { provide: WmsService, inject: [ClsService], useFactory: (context: ClsService) => new WmsService(db.manager, context) },
+        DataScopeHelper,
+        { provide: ProcurementReceiptsService, inject: [ClsService, DataScopeHelper, WmsService],
+          useFactory: (cls: ClsService, scopeHelper: DataScopeHelper, service: WmsService) => new ProcurementReceiptsService(
+            db.getRepository(Prc2ReceiptEntity), db.getRepository(Prc2ReceiptItemEntity), db.getRepository(Prc2ShipmentEntity),
+            db.getRepository(Prc2PurchaseOrderEntity), db.getRepository(Prc2OrderItemEntity), db.getRepository(Prc2ApprovalEntity),
+            db, cls, scopeHelper, service,
+          ) },
+        { provide: FarmFeedService, useValue: new FarmFeedService(db.manager, {} as never) },
+        { provide: DataScopeService, useValue: { resolve: (_userId: string, _roles: string[], menu: string) => ({
+          isGlobal: false, allowedCompanyCodes: [company], allowedFarmCodes: [farm], allowedSiteCodes: [],
+          allowedBreedingCompanyCodes: [], allowedBreedingFarmCodes: [farm], allowedBreedingSiteCodes: [], allowedProjectCodes: [],
+          allowedWarehouseCodes: ['MENU_WMS_ISSUE', 'MENU_PRC2_RECEIPT'].includes(menu) ? [feedWarehouse] : [],
+        }) } },
+      ],
+    }).compile();
+    const app = module.createNestApplication();
+    await app.init();
+    const headers = (actor: string) => ({ Authorization: 'Bearer ' + sign({ sub: actor }, secret) });
+    const http = request(app.getHttpServer());
+    try {
+      const receipt = await http.post('/api/v2/procurement/receipts').set(headers('warehouse')).send({
+        poId: po.id, poNo, warehouseCode: feedWarehouse, receiptDate: date,
+        items: lines.map((line: { id: string; qty: string }) => ({
+          poItemId: line.id, itemCode: material, itemName: 'Chain corn', unit: 'kg',
+          expectedQty: Number(line.qty), actualQty: Number(line.qty),
+        })),
+      }).expect(201);
+      const confirmReceipt = () => http.post('/api/v2/procurement/receipts/' + receipt.body.id + '/confirm').set(headers('warehouse')).send({});
+      await confirmReceipt().expect(201);
+      await confirmReceipt().expect(409);
+      const receipts = await db.query('SELECT qty FROM inv_batches WHERE source_no=$1 AND material_code=$2 ORDER BY qty',
+        [receipt.body.receiptNo, material]);
+      expect(receipts).toEqual([{ qty: '10.000' }, { qty: '90.000' }]);
+      await db.query(`UPDATE inv_batches SET expire_date=(clock_timestamp() AT TIME ZONE 'Asia/Singapore')::date + 5
+        WHERE source_no=$1 AND material_code=$2 AND qty=10`, [receipt.body.receiptNo, material]);
+      await http.post('/api/outbound/batch').set(headers('warehouse')).send({ documents: [{
+        outbound_no: 'INVENTORY-FEED-CHAIN-OUT', type: 'FEED_DISTRIBUTION', warehouse_code: feedWarehouse,
+        destination_type: 'HOUSE', destination_code: house, date,
+        items: [{ material_code: material, item_type: 'MATERIAL', qty: 20, unit: 'kg' }],
+      }] }).expect(201);
+      await http.post('/api/outbound/batch/confirm').set(headers('warehouse'))
+        .send({ documents: ['INVENTORY-FEED-CHAIN-OUT'] }).expect(201);
+      const stock = () => db.query('SELECT SUM(qty_available) AS quantity FROM inv_batches WHERE company_code=$1 AND warehouse_code=$2 AND material_code=$3',
+        [company, feedWarehouse, material]);
+      expect(await stock()).toEqual([{ quantity: '80.000' }]);
+      const query = { companyCode: company, farmCode: farm, date };
+      const getDay = (actor: string, day: string) =>
+        http.get('/api/farm/feed/scoped/day').set(headers(actor)).query({ ...query, date: day }).expect(200);
+      const current = await getDay('field', date);
+      expect(current.body.data.rows.find((row: { materialCode: string }) => row.materialCode === material)).toMatchObject({
+        issued: '20.000', movements: [{ houseCode: house, quantity: 10 }, { houseCode: house, quantity: 10 }],
+      });
+      const view = await getDay('view', date);
+      expect(view.body.data).toMatchObject({ canWrite: false, warehouseCoverage: 'NONE' });
+      const write = { ...query, version: 0, items: [{ materialCode: material, unit: 'kg', consumed: 12, counted: 8, note: 'physical count' }] };
+      await http.post('/api/farm/feed/scoped/day').set(headers('view')).send(write).expect(403);
+      await http.post('/api/farm/feed/scoped/day').set(headers('field')).send(write).expect(503);
+      await db.query("INSERT INTO farm_feed_cutover(id,state,cutover_day,farms) VALUES(1,'OPEN',$1,$2)",
+        [date, JSON.stringify([{ companyCode: company, farmCode: farm }])]);
+      await http.post('/api/farm/feed/scoped/day').set(headers('field')).send(write).expect(201);
+      expect(await stock()).toEqual([{ quantity: '80.000' }]);
+      const tomorrow = await getDay('field', nextDay);
+      expect(tomorrow.body.data.rows.find((row: { materialCode: string }) => row.materialCode === material))
+        .toMatchObject({ opening: '8.000', consumed: null });
+    } finally {
+      await app.close();
+    }
+  });
 
   it('filters transfers by either authorized warehouse before paging and keeps localized names', async () => {
     const wms = new WmsService(db.manager, cls);

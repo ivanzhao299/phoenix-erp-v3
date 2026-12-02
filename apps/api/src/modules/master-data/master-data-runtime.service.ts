@@ -1,7 +1,8 @@
+import { lockMaterialName } from './material-name-lock';
 import { supplierVisibility } from './supplier-visibility';
 import { Injectable, BadRequestException, ConflictException, ForbiddenException, NotFoundException, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { SkuPolicy } from '../product-master/services/sku-policy';
 import { SkuWriter } from '../product-master/services/sku-writer';
 import { ClsService } from 'nestjs-cls';
@@ -372,7 +373,7 @@ export class MasterDataRuntimeService {
     }
   }
 
-  /** 校验某字典类型下是否存在该值（容错：查询异常一律放行，不阻断业务） */
+  /** 字典查询故障时由调用方失败关闭，不能放行未核实的主数据值。 */
   private async isDictValue(dictType: string, val: string): Promise<boolean> {
     try {
       const [r] = await this.ds.query(
@@ -380,7 +381,10 @@ export class MasterDataRuntimeService {
         [dictType, val],
       );
       return !!r;
-    } catch { return true; }
+    } catch (error) {
+      if (dictType === 'PRC_MATERIAL_TYPE') throw error;
+      return true;
+    }
   }
 
   /**
@@ -396,6 +400,12 @@ export class MasterDataRuntimeService {
     const v = VALIDATION[type];
     const inScope = (f: string) => !scope || scope.has(f);
     const nonEmpty = (x: any) => x != null && String(x).trim() !== '';
+
+    if (type === 'material' && inScope('material_type')) {
+      const materialType = String(record.material_type ?? '').trim();
+      if (!materialType || !await this.isDictValue('PRC_MATERIAL_TYPE', materialType))
+        errors.push('请选择有效的物料类型');
+    }
 
     if (type === 'material' && record.vet_kind && (inScope('vet_kind') || inScope('material_type') || inScope('unit'))
         && !String(record.unit ?? '').trim()) errors.push('已分类兽药须填写库存单位');
@@ -733,8 +743,10 @@ export class MasterDataRuntimeService {
     const placeholders = vals.map((_, i) => `$${i + 1}`).join(',');
     const sql = `INSERT INTO ${c.table} (${cols.join(',')}) VALUES (${placeholders})`;
     const auditEntry = { objectType: c.objectType, objectCode: code, action: 'CREATE', after: { ...dto, status: 'ACTIVE', _autoApproved: true }, operator: operator ?? 'AUTO' } as const;
-    if (type === 'material' && dto.vet_kind) {
+    if (type === 'material') {
       await this.ds.transaction(async manager => {
+        const matches = await lockMaterialName(manager, String(dto.material_name));
+        if (matches.length) throw new BadRequestException('同名物料档案已存在，请核对原编码');
         await manager.query(sql, vals);
         await this.audit.logInTransaction(manager, auditEntry);
       });
@@ -750,7 +762,7 @@ export class MasterDataRuntimeService {
    *   与 create() 同结构，仅状态 DRAFT→ACTIVE（跳审批，operational 主数据的便捷新增；
    *   主数据中心仍可后续冻结/归档清理）。审计 action=CREATE_QUICK 留痕。
    */
-  async createQuick(type: string, dto: Record<string, any>, operator?: string): Promise<{ code: string; name: string }> {
+  async createQuick(type: string, dto: Record<string, any>, operator?: string): Promise<{ code: string; name: string; existing?: boolean }> {
     if (type === 'sku') {
       const row = await new SkuWriter(this.ds, this.codeGen, this.audit).create(dto, operator);
       return { code: row.sku_code, name: row.sku_name };
@@ -776,7 +788,7 @@ export class MasterDataRuntimeService {
 
     // G93：就地快建也走自动审批校验（查重/必填/格式），不过当场退回
     const errors = await this.validate(type, c, { ...dto, [c.codeCol]: code }, code);
-    if (errors.length) throw new BadRequestException(`自动审批未通过：${errors.join('；')}`);
+    if (type !== 'material' && errors.length) throw new BadRequestException(`自动审批未通过：${errors.join('；')}`);
     await this.assertWritableCompanyScope(c, dto);
 
     const cols = [c.codeCol, 'status']; const vals: any[] = [code, 'ACTIVE'];
@@ -786,10 +798,21 @@ export class MasterDataRuntimeService {
     const placeholders = vals.map((_, i) => `$${i + 1}`).join(',');
     const sql = `INSERT INTO ${c.table} (${cols.join(',')}) VALUES (${placeholders})`;
     const auditEntry = { objectType: c.objectType, objectCode: code, action: 'CREATE', after: { ...dto, status: 'ACTIVE', _quick: true }, operator } as const;
-    if (type === 'material' && dto.vet_kind) {
-      await this.ds.transaction(async manager => {
+    if (type === 'material') {
+      return this.ds.transaction(async manager => {
+        const matches = await lockMaterialName(manager, name);
+        if (matches.length) {
+          const existing = matches[0];
+          const same = (key: string) => String(existing[key] ?? '').trim() === String(dto[key] ?? '').trim();
+          if (matches.length !== 1 || existing.status !== 'ACTIVE' || !['material_type','spec','unit'].every(same)) {
+            throw new BadRequestException('同名物料的状态、类型、规格或单位待核，请由物料档案维护人处理');
+          }
+          return { code: existing.material_code, name: existing.material_name, existing: true };
+        }
+        if (errors.length) throw new BadRequestException('自动审批未通过：' + errors.join('；'));
         await manager.query(sql, vals);
         await this.audit.logInTransaction(manager, auditEntry);
+        return { code, name };
       });
     } else {
       await this.ds.query(sql, vals);
@@ -872,7 +895,7 @@ export class MasterDataRuntimeService {
     if (errors.length) throw new BadRequestException(`自动审批未通过：${errors.join('；')}`);
     await this.assertWritableCompanyScope(c, merged);
 
-    if (type === 'material' && (before.material_type === 'VET_DRUG' || merged.material_type === 'VET_DRUG') &&
+    if (type === 'material' && ['VET_DRUG','FEED_RAW'].some(kind => [before.material_type, merged.material_type].includes(kind)) &&
         ['material_type', 'material_name', 'vet_kind', 'unit'].some(field => changedCols.includes(field))) {
       await this.ds.transaction(async manager => {
         const [current] = await manager.query('SELECT * FROM mst_materials WHERE material_code = $1 FOR UPDATE', [code]);
@@ -880,6 +903,9 @@ export class MasterDataRuntimeService {
         if (!current || (dto.updated_at != null && new Date(dto.updated_at).getTime() !== new Date(current.updated_at).getTime())
             || [...compared].some(field => !this.eqVal(before[field], current[field]))) {
           throw new ConflictException('物料已被更新，请刷新后重试');
+        }
+        if (current.material_type === 'FEED_RAW' && (merged.material_type !== 'FEED_RAW' || changedCols.includes('unit'))) {
+          await this.assertNoOpenFeedMaterial(manager, code);
         }
         if (merged.material_type === 'VET_DRUG' && !merged.vet_kind &&
             (current.vet_kind || (before.vet_kind_source === 'LEGACY' && changedCols.includes('material_name')))) {
@@ -1055,9 +1081,30 @@ export class MasterDataRuntimeService {
     return { status: rule.to };
   }
 
+  private async assertNoOpenFeedMaterial(manager: EntityManager, code: string) {
+    const [{ busy }] = await manager.query(`SELECT EXISTS (
+      SELECT 1 FROM inv_batches WHERE material_code=$1 AND GREATEST(qty,COALESCE(qty_available,0))>0
+      UNION ALL SELECT 1 FROM prc2_request_items i JOIN prc2_purchase_requests h ON h.id=i.request_id
+        WHERE i.item_code=$1 AND h.status IN ('DRAFT','PENDING_APPROVAL','SUBMITTED','APPROVED')
+      UNION ALL SELECT 1 FROM prc2_order_items i JOIN prc2_purchase_orders h ON h.id=i.po_id
+        WHERE i.item_code=$1 AND h.status NOT IN ('CANCELLED','REJECTED','CLOSED','RECEIVED')
+      UNION ALL SELECT 1 FROM prc2_receipt_items i JOIN prc2_receipts h ON h.id=i.receipt_id
+        WHERE i.item_code=$1 AND h.status NOT IN ('CONFIRMED','CANCELLED')
+      UNION ALL SELECT 1 FROM wms_outbound_items i JOIN wms_outbound h ON h.outbound_no=i.outbound_no
+        WHERE COALESCE(i.feed_material_code,i.product_code)=$1 AND h.status IN ('PENDING','PICKING')
+      UNION ALL SELECT 1 FROM wms_outbound WHERE COALESCE(material_code,item)=$1 AND status IN ('PENDING','PICKING')
+      UNION ALL SELECT 1 FROM wms_inbound WHERE COALESCE(material_code,item)=$1 AND status IN ('PENDING','PICKING')
+    ) AS busy`, [code]);
+    if (busy) throw new BadRequestException('饲料物料仍有库存或在途单据，请先核对并处置原单');
+  }
+
   private async transitionMaterialStatus(code: string, from: string, to: string,
     action: Parameters<MasterDataAuditService['log']>[0]['action'], operator?: string, reason?: string) {
     return this.ds.transaction(async manager => {
+      if (to === 'FROZEN') {
+        const [entry] = await manager.query('SELECT material_type FROM mst_materials WHERE material_code=$1 FOR UPDATE', [code]);
+        if (entry?.material_type === 'FEED_RAW') await this.assertNoOpenFeedMaterial(manager, code);
+      }
       const rows = await manager.query(`WITH changed AS (
         UPDATE mst_materials SET status = $1, updated_at = NOW()
         WHERE material_code = $2 AND status = $3 RETURNING material_code

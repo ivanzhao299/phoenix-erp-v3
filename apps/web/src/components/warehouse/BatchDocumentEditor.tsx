@@ -79,7 +79,7 @@ export default function BatchDocumentEditor({ kind, header, setHeader, items, se
       <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 700 }}>
         <thead><tr>{[t("ui.库存品目", "库存品目"), t("ui.品目名称", "品目名称"), t("ui.基本计量单位", "库存基本单位"), isInbound ? t("ui.入库数量", "入库数量") : t("ui.出库数量", "出库数量"), t("common.operation", "操作")].map(label => <th key={label} style={{ textAlign: "left", padding: 8, fontSize: 12, background: "var(--bg-muted)" }}>{label}</th>)}</tr></thead>
         <tbody>{items.map(line => <tr key={line._key}>
-          <td style={{ padding: 7 }}>{header.expiry_batch_no ? <span>{String(line.item)} · {String(line.batch_no)}</span> : <InventoryItemSelector itemType={String(line.item_type ?? "")} value={String(line.item ?? "")} onChange={value => updateLine(line._key, { item: value })} onPick={option => {
+          <td style={{ padding: 7 }}>{header.expiry_batch_no ? <span>{String(line.item)} · {String(line.batch_no)}</span> : <InventoryItemSelector key={String(header.type)} feedOnly={kind === "outbound" && header.type === "FEED_DISTRIBUTION"} itemType={String(line.item_type ?? "")} value={String(line.item ?? "")} onChange={value => updateLine(line._key, { item: value })} onPick={option => {
             const raw = (option?.raw ?? {}) as Record<string, unknown>;
             const itemType = String(raw.itemType ?? raw.item_type ?? "");
             const isSku = itemType === "SKU";

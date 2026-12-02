@@ -721,6 +721,7 @@ export class GenericCrudService {
         if (references) {
           const [current] = await manager.query(`SELECT * FROM "${table}" WHERE "${pkName}"=$1 FOR UPDATE`, [id]);
           if (!current) throw new BadRequestException('Record not found');
+          if (table === 'wms_outbound' && current.type === 'FEED_DISTRIBUTION') throw new ConflictException('饲料出库单保留原单及回执，请使用取消');
           await lockTempProductionReferences(manager, references.map(field => current[field]));
         await assertOfficialInventoryBatches(manager, references.map(field => current[field]).filter((value): value is string => typeof value === 'string'));
         }

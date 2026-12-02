@@ -77,6 +77,7 @@ const REFERENCE_MAP: Record<string, Array<{
     { refTable: 'fin_reimbursements',    refDocType: '报销付款', fkColumn: 'cash_account_id', noField: 'reimb_no', linkPattern: '/finance2/reimbursements?keyword=:code' },
   ],
   MATERIAL: [
+    { refTable: 'farm_feed_day_items', archiveOnly: true, refDocType: '饲料台账', fkColumn: 'material_code', noField: 'material_code', linkPattern: '/breeding/feed' },
     // Legacy polymorphic item columns have no reliable type: matching code conservatively blocks archival.
     { refTable:'wms_inbound',refDocType:'入库待办（多态编码待核）',fkColumn:'item',noField:'task_no',linkPattern:'/warehouse/inbound' },
     { refTable:'wms_inbound_items',refDocType:'入库明细（多态编码待核）',fkColumn:'product_code',noField:'id::text',linkPattern:'/warehouse/inbound' },

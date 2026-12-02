@@ -44,6 +44,7 @@ function getUserInfo(): {
 
 interface LineItem {
   key: string;
+  itemCode: string;
   itemName: string;
   spec: string;
   qty: string;
@@ -63,6 +64,14 @@ interface V2PrRecord {
   createdAt?: string;
   total_amount?: number;
   totalAmount?: number;
+  companyCode?: string;
+  companyName?: string;
+  projectCode?: string;
+  projectName?: string;
+  purchaseType?: string;
+  expectedDate?: string;
+  reason?: string;
+  items?: Array<{ itemCode?: string; item_code?: string; itemName?: string; item_name?: string; spec?: string; qty?: number; unit?: string; estimatedUnitPrice?: number }>;
 }
 interface ApprovalCandidate {
   userId: string;
@@ -91,6 +100,7 @@ const STATUS_LABEL: Record<string, string> = {
 function newLine(): LineItem {
   return {
     key: Math.random().toString(36).slice(2),
+    itemCode: '',
     itemName: '',
     spec: '',
     qty: '',
@@ -123,9 +133,9 @@ interface MaterialPickerProps {
   text: string;
   cardBg: string;
   // 选中已有/新建后的物料名
-  onPick: (name: string) => void;
+  onPick: (option: { code: string; name: string; unit?: string; spec?: string }) => void;
   // 新建成功后把物料加入全局选项列表
-  onCreated: (opt: { code: string; name: string }) => void;
+  onCreated: (opt: { code: string; name: string; unit?: string; spec?: string }) => void;
 }
 
 function MaterialPicker(props: MaterialPickerProps) {
@@ -182,9 +192,9 @@ function MaterialPicker(props: MaterialPickerProps) {
   const exactMatch = kw ? options.some(o => o.name === kw) : false;
   const showCreate = kw.length > 0 && !exactMatch;
 
-  const pick = (name: string) => {
-    onPick(name);
-    setSearch(name);
+  const pick = (option: { code: string; name: string; unit?: string; spec?: string }) => {
+    onPick(option);
+    setSearch(option.name);
     setOpen(false);
     setCreating(false);
     setErr('');
@@ -220,9 +230,9 @@ function MaterialPicker(props: MaterialPickerProps) {
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok && (json.code || json.name)) {
-        const opt = { code: json.code ?? '', name: json.name ?? name };
+        const opt = { code: json.code ?? '', name: json.name ?? name, unit: newUnit.trim() || undefined, spec: newSpec.trim() || undefined };
         onCreated(opt);
-        pick(opt.name);
+        pick(opt);
       } else {
         setErr(res.status === 403
           ? t('vet.procurementNoCreatePermission', '请联系物料档案维护人建档，再返回选择物料。')
@@ -267,7 +277,7 @@ function MaterialPicker(props: MaterialPickerProps) {
           {filtered.length > 0 && filtered.map(o => (
             <div
               key={o.code || o.name}
-              onMouseDown={e => { e.preventDefault(); pick(o.name); }}
+              onMouseDown={e => { e.preventDefault(); pick(o); }}
               style={{
                 padding: '12px 14px',
                 fontSize: 15,
@@ -455,6 +465,7 @@ export default function PrcRequestPage() {
 
   // 申请记录
   const [records, setRecords] = useState<V2PrRecord[]>([]);
+  const [editingRequestId, setEditingRequestId] = useState<string | null>(null);
   const [recLoading, setRecLoading] = useState(false);
   const [recError, setRecError] = useState('');
 
@@ -491,6 +502,7 @@ export default function PrcRequestPage() {
       reason: reason.trim() || undefined,
       // G95-E：只取已填物品名的卡（误加的空卡自动忽略，不卡提交）
       items: items.filter(r => r.itemName.trim()).map(r => ({
+        itemCode: r.itemCode || undefined,
         itemName: r.itemName.trim(),
         spec: r.spec.trim() || undefined,
         qty: parseFloat(r.qty) || 1,
@@ -515,6 +527,7 @@ export default function PrcRequestPage() {
   // ── 保存草稿 ──────────────────────────────────────────────────────────────
 
   function resetForm() {
+    setEditingRequestId(null);
     setSubject('');
     setProjectCode('');
     setProjectName('');
@@ -536,14 +549,14 @@ export default function PrcRequestPage() {
     setFormError('');
     setFormSuccess('');
     try {
-      const res = await fetch('/api/v2/procurement/requests', {
-        method: 'POST',
+      const res = await fetch(editingRequestId ? `/api/v2/procurement/requests/${editingRequestId}` : '/api/v2/procurement/requests', {
+        method: editingRequestId ? 'PATCH' : 'POST',
         headers: authHeader(),
         body: JSON.stringify(buildDto())
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok) {
-        setFormSuccess(`${tt('mob.biz.draft_saved_prefix', '草稿已保存！单号：')}${json.prNo ?? json.req_no ?? json.id ?? ''}`);
+        setFormSuccess(`${tt('mob.biz.draft_saved_prefix', '草稿已保存！单号：')}${json.prNo ?? json.req_no ?? json.id ?? editingRequestId ?? ''}`);
         resetForm();
       } else {
         setFormError(json.message ?? json.msg ?? tt('mob.biz.save_failed_retry', '保存失败，请重试'));
@@ -607,9 +620,9 @@ export default function PrcRequestPage() {
     setFormError('');
     setFormSuccess('');
     try {
-      // 1. 创建草稿
-      const createRes = await fetch('/api/v2/procurement/requests', {
-        method: 'POST',
+      // 编辑中的草稿沿用原申请编号。
+      const createRes = await fetch(editingRequestId ? `/api/v2/procurement/requests/${editingRequestId}` : '/api/v2/procurement/requests', {
+        method: editingRequestId ? 'PATCH' : 'POST',
         headers: authHeader(),
         body: JSON.stringify(buildDto())
       });
@@ -618,7 +631,7 @@ export default function PrcRequestPage() {
         setFormError(createJson.message ?? createJson.msg ?? tt('mob.biz.create_request_failed', '创建申请失败'));
         return;
       }
-      const prId = createJson.id;
+      const prId = editingRequestId || createJson.id;
 
       // 2. 提交审批
       const submitRes = await fetch(`/api/v2/procurement/requests/${prId}/submit`, {
@@ -644,7 +657,7 @@ export default function PrcRequestPage() {
       setSubmitting(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subject, companyCode, companyName, projectCode, projectName, purchaseType, urgency, currencyCode, expectedDate, reason, items, submitComment, router]);
+  }, [subject, companyCode, companyName, projectCode, projectName, purchaseType, urgency, currencyCode, expectedDate, reason, items, submitComment, router, editingRequestId]);
   // ── 申请记录（V2） ────────────────────────────────────────────────────────
 
   const loadRecords = useCallback(async () => {
@@ -664,6 +677,45 @@ export default function PrcRequestPage() {
       setRecLoading(false);
     }
   }, []);
+  type DraftLine = {
+    itemCode?: string; item_code?: string; itemName?: string; item_name?: string;
+    spec?: string; unit?: string; qty?: string | number;
+    estimatedUnitPrice?: string | number; estimated_unit_price?: string | number;
+  };
+
+  const reopenDraft = useCallback(async (id: number) => {
+    setRecError('');
+    try {
+      const response = await fetch(`/api/v2/procurement/requests/${id}`, { headers: authHeader() });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(json.message ?? json.msg ?? tt("ui.feedDraftReadFailure", "读取草稿失败"));
+      const draft = json.data ?? json;
+      if (String(draft.status).toUpperCase() !== 'DRAFT') throw new Error(tt("ui.feedOnlyDraftEditable", "仅草稿可以继续编辑"));
+      setEditingRequestId(String(draft.id));
+      setSubject(draft.subject ?? '');
+      setCompanyCode(draft.companyCode ?? draft.company_code ?? '');
+      setCompanyName(draft.companyName ?? draft.company_name ?? '');
+      setProjectCode(draft.projectCode ?? draft.project_code ?? '');
+      setProjectName(draft.projectName ?? draft.project_name ?? '');
+      setPurchaseType(draft.purchaseType ?? draft.purchase_type ?? 'MATERIAL');
+      setUrgency(draft.urgency ?? 'NORMAL');
+      setCurrencyCode(draft.currencyCode ?? draft.currency_code ?? 'LAK');
+      setExpectedDate(String(draft.expectedDate ?? draft.expected_date ?? '').slice(0, 10));
+      setReason(draft.reason ?? '');
+      setItems((draft.items ?? []).map((item: DraftLine) => ({
+        ...newLine(),
+        itemCode: item.itemCode ?? item.item_code ?? '',
+        itemName: item.itemName ?? item.item_name ?? '',
+        spec: item.spec ?? '',
+        qty: String(item.qty ?? ''),
+        unit: item.unit || '',
+        estimatedUnitPrice: String(item.estimatedUnitPrice ?? item.estimated_unit_price ?? '')
+      })));
+      setTab('form');
+    } catch (error) {
+      setRecError(error instanceof Error ? error.message : tt("ui.feedDraftReadFailure", "读取草稿失败"));
+    }
+  }, [tt]);
   useEffect(() => {
     if (!allowed || permLoading) return;
     if (tab === 'records') loadRecords();
@@ -698,7 +750,9 @@ export default function PrcRequestPage() {
         const list = parseList(await res.json().catch(() => ({})));
         setMaterialOptions(list.map((r: any) => ({
           code: r.material_code ?? r.code ?? '',
-          name: r.material_name ?? r.name ?? ''
+          name: r.material_name ?? r.name ?? '',
+          unit: r.unit ?? '',
+          spec: r.spec ?? ''
         })).filter((o: { name: string }) => o.name));
       } catch { /* 静默 */ }
     })();
@@ -1024,8 +1078,11 @@ export default function PrcRequestPage() {
                         textSub={t.textSub}
                         text={t.text}
                         cardBg={t.cardBg}
-                        onPick={name => updateItem(row.key, 'itemName', name)}
-                        onCreated={opt => setMaterialOptions(prev => prev.some(o => o.name === opt.name) ? prev : [...prev, opt])}
+                        onPick={option => setItems(prev => prev.map(item => item.key === row.key ? {
+                          ...item, itemCode: option.code, itemName: option.name,
+                          unit: option.unit || item.unit, spec: option.spec || item.spec
+                        } : item))}
+                        onCreated={opt => setMaterialOptions(prev => prev.some(o => o.code === opt.code) ? prev : [...prev, opt])}
                       />
                     </div>
 
@@ -1173,6 +1230,9 @@ export default function PrcRequestPage() {
                 }}>
                           {tt('mob.biz.submit_time_label', '提交时间：')}{createdAt.slice(0, 16)}
                         </div>}
+                      {st === 'DRAFT' && <button type="button" onClick={() => void reopenDraft(row.id)} style={{ marginTop: 8 }}>
+                        {tt("ui.feedContinueDraft", "继续编辑草稿")}
+                      </button>}
                     </div>
                     <span style={{
                 fontSize: 12,
