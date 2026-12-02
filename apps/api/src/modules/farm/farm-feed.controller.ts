@@ -74,6 +74,13 @@ export class FarmFeedController {
     return { code: 200, data: await this.feedService.saveScopedDay(req.dataScope, body ?? {}, operator, await this.warehouseScope(req)) };
   }
 
+  @Get('cutover')
+  @RequireMenu('MENU_BREEDING', 'E')
+  async getCutover(@Req() req: any) {
+    if (!namedAccess(req, 'FARM_FEED_CUTOVER_OPERATORS')) throw new ForbiddenException('需要饲料账切换经办资格');
+    return { code: 200, data: await this.feedService.getControl() };
+  }
+
   @Post('cutover')
   @RequireMenu('MENU_BREEDING','E')
   async changeCutover(@Body() body: Record<string, unknown>, @Req() req: any) {

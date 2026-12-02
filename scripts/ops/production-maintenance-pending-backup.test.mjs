@@ -47,7 +47,7 @@ for(const major of [16,18])test(`actual PG${major} custom archive/full parse, fa
  const body=block.replace('BACKUP_PARENT=/opt/phoenix-erp-backups','BACKUP_PARENT="$OWNED_BACKUP_PARENT"')
   .replace('node "$STAGE/pending-migration-backup-paths.mjs" prepare "$MIGRATION_RUN_ID"','mkdir -p "$BACKUP_PARENT"; mkdir -m 700 "$BACKUP_DIR"')
   .replaceAll('node "$STAGE/pending-migration-backup-paths.mjs" verify "$MIGRATION_RUN_ID"','true # owned archive test path adapter');
- const run=(runId,fault='')=>spawnSync('/bin/bash',['-c','set -Eeuo pipefail\numask 077\n'+body+'\necho OWNED_MIGRATION_WOULD_START\n'],{encoding:'utf8',timeout:60000,cwd:root,env:{PATH:bin+':'+process.env.PATH,MIGRATION_RUN_ID:runId,TARGET_SHA:'a'.repeat(40),OWNED_BACKUP_PARENT:backupParent,OWNED_DB:container,OWNED_TRACE:trace,OWNED_FAULT:fault}});
+ const run=(runId,fault='')=>spawnSync('/bin/bash',['-c','set -Eeuo pipefail\numask 077\n'+body+'\necho OWNED_MIGRATION_WOULD_START\n'],{encoding:'utf8',timeout:60000,cwd:root,env:{PATH:bin+':'+process.env.PATH,SCOPED_REVIEW_HELPER:'',MIGRATION_RUN_ID:runId,TARGET_SHA:'a'.repeat(40),OWNED_BACKUP_PARENT:backupParent,OWNED_DB:container,OWNED_TRACE:trace,OWNED_FAULT:fault}});
  let created=false;
  try{
   call(['run','--rm','-d','--network','none','--name',container,'--label','phoenix.fixture=pending-migration-backup','-e','POSTGRES_HOST_AUTH_METHOD=trust','-e','POSTGRES_USER=postgres','-e','POSTGRES_DB=postgres',`postgres:${major}-alpine`]);created=true;

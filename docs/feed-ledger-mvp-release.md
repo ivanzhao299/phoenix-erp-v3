@@ -17,7 +17,7 @@
 
 ## 预置与切换
 
-获权操作员使用 `POST /api/farm/feed/cutover`。每次提交独立的 `receipt` 和可审计的 `reason`。重复请求沿用同一凭据和内容。除了首次预置，每次送入上次回执中的 `version`。核对返回状态和版本后进行下一步。
+获权操作员先用 `GET /api/farm/feed/cutover` 读取当前状态、控制版本与新加坡业务日。返回空记录时先预置，预置后重新读取。操作使用同路径的 POST。每次提交独立的 `receipt` 和可审计的 `reason`。重复请求沿用同一凭据和内容。除了首次预置，每次送入上次回执中的 `version`。核对返回状态和版本后进行下一步。
 
 | 动作 | 条件及结果 |
 |---|---|
@@ -42,7 +42,7 @@
 
 ## 回退
 
-保留兼容迁移和业务数据。发布失败时，镜像自动回退可能选择旧 API。若该版本未接入共享控制，须提前在独立于 API 镜像的入口冻结 `POST /api/farm/feed/ledger` 及 `POST /api/farm/feed/scoped/day`，并确认旧历史 GET 和区间 GET 也受交接授权约束。核证所有接流量实例都能执行当前 D 边界后，再开放既定入口。故障处理以原回执为准。
+保留兼容迁移和业务数据。发布失败时，镜像自动回退可能选择旧 API。若该版本未接入共享控制，须提前在独立于 API 镜像的入口冻结 `POST /api/farm/feed/ledger`、`POST /api/farm/feed/scoped/day`、`GET /api/farm/feed/ledger` 和 `GET /api/farm/feed/ledger-range`。核证所有接流量实例都能执行当前 D 边界后，再开放既定入口。故障处理以原回执为准。
 
 ## 候选验证记录
 

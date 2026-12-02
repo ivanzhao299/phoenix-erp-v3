@@ -69,6 +69,25 @@ describe('FarmFeedController ledger save payload compatibility', () => {
     expect(saveScopedDay).not.toHaveBeenCalled();
   });
 
+  it('returns cutover state to a named operator with global scope and performs no write', async () => {
+    const { controller, getControl, changeControl } = setup();
+    const scoped = request('03', false);
+    const impersonated = { ...request('03'), user: { ...request('03').user, impersonatedBy: '01' } };
+    for (const caller of [request('02'), scoped, impersonated]) {
+      await expect(controller.getCutover(caller)).rejects.toThrow('切换经办资格');
+    }
+    expect(getControl).not.toHaveBeenCalled();
+    const control = { state: 'FROZEN', version: 3, today: date };
+    getControl.mockResolvedValueOnce(control);
+    await expect(controller.getCutover(request('03'))).resolves.toEqual({ code: 200, data: control });
+    getControl.mockResolvedValueOnce(null);
+    await expect(controller.getCutover(request('03'))).resolves.toEqual({ code: 200, data: null });
+    expect(changeControl).not.toHaveBeenCalled();
+    expect(Reflect.getMetadata(REQUIRE_MENU_KEY, FarmFeedController.prototype.getCutover)).toMatchObject({
+      menu: 'MENU_BREEDING', perm: 'E',
+    });
+  });
+
   it('guards local henhouse creation with the create action, not the edit action', () => {
     const requirement = Reflect.getMetadata(
       REQUIRE_MENU_KEY,
