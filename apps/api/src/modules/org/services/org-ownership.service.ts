@@ -55,6 +55,28 @@ export class OrgOwnershipService {
 
   constructor(@InjectEntityManager() private readonly em: EntityManager) {}
 
+  /**
+   * Read-only directory for historical farm reports. Inactive farms may still
+   * own report history, and a site grant never authorizes its parent company.
+   */
+  async listScopedFarmIdentities(scope: {
+    isGlobal: boolean;
+    allowedCompanyCodes?: string[];
+    breedingCompanyCodes?: string[];
+    farmCodes?: string[];
+    siteCodes?: string[];
+  }): Promise<Array<{ farmCode: string; farmName: string; companyCode: string }>> {
+    return this.em.query(
+      `SELECT f.farm_code AS "farmCode", f.farm_name AS "farmName", f.company_code AS "companyCode"
+       FROM ${OrgOwnershipService.FARM_TABLE} f
+       WHERE f.company_code IS NOT NULL AND ($1 OR (f.company_code=ANY($2::text[]) AND
+          (f.company_code=ANY($3::text[]) OR f.farm_code=ANY($4::text[]) OR ${OrgOwnershipService.FARM_SITE_SQL}=ANY($5::text[]))))
+       ORDER BY f.farm_code`,
+      [scope.isGlobal, scope.allowedCompanyCodes ?? [], scope.breedingCompanyCodes ?? [],
+        scope.farmCodes ?? [], scope.siteCodes ?? []],
+    );
+  }
+
   async resolveFarmCodesBySiteCodes(siteCodes: string[]): Promise<string[]> {
     const codes = [...new Set(siteCodes.map((code) => code.trim()).filter(Boolean))];
     if (codes.length === 0) return [];

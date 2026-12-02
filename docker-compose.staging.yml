@@ -1,6 +1,7 @@
 services:
   db:
     image: postgres:16-alpine
+    command: ["postgres", "-c", "track_commit_timestamp=on"]
     container_name: phoenix-v3-staging-db
     restart: unless-stopped
     env_file:

@@ -167,3 +167,20 @@
 .narrowInventory .userChip > div + div, .narrowInventory .logoutBtn span { display: none; }
 .narrowInventory .headerSelect { max-width: 84px; }
 .narrowInventory .content { padding: 12px; }
+
+@media print {
+  .shell:has(:global(.egg-daily-print-area)),
+  .main:has(:global(.egg-daily-print-area)),
+  .content:has(:global(.egg-daily-print-area)) {
+    display: block;
+    height: auto;
+    overflow: visible;
+    background: white;
+    padding: 0;
+  }
+
+  .shell:has(:global(.egg-daily-print-area)) > :not(.main),
+  .main:has(:global(.egg-daily-print-area)) > :not(.content) {
+    display: none;
+  }
+}

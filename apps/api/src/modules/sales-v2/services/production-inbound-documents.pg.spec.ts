@@ -1,4 +1,7 @@
 import 'reflect-metadata';
+import { EggInventoryDaily1796130000000 } from '../../../database/migrations/1796130000000-EggInventoryDaily';
+import { WarehouseDailyCloseCapture1795658600000 } from '../../../database/migrations/1795658600000-WarehouseDailyCloseCapture';
+import { EggDailyService } from '../../wms/egg-daily.service';
 import * as postingClock from '../../wms/temp-production-reversal';
 import { ProductionDocumentContinuations1795400100000 } from '../../../database/migrations/1795400100000-ProductionDocumentContinuations';
 import { assertOfficialInventoryBatches, officialInventoryCostKnownPredicate } from '../../wms/official-inventory';
@@ -1226,4 +1229,44 @@ fixture('formal installment documents — actual PostgreSQL 18 inventory and pro
       const result=await Promise.all(ready.map(d=>api.post(d.id,d.submit_key,d.content_hash)));expect(result).toHaveLength(2);
     }finally{await limited.destroy();}
   });
+
+  it('includes committed formal installments exactly once in the egg inventory daily report', async () => {
+    await db.query(`
+      ALTER TABLE brd_farms ADD COLUMN IF NOT EXISTS farm_name text;
+      UPDATE brd_farms SET farm_name=farm_code;
+      ALTER TABLE production_batch_qualifications ADD COLUMN IF NOT EXISTS processing_stage text;
+      ALTER TABLE wms_transfer_items ADD COLUMN IF NOT EXISTS damaged_batch_no text;
+      CREATE TABLE IF NOT EXISTS production_batch_raw_roots(batch_no text);
+      CREATE TABLE IF NOT EXISTS production_conversion_return_receipts(batch_no text,source_batch_no text);
+      CREATE TABLE IF NOT EXISTS store_sale_allocations(id bigint,batch_no text,sale_id bigint,returned_qty numeric);
+      CREATE TABLE IF NOT EXISTS sal_store_sales(id bigint,sale_no text);
+      CREATE TABLE IF NOT EXISTS sal_return_items(id bigint,return_order_id bigint,sales_order_item_id bigint);
+      CREATE TABLE IF NOT EXISTS sal_return_orders(id bigint,return_no text);
+      CREATE TABLE IF NOT EXISTS sal_order_item_batch_allocations(batch_no text,sales_order_item_id bigint,outbound_qty numeric);
+      CREATE TABLE IF NOT EXISTS md_egg_source_changes(new_profile_code text,company_code text,house_code text,state text,approval jsonb);
+    `);
+    const reportMigration = db.createQueryRunner();
+    try {
+      await reportMigration.startTransaction();
+      await new WarehouseDailyCloseCapture1795658600000().up(reportMigration);
+      await new EggInventoryDaily1796130000000().up(reportMigration);
+      await reportMigration.commitTransaction();
+    } finally {
+      if (reportMigration.isTransactionActive) await reportMigration.rollbackTransaction();
+      await reportMigration.release();
+    }
+    const reportApi = new EggDailyService(db, { get: () => ({ isGlobal: true }) } as never);
+    const { data: { today } } = await reportApi.options();
+    const frozen = await ready(input(100));
+    expect((await reportApi.report('FARM-A', today)).data.total.production).toBe(0);
+    const receipt = await post(frozen);
+    expect(await post(frozen)).toEqual(receipt);
+    const { data } = await reportApi.report('FARM-A', today);
+    expect(data.total).toMatchObject({ production: 100, closing: 100 });
+    const detail = await reportApi.details('FARM-A', today, data.version, 'GRADE_1/RED', 'production');
+    expect(detail.data.rows).toEqual([
+      expect.objectContaining({ batch: receipt.batches[0].batchNo, quantity: 100, ref: receipt.documentNo }),
+    ]);
+  });
+
 });

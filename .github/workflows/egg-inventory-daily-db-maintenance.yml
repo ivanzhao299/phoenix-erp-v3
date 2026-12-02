@@ -1,0 +1,114 @@
+name: Egg Inventory Daily Database Maintenance
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_deployed_sha:
+        description: "Exact inspected production checkout before the database restart"
+        type: string
+        required: true
+      approve_database_restart:
+        description: "Enable PostgreSQL commit timestamp recording and restart the existing database"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phoenix-egg-inventory-daily-db-maintenance
+  cancel-in-progress: false
+
+jobs:
+  enable:
+    if: github.ref == 'refs/heads/main' && inputs.approve_database_restart == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: production
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - name: Prepare reviewed production control payload
+        env:
+          EXPECTED_DEPLOYED_SHA: ${{ inputs.expected_deployed_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_DEPLOYED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          {
+            echo "PRODUCTION_CONTRACT_B64=$(base64 -w0 scripts/ops/production-config-contract.json)"
+            echo "PRODUCTION_PATH_HELPER_B64=$(base64 -w0 scripts/ops/production-trusted-paths.mjs)"
+            echo "PRODUCTION_CONTROL_BOOTSTRAP_B64=$(base64 -w0 scripts/ops/production-control-bootstrap.sh)"
+          } >> "$GITHUB_ENV"
+      - name: Enable commit timestamps under the production mutation lock
+        uses: appleboy/ssh-action@v1
+        env:
+          PRODUCTION_CONTRACT_B64: ${{ env.PRODUCTION_CONTRACT_B64 }}
+          PRODUCTION_PATH_HELPER_B64: ${{ env.PRODUCTION_PATH_HELPER_B64 }}
+          PRODUCTION_CONTROL_BOOTSTRAP_B64: ${{ env.PRODUCTION_CONTROL_BOOTSTRAP_B64 }}
+          EXPECTED_DEPLOYED_SHA: ${{ inputs.expected_deployed_sha }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_PORT || 22 }}
+          proxy_host: ${{ secrets.DEPLOY_PROXY_HOST }}
+          proxy_username: ${{ secrets.DEPLOY_PROXY_USER || secrets.DEPLOY_USER }}
+          proxy_key: ${{ secrets.DEPLOY_PROXY_SSH_KEY || secrets.DEPLOY_SSH_KEY }}
+          proxy_port: 22
+          envs: EXPECTED_DEPLOYED_SHA,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
+          command_timeout: 8m
+          script: |
+            set -Eeuo pipefail
+            cd /data/phoenix-erp
+            DEPLOY_REPO_ROOT="$(pwd -P)"
+            [[ "$EXPECTED_DEPLOYED_SHA" =~ ^[a-f0-9]{40}$ ]]
+            eval "$(printf '%s' "$PRODUCTION_CONTROL_BOOTSTRAP_B64" | base64 -d)"
+            test "$(git -c "safe.directory=$DEPLOY_REPO_ROOT" rev-parse HEAD)" = "$EXPECTED_DEPLOYED_SHA"
+
+            node scripts/ops/production-config-guard.mjs
+            node --input-type=module -e '
+              import {assertModernReleaseAdmission} from "./scripts/ops/production-maintenance-admission.mjs";
+              import {CONTRACT,verifyContext} from "./scripts/ops/production-config-guard.mjs";
+              assertModernReleaseAdmission({directory:CONTRACT.stateDirectory},{guard:()=>verifyContext(process.cwd(),CONTRACT.stateDirectory)});
+            '
+            docker_live() {
+              command env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+                DOCKER_CONFIG=/home/phoenix-codex-deploy/.docker DOCKER_HOST=unix:///var/run/docker.sock docker "$@"
+            }
+            dbq() {
+              docker_live exec -i phoenix-v3-db sh -c \
+                'exec psql -X -A -t -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' sh "$1"
+            }
+            smoke() {
+              test "$(docker_live inspect phoenix-v3-db --format '{{.State.Health.Status}}')" = healthy || return 1
+              curl -fsS --max-time 5 http://127.0.0.1:3100/api/health >/dev/null || return 1
+              curl -fsSL --max-time 5 http://127.0.0.1:3000/ >/dev/null
+            }
+            smoke
+            setting="$(dbq "SELECT setting || '|' || source || '|' || pending_restart::text FROM pg_settings WHERE name='track_commit_timestamp';")"
+            case "$setting" in
+              on\|*\|false)
+                echo 'EGG_DAILY_DB_READY=YES;TRACK_COMMIT_TIMESTAMP=on;RESTART=not-required'
+                exit 0
+                ;;
+              'off|default|false'|'off|configuration file|false') ;;
+              *) echo 'EGG_DAILY_DB=HOLD;REASON=UNEXPECTED_EXISTING_SETTING'; exit 20 ;;
+            esac
+            test "$(dbq "SELECT NOT pg_is_in_recovery() AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper);")" = t
+            test "$(dbq "SELECT NOT EXISTS(SELECT 1 FROM pg_prepared_xacts) AND NOT EXISTS(SELECT 1 FROM pg_settings WHERE pending_restart) AND NOT EXISTS(SELECT 1 FROM pg_file_settings WHERE error IS NOT NULL);")" = t
+            database_id="$(docker_live inspect phoenix-v3-db --format '{{.Id}}')"
+            dbq 'ALTER SYSTEM SET track_commit_timestamp = on;'
+            if ! node scripts/ops/phoenix-production-compose.mjs restart db; then
+              echo 'EGG_DAILY_DB=HOLD;REASON=GUARDED_RESTART_FAILED'
+              exit 21
+            fi
+            for attempt in {1..45}; do
+              if smoke; then break; fi
+              sleep 2
+            done
+            smoke
+            test "$(docker_live inspect phoenix-v3-db --format '{{.Id}}')" = "$database_id"
+            test "$(dbq "SELECT setting || '|' || pending_restart::text FROM pg_settings WHERE name='track_commit_timestamp';")" = 'on|false'
+            echo 'EGG_DAILY_DB_READY=YES;TRACK_COMMIT_TIMESTAMP=on;RESTART=verified'

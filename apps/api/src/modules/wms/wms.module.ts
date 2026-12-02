@@ -1,3 +1,5 @@
+import { EggDailyController } from './egg-daily.controller';
+import { EggDailyService } from './egg-daily.service';
 import { WarehouseDailyCloseService } from './warehouse-daily-close.service';
 import { ProductionCutoverController } from './production-cutover.controller';
 import { ProductionCutoverService } from './production-cutover.service';
@@ -26,8 +28,8 @@ import { WmsStockLedgerEntity } from './entities/wms-stock-ledger.entity';
       WmsStockLedgerEntity,
     ]),
   ],
-  controllers: [ProductionCutoverController, InboundController, OutboundController, InventoryController, StocktakeController],
-  providers: [ProductionCutoverService, InventoryService, WmsService, WarehouseDailyCloseService],
+  controllers: [EggDailyController, ProductionCutoverController, InboundController, OutboundController, InventoryController, StocktakeController],
+  providers: [EggDailyService, ProductionCutoverService, InventoryService, WmsService, WarehouseDailyCloseService],
   exports: [InventoryService, WmsService],
 })
 export class WmsModule {}

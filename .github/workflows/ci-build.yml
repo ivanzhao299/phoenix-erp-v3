@@ -59,3 +59,6 @@ jobs:
       #   把"deferred echo"换成真跑 jest，作为硬门禁恢复单测保护。
       - name: API unit tests (jest)
         run: pnpm --filter phoenix-erp-v3-nest test -- --runInBand
+
+      - name: Egg inventory daily PostgreSQL acceptance
+        run: bash scripts/test-egg-daily-pg.sh
