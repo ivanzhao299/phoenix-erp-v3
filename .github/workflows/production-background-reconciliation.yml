@@ -7,7 +7,7 @@ on:
         description: 'inspect = read-only state dump; reconcile = clear the stranded hold; reconcile-prepared-public = clear the exact stale public projection after prepared recovery'
         required: true
         type: choice
-        options: [inspect, reconcile, reconcile-prepared-public, revive-participant, abort-prepared-promotion, complete-background-open, rollback-dead-transaction]
+        options: [inspect, reconcile, reconcile-prepared-public, revive-participant, revive-disconnected-open, abort-prepared-promotion, complete-background-open, rollback-dead-transaction]
       confirm_reconciliation:
         description: 'Type RECONCILE_PRODUCTION_BACKGROUND_CONTROL to authorize the targeted recovery'
         required: true
@@ -72,9 +72,11 @@ jobs:
       - name: Prepare trusted helpers
         run: |
           set -euo pipefail
-          echo "PRODUCTION_CONTRACT_B64=$(base64 -w0 scripts/ops/production-config-contract.json)" >> "$GITHUB_ENV"
-          echo "PRODUCTION_PATH_HELPER_B64=$(base64 -w0 scripts/ops/production-trusted-paths.mjs)" >> "$GITHUB_ENV"
-          echo "PRODUCTION_CONTROL_BOOTSTRAP_B64=$(base64 -w0 scripts/ops/production-control-bootstrap.sh)" >> "$GITHUB_ENV"
+          {
+            echo "PRODUCTION_CONTRACT_B64=$(base64 -w0 scripts/ops/production-config-contract.json)"
+            echo "PRODUCTION_PATH_HELPER_B64=$(base64 -w0 scripts/ops/production-trusted-paths.mjs)"
+            echo "PRODUCTION_CONTROL_BOOTSTRAP_B64=$(base64 -w0 scripts/ops/production-control-bootstrap.sh)"
+          } >> "$GITHUB_ENV"
       - name: ${{ inputs.phase }} stranded background control state
         uses: appleboy/ssh-action@v1
         env:
@@ -113,8 +115,8 @@ jobs:
             # have its objects; a fetch never moves the checked-out worktree.
             git_safe fetch --no-tags origin main
             test "$(git_safe rev-parse FETCH_HEAD)" = "$TARGET_SHA"
-            case "$PHASE" in inspect|revive-participant)
-              # Read-only phases never move the production checkout.
+            case "$PHASE" in inspect|revive-participant|revive-disconnected-open)
+              # Inspection and participant restarts never move the production checkout.
               echo "READONLY_PHASE_CHECKOUT=$(git_safe rev-parse HEAD)"
             ;; *)
               # Guarded fast-forward only, exactly like the runtime-pin repair.
