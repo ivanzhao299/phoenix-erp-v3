@@ -11,7 +11,7 @@ import { FarmFeedService } from '../farm/farm-feed.service';
 import { DataScopeService } from '../org/services/data-scope.service';
 import { DataScopeHelper } from '../org/helpers/data-scope.helper';
 import { ReceiptsController } from '../procurement-v2/controllers/receipts.controller';
-import { ReceiptsService } from '../procurement-v2/services/receipts.service';
+import { ReceiptsService as ProcurementReceiptsService } from '../procurement-v2/services/receipts.service';
 import { Prc2ReceiptEntity } from '../procurement-v2/entities/prc2-receipt.entity';
 import { Prc2ReceiptItemEntity } from '../procurement-v2/entities/prc2-receipt-item.entity';
 import { Prc2ShipmentEntity } from '../procurement-v2/entities/prc2-shipment.entity';
@@ -129,8 +129,8 @@ pg('inventory workflows against the complete migration chain', () => {
     const poNo = 'INVENTORY-CHAIN-PO';
     const [po] = await db.query(`INSERT INTO prc2_purchase_orders(po_no,company_code,subject,status,purchase_type,plan_qty,received_qty)
       VALUES($1,$2,'Chain receipt fixture','APPROVED','MATERIAL',100,0) RETURNING id`, [poNo, company]);
-    const lines = await db.query(`INSERT INTO prc2_order_items(po_id,item_code,item_name,unit,qty,unit_price,received_qty)
-      VALUES($1,$2,'Chain corn','kg',10,1,0),($1,$2,'Chain corn','kg',90,1,0) RETURNING id,qty`, [po.id, material]);
+    const lines = await db.query(`INSERT INTO prc2_order_items(po_id,po_no,item_code,item_name,unit,qty,unit_price,received_qty)
+      VALUES($1,$2,$3,'Chain corn','kg',10,1,0),($1,$2,$3,'Chain corn','kg',90,1,0) RETURNING id,qty`, [po.id, poNo, material]);
     await hydrateMenuRegistry(db.manager);
     const secret = 'inventory-validation-feed-jwt-fixture';
     @Injectable()
@@ -154,8 +154,8 @@ pg('inventory workflows against the complete migration chain', () => {
         FixtureFeedJwt,
         { provide: WmsService, inject: [ClsService], useFactory: (context: ClsService) => new WmsService(db.manager, context) },
         DataScopeHelper,
-        { provide: ReceiptsService, inject: [ClsService, DataScopeHelper, WmsService],
-          useFactory: (cls: ClsService, scopeHelper: DataScopeHelper, service: WmsService) => new ReceiptsService(
+        { provide: ProcurementReceiptsService, inject: [ClsService, DataScopeHelper, WmsService],
+          useFactory: (cls: ClsService, scopeHelper: DataScopeHelper, service: WmsService) => new ProcurementReceiptsService(
             db.getRepository(Prc2ReceiptEntity), db.getRepository(Prc2ReceiptItemEntity), db.getRepository(Prc2ShipmentEntity),
             db.getRepository(Prc2PurchaseOrderEntity), db.getRepository(Prc2OrderItemEntity), db.getRepository(Prc2ApprovalEntity),
             db, cls, scopeHelper, service,
