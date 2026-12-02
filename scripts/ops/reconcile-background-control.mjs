@@ -5,7 +5,7 @@
  * Every later deploy then fails with BACKGROUND_HOLD=UNFINISHED_BACKGROUND
  * _TRANSACTION while business background tasks stay denied.
  *
- * This tool has exactly three modes:
+ * Targeted recovery modes include:
  *   inspect            read-only dump of the hold state (never mutates anything)
  *   reconcile          delete the stranded hold after every invariant below holds
  *   revive-participant after a hold was cleared, the running API still holds an
@@ -18,6 +18,11 @@
  *                      image, same revision, runtime pins unchanged). This mode
  *                      performs that restart only when no control record exists
  *                      and no deployment is in flight.
+ *   revive-disconnected-open
+ *                      restart the pinned API after its PostgreSQL control
+ *                      connection is lost, preserving the existing OPEN
+ *                      record and its generation. The new boot remains denied
+ *                      until a normal deployment publishes its next fence.
  *
  * Invariants enforced before any deletion (failure stops with a *_HOLD code):
  *   - the production context is the contract repository/state directory and
@@ -37,9 +42,9 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { CONTRACT, secureJson, verifyContext } from './production-config-guard.mjs';
+import { CONTRACT, assertRuntimePins, secureJson, verifyContext } from './production-config-guard.mjs';
 import { atomicState } from './production-atomic-state.mjs';
-import { captureRuntime } from './capture-production-runtime.mjs';
+import { captureRuntime, executionEnv } from './capture-production-runtime.mjs';
 import { PUBLIC_DIRECTORY, readPublicManifest, BackgroundManifestPublisher, bindingFromPrivateRecord, validateBinding, assertNoCutoverControlFiles, assertNoCutoverControlState } from './background-control-manifest.mjs';
 import { verifyCompletedDeployment, assertReanchorPromotion } from './background-control-coordinator.mjs';
 import { discoverParticipants } from './background-deployment-session.mjs';
@@ -68,9 +73,25 @@ export function assertReanchorStrandedRuntime(record, floor, active, actual) {
   return true;
 }
 
+export function assertDisconnectedOpenParticipant({ record, manifest, active, before, containerId }) {
+  assertNoCutoverControlState(record);
+  if (record?.phase !== 'OPEN' || record.holdReason || manifest?.phase !== 'OPEN' ||
+      record.owner !== manifest.owner || record.generation !== manifest.generation ||
+      record.targetSha !== manifest.targetSha || record.targetSha !== active.active?.api?.revision ||
+      record.targetSha !== active.active?.web?.revision ||
+      record.manifestDigest !== createHash('sha256').update(JSON.stringify(manifest)).digest('hex')) hold('REVIVE_OPEN_BINDING');
+  const [participant] = manifest.participants ?? [];
+  if (manifest.participants?.length !== 1 || participant.containerId !== containerId ||
+      participant.revision !== record.targetSha || participant.bootId !== before?.bootId ||
+      before.owner !== record.owner || before.generation !== record.generation) hold('REVIVE_OPEN_PARTICIPANT');
+  if (before.protocolVersion !== 1 || before.phase !== 'HOLD' || before.poisoned !== true || before.stopping !== false ||
+      (before.controlSession?.connected !== false && before.controlSession?.broken !== true) ||
+      [before.inFlight, before.pendingChildren, before.taskGraphs].some(count => count !== 0)) hold('REVIVE_CONNECTION_NOT_DISCONNECTED');
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    if (mode !== 'inspect' && mode !== 'reconcile' && mode !== 'revive-participant' && mode !== 'abort-prepared-promotion' && mode !== 'complete-background-open' && mode !== 'rollback-dead-transaction' && mode !== 'reconcile-prepared-public') throw new Error('BACKGROUND_RECONCILIATION=HOLD_USAGE_UNKNOWN_MODE');
+    if (mode !== 'inspect' && mode !== 'reconcile' && mode !== 'revive-participant' && mode !== 'revive-disconnected-open' && mode !== 'abort-prepared-promotion' && mode !== 'complete-background-open' && mode !== 'rollback-dead-transaction' && mode !== 'reconcile-prepared-public') throw new Error('BACKGROUND_RECONCILIATION=HOLD_USAGE_UNKNOWN_MODE');
     mark('VERIFY_CONTEXT');
     verifyContext(root, stateDirectory);
     if (mode !== 'inspect') assertNoCutoverControlFiles(stateDirectory);
@@ -300,14 +321,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     for (const name of ['transaction.json', 'policy-transition.json']) {
       if (fs.existsSync(path.join(stateDirectory, name))) hold(`DEPLOYMENT_IN_PROGRESS_${name.replace(/[^a-z]/gi, '_').toUpperCase()}`);
     }
-    const execFileSyncLocal = (file, args) => execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const execFileSyncLocal = (file, args) => execFileSync(file, args, { env: executionEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     const participantStatus = () => {
       const probe = "fetch('http://127.0.0.1:3100/api/internal/background/status',{signal:AbortSignal.timeout(3000)}).then(async r=>{if(!r.ok)process.exit(2);process.stdout.write(await r.text())}).catch(()=>process.exit(3))";
       return JSON.parse(execFileSyncLocal('docker', ['exec', 'phoenix-v3-api', 'node', '-e', probe]));
     };
-    if (mode === 'revive-participant') {
-      if (fs.existsSync(path.join(stateDirectory, 'background-control.json'))) hold('REVIVE_WITH_RECORD_CLEAR_FIRST');
+    if (mode === 'revive-participant' || mode === 'revive-disconnected-open') {
+      const openRecovery = mode === 'revive-disconnected-open';
+      const recordPath = path.join(stateDirectory, 'background-control.json');
+      if (!openRecovery && fs.existsSync(recordPath)) hold('REVIVE_WITH_RECORD_CLEAR_FIRST');
       const before = participantStatus();
+      const containerId = execFileSyncLocal('docker', ['inspect', 'phoenix-v3-api', '--format', '{{.Id}}']);
+      assertRuntimePins(captureRuntime(), active.active);
+      if (openRecovery) {
+        assertDisconnectedOpenParticipant({
+          record: secureJson(recordPath), manifest: readPublicManifest(PUBLIC_DIRECTORY), active, before, containerId,
+        });
+      }
       console.log(JSON.stringify({ participantBefore: { bootId: before.bootId, phase: before.phase, owner: before.owner, generation: before.generation } }));
       execFileSyncLocal('docker', ['restart', 'phoenix-v3-api']);
       mark('REVIVE_WAIT_HEALTH');
@@ -318,7 +348,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       }
       if (!healthy) hold('REVIVE_UNHEALTHY');
       const after = participantStatus();
-      if (after.poisoned || after.stopping || after.controlSession?.connected !== true) hold('REVIVE_PARTICIPANT_NOT_READY');
+      assertRuntimePins(captureRuntime(), active.active);
+      if (after.poisoned || after.stopping || after.controlSession?.connected !== true || after.controlSession?.broken !== false ||
+          after.bootId === before.bootId || execFileSyncLocal('docker', ['inspect', 'phoenix-v3-api', '--format', '{{.Id}}']) !== containerId) {
+        hold('REVIVE_PARTICIPANT_NOT_READY');
+      }
+      if (openRecovery && (after.phase !== 'HOLD' || after.owner !== before.owner || after.generation !== before.generation)) hold('REVIVE_OPEN_AUTHORITY_CHANGED');
       console.log(JSON.stringify({ participantAfter: { bootId: after.bootId, phase: after.phase, generation: after.generation } }));
       mark('COMPLETE');
       console.log(`BACKGROUND_RECONCILIATION=REVIVED;bootId=${after.bootId};phase=${after.phase};generation=${after.generation}`);

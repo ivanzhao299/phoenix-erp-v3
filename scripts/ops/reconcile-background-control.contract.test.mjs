@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { assertDisconnectedOpenParticipant } from './reconcile-background-control.mjs';
 
 const script = fs.readFileSync(path.join(import.meta.dirname, 'reconcile-background-control.mjs'), 'utf8');
 const workflow = fs.readFileSync(path.join(import.meta.dirname, '..', '..', '.github', 'workflows', 'production-background-reconciliation.yml'), 'utf8');
@@ -36,7 +38,7 @@ test('background control reconciliation workflow is dispatch-gated and stages re
   assert.match(workflow, /PRODUCTION_CONTROL_BOOTSTRAP_B64/);
   assert.match(workflow, /git_safe show "\$TARGET_SHA:scripts\/ops\/\$helper"/);
   // Read-only phases never fast-forward the production checkout; reconcile may.
-  assert.match(workflow, /case "\$PHASE" in inspect\|revive-participant\)/);
+  assert.match(workflow, /case "\$PHASE" in inspect\|revive-participant\|revive-disconnected-open\)/);
   assert.match(workflow, /git_safe merge --ff-only "\$TARGET_SHA"/);
   assert.match(script, /if \(mode === 'reconcile' && targetSha !== git\(\['rev-parse', 'HEAD'\]\)\) hold\('CHECKOUT'\)/);
 });
@@ -48,8 +50,8 @@ test('participant revival is the only reset for an invisible generation watermar
   assert.match(script, /docker', \['restart', 'phoenix-v3-api'\]/);
   assert.match(script, /REVIVE_WITH_RECORD_CLEAR_FIRST/);
   assert.match(script, /REVIVE_UNHEALTHY/);
-  // Revival refuses while any control record still exists.
-  assert.match(script, /mark\('HOLD_SHAPE'\);[\s\S]*?if \(mode === 'revive-participant'\) \{[\s\S]*?background-control\.json/);
+  // Standard revival still refuses an existing control record.
+  assert.match(script, /!openRecovery && fs\.existsSync\(recordPath\)/);
   // Revival never touches the production checkout.
   assert.match(script, /mode === 'reconcile' && targetSha !== git/);
 });
@@ -61,4 +63,25 @@ test('clearing a hold persists the generation high-water mark', () => {
   assert.match(script, /phoenix\.background-generation\/1/);
   assert.match(script, /Math\.max\(record\.generation, manifest\?\.generation \?\? 0\)/);
   assert.match(script, /atomicState\(generationFile/);
+});
+
+
+test('disconnected OPEN recovery accepts only the bound, idle and poisoned API', () => {
+  const targetSha = 'a'.repeat(40), containerId = 'b'.repeat(64);
+  const bootId = '11111111-1111-4111-8111-111111111111';
+  const manifest = { phase: 'OPEN', targetSha, owner: '123-1', generation: 9,
+    participants: [{ containerId, bootId, revision: targetSha }] };
+  const record = { ...manifest, manifestDigest: createHash('sha256').update(JSON.stringify(manifest)).digest('hex') };
+  const active = { active: { api: { revision: targetSha }, web: { revision: targetSha } } };
+  const before = { bootId, owner: manifest.owner, generation: manifest.generation, protocolVersion: 1,
+    phase: 'HOLD', poisoned: true, stopping: false, inFlight: 0, pendingChildren: 0, taskGraphs: 0,
+    controlSession: { connected: false, broken: true } };
+  const input = { record, manifest, active, before, containerId };
+  assert.doesNotThrow(() => assertDisconnectedOpenParticipant(input));
+  for (const changed of [{ manifest: { ...manifest, generation: 10 } }, { record: { ...record, phase: 'FENCED' } },
+    { containerId: 'c'.repeat(64) }, { before: { ...before, poisoned: false } },
+    { before: { ...before, controlSession: { connected: true, broken: false } } },
+    { before: { ...before, taskGraphs: 1 } }]) {
+    assert.throws(() => assertDisconnectedOpenParticipant({ ...input, ...changed }), /BACKGROUND_RECONCILIATION=HOLD/);
+  }
 });
