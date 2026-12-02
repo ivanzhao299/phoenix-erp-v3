@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const pendingByScope = {
+  'egg-inventory-daily-1202': /^1796130000000-EggInventoryDaily$/,
   'packaging-shift-close-1128': /^1795800000000-PackagingShiftCloseSnapshot$/,
   'procurement-ap-1128': /^1795719000000-EnsureFinanceApPaymentAllocations$/,
   'egg-source-operations-1127': /^1795659000000-EggSourceOperationReceipts$/,
