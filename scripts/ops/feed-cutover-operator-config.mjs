@@ -46,9 +46,13 @@ function register(userId, revision) {
   const runtime = captureRuntime();
   if (runtime.api.revision !== revision || runtime.web.revision !== revision) hold('RUNTIME_MOVED');
   const envPath = path.join(root, '.env');
-  const original = fs.lstatSync(envPath);
-  if (!original.isFile() || original.nlink !== 1 || (original.mode & 0o7777) !== 0o600) hold('FILE_METADATA');
-  const bytes = fs.readFileSync(envPath);
+  const currentFd = fs.openSync(envPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  let original, bytes;
+  try {
+    original = fs.fstatSync(currentFd);
+    if (!original.isFile() || original.nlink !== 1 || (original.mode & 0o7777) !== 0o600) hold('FILE_METADATA');
+    bytes = fs.readFileSync(currentFd);
+  } finally { fs.closeSync(currentFd); }
   const source = bytes.toString('utf8');
   if (!Buffer.from(source).equals(bytes)) hold('FILE_ENCODING');
   const next = prepareOperatorConfig(source, composedValue(envPath, runtime), userId);

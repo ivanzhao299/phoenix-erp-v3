@@ -26,3 +26,10 @@ test('fails closed for invalid identities, malformed rosters and duplicate doten
   const duplicate = operatorKey + '=12\n' + operatorKey + '=34\n';
   assert.throws(() => prepareOperatorConfig(duplicate, '34', '96'), /AMBIGUOUS_RECORD/);
 });
+
+test('a roster-like line inside a multiline value remains untouched', () => {
+  const source = 'OTHER="start\n' + operatorKey + '=12\nend"\n';
+  const result = prepareOperatorConfig(source, '', '96');
+  assert.equal(result.source, source + operatorKey + '=96\n');
+  assert.equal(result.value, '96');
+});
