@@ -74,6 +74,7 @@ run('鸡场日报 · 隔离 PostgreSQL', () => {
       CREATE TABLE production_batch_roots(batch_no text,root_batch_no text);
       CREATE TABLE production_batch_raw_roots(batch_no text);
       CREATE TABLE production_batch_qualifications(batch_no text,processing_stage text);
+      CREATE TABLE IF NOT EXISTS production_conversion_return_receipts(batch_no text,source_batch_no text);
       CREATE TABLE wms_transfer_items(target_batch_no text,damaged_batch_no text,source_batch_no text);
       CREATE TABLE wms_defect_dispositions(target_batch_no text,batch_no text);
       CREATE TABLE store_sale_allocations(id bigint,batch_no text,sale_id bigint,returned_qty numeric);
@@ -269,6 +270,151 @@ run('鸡场日报 · 隔离 PostgreSQL', () => {
     );
     expect((await api.report('F2', today)).data.total.closing).toBe(17);
     expect((await api.report('F', today)).data.total.closing).toBe(240);
+  });
+  it('数据库提交时间覆盖事务内提前取时，并为同一过账的实物和流水保留相同时间', async () => {
+    const today = (await api.options()).data.today;
+    const { start: cutoff } = eggDayWindow(today)!;
+    const before = new Date(+cutoff - 1000);
+    const runner = db.createQueryRunner();
+    await runner.startTransaction();
+    let id: string;
+    let commit: Date;
+    try {
+      [{ id }] = await runner.query('SELECT pg_current_xact_id()::text AS id');
+      await runner.query(
+        "UPDATE inv_batches SET qty=qty-1 WHERE batch_no='egg'",
+      );
+      await runner.query(
+        "INSERT INTO inv_ledger(batch_no,qty_change,change_type,ref_no,company_code,warehouse_code,unit) VALUES('egg',-1,'FIFO_OUT','BOUNDARY','C','W','枚')",
+      );
+      await runner.query('SET CONSTRAINTS egg_daily_committed IMMEDIATE');
+      await runner.query(
+        'UPDATE egg_daily_events SET recorded_at=$1 WHERE commit_ref=$2::xid8',
+        [before, id],
+      );
+      expect(
+        await db.query(
+          'SELECT 1 FROM egg_daily_events WHERE commit_ref=$1::xid8',
+          [id],
+        ),
+      ).toHaveLength(0);
+      await runner.commitTransaction();
+      [{ commit }] = await db.query(
+        'SELECT pg_xact_commit_timestamp($1::xid8::xid) AS commit',
+        [id],
+      );
+    } finally {
+      if (runner.isTransactionActive) await runner.rollbackTransaction();
+      await runner.release();
+    }
+    const { data } = await api.report('F', today);
+    const details = await api.details(
+      'F',
+      today,
+      data.version,
+      'GRADE_1/RED',
+      'out',
+    );
+    expect(details.data.rows).toContainEqual(
+      expect.objectContaining({ ref: 'BOUNDARY', quantity: 1 }),
+    );
+    expect(
+      (
+        await db.query(
+          'SELECT committed_at FROM egg_daily_commits WHERE transaction_ref=$1::xid8',
+          [id],
+        )
+      )[0].committed_at,
+    ).toEqual(commit);
+    expect(commit.getTime()).toBeGreaterThan(+cutoff);
+  });
+  it('未匹配的站点可通过实际入库鸡舍归属，已知证据冲突则不计入任一鸡场', async () => {
+    await db.query(
+      "INSERT INTO wms_warehouses VALUES('C','WF','LEGACY','OPERATIONAL','EGG_FARM'),('C','WC','S2','OPERATIONAL','EGG_FARM')",
+    );
+    for (const [batch, warehouse] of [
+      ['fallback', 'WF'],
+      ['conflict', 'WC'],
+    ]) {
+      await db.query(
+        "INSERT INTO inv_batches(batch_no,company_code,warehouse_code,unit,qty,source_type,source_no,collection_batch_ref,grade_code_std,variety_code,product_code,egg_date) VALUES($1,'C',$2,'枚',0,'TEMP_PRODUCTION','RECEIPT','HOUSE-H','GRADE_1','EGG_RED','P',$3)",
+        [batch, warehouse, day],
+      );
+      await post(batch, 1, 'TEMP_PRODUCTION_INBOUND', warehouse);
+    }
+    expect(
+      await db.query(
+        "SELECT batch_no,warehouse_code,farm_code FROM egg_daily_events WHERE kind='PHYSICAL' AND batch_no IN ('fallback','conflict') ORDER BY batch_no",
+      ),
+    ).toEqual([
+      { batch_no: 'conflict', warehouse_code: 'WC', farm_code: null },
+      { batch_no: 'fallback', warehouse_code: 'WF', farm_code: 'F' },
+    ]);
+  });
+  it('来源档案改绑到另一鸡舍后，原鸡舍不再沿用旧分级', async () => {
+    await db.query('UPDATE md_egg_source_changes SET approval=$1::jsonb', [
+      JSON.stringify({ snapshot: { items: [{ gradeCode: 'GRADE_4' }] } }),
+    ]);
+    const today = (await api.options()).data.today;
+    expect((await api.report('F', today)).data.columns).toContainEqual(
+      expect.objectContaining({ grade: 'GRADE_4', enabled: true }),
+    );
+    await db.query(
+      "UPDATE md_egg_source_profiles SET house_code='H2',farm_code='F2'; UPDATE md_egg_source_changes SET house_code='H2'",
+    );
+    expect(
+      (await api.report('F', today)).data.columns.map(
+        (c: { grade: string }) => c.grade,
+      ),
+    ).not.toContain('GRADE_4');
+    expect((await api.report('F2', today)).data.columns).toContainEqual(
+      expect.objectContaining({ grade: 'GRADE_4', enabled: true }),
+    );
+  });
+  it('转换退回沿真实凭据接回批次，独立预留凭据不触发未归属实物异常', async () => {
+    const today = (await api.options()).data.today;
+    const before = (await api.report('F2', today)).data.total.closing;
+    await db.transaction(async (m) => {
+      await m.query(
+        "INSERT INTO inv_batches(batch_no,company_code,warehouse_code,unit,qty,source_type,grade_code_std,variety_code,product_code,egg_date) VALUES('conv-ret','C','W2','枚',7,'RETURN','GRADE_1','EGG_RED','P',$1)",
+        [day],
+      );
+      await m.query(
+        "INSERT INTO production_conversion_return_receipts(batch_no,source_batch_no) VALUES('conv-ret','egg')",
+      );
+      await m.query(
+        "INSERT INTO inv_ledger(batch_no,qty_change,change_type,ref_no,company_code,warehouse_code,unit) VALUES('conv-ret',7,'SALE_RETURN','CV1','C','W2','枚')",
+      );
+    });
+    expect((await api.report('F2', today)).data.total.closing).toBe(before + 7);
+    await db.query(
+      "INSERT INTO wms_warehouses VALUES('C','WR',NULL,'OPERATIONAL','EGG_FARM')",
+    );
+    await db.query(
+      "INSERT INTO inv_ledger(batch_no,qty_change,change_type,ref_no,company_code,warehouse_code,unit) VALUES('egg',-8,'RESERVED','RP','C','WR','枚')",
+    );
+    ctx.allowedWarehouseCodes = ['W', 'WR'];
+    ctx.isGlobal = false;
+    try {
+      expect(
+        (await api.report('F', today)).data.issues.join(' '),
+      ).not.toContain('无唯一鸡场归属');
+    } finally {
+      ctx.isGlobal = true;
+      ctx.allowedWarehouseCodes = ['W'];
+    }
+  });
+  it('仓库主数据改绑后，库存流水延续原保管归属直至实际移转', async () => {
+    const today = (await api.options()).data.today;
+    const before = (await api.report('F2', today)).data.total.closing;
+    await post('orphan', -5, 'FIFO_OUT', 'WX');
+    const after = (await api.report('F2', today)).data.total.closing;
+    expect(after).toBe(before - 5);
+    expect(
+      await db.query(
+        "SELECT DISTINCT farm_code FROM egg_daily_events WHERE batch_no='orphan' ORDER BY farm_code",
+      ),
+    ).toEqual([{ farm_code: 'F2' }]);
   });
   it('迁移 down 仅删除派生报表；up 从原流水重建', async () => {
     const runner = db.createQueryRunner();

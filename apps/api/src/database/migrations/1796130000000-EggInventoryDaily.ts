@@ -14,13 +14,15 @@ export class EggInventoryDaily1796130000000 implements MigrationInterface {
         SELECT w.company_code,w.warehouse_code,h.farm_code FROM wms_warehouses w
         JOIN production_cutover_scopes s ON s.company_code=w.company_code AND s.warehouse_code=w.warehouse_code AND s.state<>'DRAFT'
         JOIN brd_houses h ON h.house_code=s.house_code
-        WHERE NULLIF(w.site_code,'') IS NULL AND w.domain='OPERATIONAL'
+        WHERE w.domain='OPERATIONAL'
         UNION
         SELECT w.company_code,w.warehouse_code,h.farm_code FROM wms_warehouses w
         JOIN inv_batches b ON b.company_code=w.company_code AND b.warehouse_code=w.warehouse_code AND b.source_type='TEMP_PRODUCTION'
         JOIN brd_houses h ON b.collection_batch_ref='HOUSE-'||h.house_code
           OR b.source_profile_snapshot->0->>'houseCode'=h.house_code
-        WHERE NULLIF(w.site_code,'') IS NULL AND w.domain='OPERATIONAL' AND w.type='EGG_FARM'
+        WHERE w.domain='OPERATIONAL' AND w.type='EGG_FARM'
+          AND EXISTS (SELECT 1 FROM inv_ledger l WHERE l.batch_no=b.batch_no AND l.company_code=b.company_code
+            AND l.ref_no=b.source_no AND l.change_type='TEMP_PRODUCTION_INBOUND' AND l.qty_change>0)
       )
       SELECT c.company_code,c.warehouse_code,min(c.farm_code) AS farm_code FROM candidates c
       JOIN brd_farms f ON f.farm_code=c.farm_code AND f.company_code=c.company_code
@@ -28,6 +30,7 @@ export class EggInventoryDaily1796130000000 implements MigrationInterface {
 
       CREATE VIEW egg_daily_parent_batches AS
         SELECT batch_no,root_batch_no AS parent FROM production_batch_roots
+        UNION ALL SELECT batch_no,source_batch_no FROM production_conversion_return_receipts
         UNION ALL SELECT target_batch_no,source_batch_no FROM wms_transfer_items WHERE target_batch_no IS NOT NULL
         UNION ALL SELECT damaged_batch_no,source_batch_no FROM wms_transfer_items WHERE damaged_batch_no IS NOT NULL
         UNION ALL SELECT target_batch_no,batch_no FROM wms_defect_dispositions WHERE target_batch_no IS NOT NULL
@@ -100,11 +103,22 @@ export class EggInventoryDaily1796130000000 implements MigrationInterface {
         GROUP BY h.house_code,h.farm_code,h.status;
       CREATE TABLE egg_daily_house_history (
         id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,house_code text NOT NULL,farm_code text NOT NULL,
-        effective_at timestamptz NOT NULL,active boolean NOT NULL,schedules jsonb NOT NULL
+        effective_at timestamptz NOT NULL,active boolean NOT NULL,schedules jsonb NOT NULL,transaction_ref xid8
       );
       CREATE INDEX egg_daily_house_history_idx ON egg_daily_house_history(farm_code,house_code,effective_at DESC,id DESC);
       INSERT INTO egg_daily_house_history(house_code,farm_code,effective_at,active,schedules)
         SELECT house_code,farm_code,'-infinity',status='ACTIVE',schedules FROM egg_daily_house_catalog;
+      -- Persist PostgreSQL's commit timestamp before the server recycles old transaction metadata.
+      CREATE TABLE egg_daily_commits (transaction_ref xid8 PRIMARY KEY, committed_at timestamptz);
+      CREATE INDEX egg_daily_unresolved_commits ON egg_daily_commits(transaction_ref) WHERE committed_at IS NULL;
+      CREATE FUNCTION egg_daily_resolve_commits() RETURNS void LANGUAGE sql AS $fn$
+        UPDATE egg_daily_commits c SET committed_at=r.stamp
+        FROM (
+          SELECT transaction_ref,CASE WHEN current_setting('track_commit_timestamp')='on'
+            THEN pg_xact_commit_timestamp(transaction_ref::xid) END AS stamp
+          FROM egg_daily_commits WHERE committed_at IS NULL
+        ) r WHERE c.transaction_ref=r.transaction_ref AND c.committed_at IS NULL AND r.stamp IS NOT NULL
+      $fn$;
       CREATE FUNCTION egg_daily_completion_time() RETURNS timestamptz LANGUAGE plpgsql AS $fn$
       DECLARE posted timestamptz;
       BEGIN
@@ -112,6 +126,7 @@ export class EggInventoryDaily1796130000000 implements MigrationInterface {
         IF posted IS NULL THEN
           PERFORM pg_advisory_xact_lock_shared(hashtextextended('egg-daily-cutoff',0));
           posted:=clock_timestamp();
+          INSERT INTO egg_daily_commits(transaction_ref) VALUES(pg_current_xact_id()) ON CONFLICT DO NOTHING;
           PERFORM set_config('phoenix.egg_daily_posted_at',posted::text,true);
         END IF;
         RETURN posted;
@@ -123,11 +138,12 @@ export class EggInventoryDaily1796130000000 implements MigrationInterface {
         stamp:=egg_daily_completion_time();
         IF TG_TABLE_NAME='brd_houses' AND TG_OP<>'INSERT' THEN
           prior_farm:=OLD.farm_code;
-          INSERT INTO egg_daily_house_history(house_code,farm_code,effective_at,active,schedules)
-            VALUES(OLD.house_code,prior_farm,stamp,false,'[]');
+          INSERT INTO egg_daily_house_history(house_code,farm_code,effective_at,active,schedules,transaction_ref)
+            VALUES(OLD.house_code,prior_farm,stamp,false,'[]',pg_current_xact_id());
         END IF;
-        INSERT INTO egg_daily_house_history(house_code,farm_code,effective_at,active,schedules)
-          SELECT house_code,farm_code,stamp,status='ACTIVE',schedules FROM egg_daily_house_catalog WHERE house_code=code;
+        INSERT INTO egg_daily_house_history(house_code,farm_code,effective_at,active,schedules,transaction_ref)
+          SELECT house_code,farm_code,stamp,status='ACTIVE',schedules,pg_current_xact_id()
+          FROM egg_daily_house_catalog WHERE house_code=code OR (TG_OP='UPDATE' AND house_code=OLD.house_code);
         RETURN NULL;
       END $fn$;
       CREATE CONSTRAINT TRIGGER egg_daily_house_changed AFTER INSERT OR UPDATE OR DELETE ON brd_houses
@@ -141,9 +157,10 @@ export class EggInventoryDaily1796130000000 implements MigrationInterface {
         id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, capture_id bigint UNIQUE,
         batch_no text NOT NULL REFERENCES egg_daily_batches, recorded_at timestamptz NOT NULL,
         transaction_ref text NOT NULL, kind text NOT NULL, movement text NOT NULL, quantity numeric NOT NULL,
-        reference text NOT NULL,company_code text,warehouse_code text,farm_code text,unit text
+        reference text NOT NULL,company_code text,warehouse_code text,farm_code text,unit text,commit_ref xid8
       );
       CREATE INDEX egg_daily_events_farm_date ON egg_daily_events(company_code,warehouse_code,recorded_at);
+      CREATE INDEX egg_daily_unassigned_scope ON egg_daily_events(company_code,warehouse_code) WHERE farm_code IS NULL;
       CREATE INDEX egg_daily_events_batch_date ON egg_daily_events(batch_no,recorded_at);
       CREATE INDEX egg_daily_batches_scope ON egg_daily_batches(company_code,farm_code,warehouse_code);
       CREATE TABLE egg_daily_sealed (
@@ -160,15 +177,22 @@ export class EggInventoryDaily1796130000000 implements MigrationInterface {
         LEFT JOIN inv_ledger l ON l.id=e.ledger_id WHERE e.quantity IS NOT NULL;
       -- Stock already present before the warehouse capture began is an automatic opening balance.
       INSERT INTO egg_daily_events(batch_no,recorded_at,transaction_ref,kind,movement,quantity,reference,company_code,warehouse_code,farm_code,unit)
-        SELECT b.batch_no,ep.started_at,'baseline','BASE','OPENING',b.qty-coalesce(m.net,0),'',b.company_code,b.warehouse_code,tracked.farm_code,b.unit
-        FROM inv_batches b JOIN egg_daily_batches tracked USING(batch_no) CROSS JOIN egg_daily_epoch ep
-        LEFT JOIN (SELECT batch_no,sum(quantity) net FROM egg_daily_events WHERE kind='PHYSICAL' GROUP BY batch_no) m USING(batch_no)
-        WHERE b.qty<>coalesce(m.net,0);
+        WITH balances AS (
+          SELECT b.batch_no,b.company_code,b.warehouse_code,b.unit,b.qty AS quantity
+          FROM inv_batches b JOIN egg_daily_batches tracked USING(batch_no)
+          UNION ALL
+          SELECT batch_no,company_code,warehouse_code,unit,-quantity FROM egg_daily_events WHERE kind='PHYSICAL'
+        )
+        SELECT b.batch_no,ep.started_at,'baseline','BASE','OPENING',sum(b.quantity),'',b.company_code,b.warehouse_code,w.farm_code,b.unit
+        FROM balances b CROSS JOIN egg_daily_epoch ep
+        LEFT JOIN egg_daily_farm_warehouses w ON w.company_code=b.company_code AND w.warehouse_code=b.warehouse_code
+        GROUP BY b.batch_no,ep.started_at,b.company_code,b.warehouse_code,w.farm_code,b.unit HAVING sum(b.quantity)<>0;
 
       CREATE FUNCTION egg_daily_resolve_warehouse() RETURNS trigger LANGUAGE plpgsql AS $fn$
       BEGIN
         UPDATE egg_daily_events e SET farm_code=w.farm_code FROM egg_daily_farm_warehouses w
-        WHERE e.farm_code IS NULL AND e.company_code=w.company_code AND e.warehouse_code=w.warehouse_code;
+        WHERE e.farm_code IS NULL AND e.company_code=w.company_code AND e.warehouse_code=w.warehouse_code
+          AND w.company_code=NEW.company_code AND w.warehouse_code=NEW.warehouse_code;
         RETURN NULL;
       END $fn$;
       CREATE CONSTRAINT TRIGGER egg_daily_warehouse_resolved AFTER INSERT OR UPDATE ON wms_warehouses
@@ -177,7 +201,7 @@ export class EggInventoryDaily1796130000000 implements MigrationInterface {
         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION egg_daily_resolve_warehouse();
 
       CREATE FUNCTION capture_egg_daily_event() RETURNS trigger LANGUAGE plpgsql AS $fn$
-      DECLARE posted timestamptz;
+      DECLARE posted timestamptz; assigned_farm text; prior_farm text;
       BEGIN
         IF NEW.batch_no IS NULL OR NEW.quantity IS NULL THEN RETURN NULL; END IF;
         IF NOT EXISTS(SELECT 1 FROM egg_daily_batches WHERE batch_no=NEW.batch_no) THEN
@@ -190,10 +214,22 @@ export class EggInventoryDaily1796130000000 implements MigrationInterface {
           IF NOT FOUND AND NOT EXISTS (SELECT 1 FROM egg_daily_batches WHERE batch_no=NEW.batch_no) THEN RETURN NULL; END IF;
         END IF;
         posted:=egg_daily_completion_time();
-        INSERT INTO egg_daily_events(capture_id,batch_no,recorded_at,transaction_ref,kind,movement,quantity,reference,company_code,warehouse_code,farm_code,unit)
+        SELECT farm_code INTO assigned_farm FROM egg_daily_farm_warehouses
+          WHERE company_code=NEW.company_code AND warehouse_code=NEW.warehouse_code;
+        IF assigned_farm IS NOT NULL AND NEW.movement_type='TEMP_PRODUCTION_INBOUND' AND NEW.quantity>0 THEN
+          UPDATE egg_daily_events SET farm_code=assigned_farm WHERE farm_code IS NULL
+            AND company_code=NEW.company_code AND warehouse_code=NEW.warehouse_code;
+        END IF;
+        -- Existing stock keeps its custody through outbound or adjustment even if someone edits warehouse master data.
+        SELECT e.farm_code INTO prior_farm FROM egg_daily_events e
+          WHERE e.batch_no=NEW.batch_no AND e.company_code=NEW.company_code AND e.warehouse_code=NEW.warehouse_code
+            AND e.farm_code IS NOT NULL AND e.kind IN ('BASE','PHYSICAL')
+          GROUP BY e.farm_code HAVING sum(e.quantity)>0 OR bool_or(e.commit_ref=NEW.source_xid)
+          ORDER BY bool_or(e.commit_ref=NEW.source_xid) DESC NULLS LAST,max(e.id) DESC LIMIT 1;
+        INSERT INTO egg_daily_events(capture_id,batch_no,recorded_at,transaction_ref,kind,movement,quantity,reference,company_code,warehouse_code,farm_code,unit,commit_ref)
           VALUES(NEW.id,NEW.batch_no,posted,NEW.source_xid::text,NEW.event_kind,coalesce(NEW.movement_type,''),NEW.quantity,
             coalesce((SELECT ref_no FROM inv_ledger WHERE id=NEW.ledger_id),''),NEW.company_code,NEW.warehouse_code,
-            (SELECT farm_code FROM egg_daily_farm_warehouses WHERE company_code=NEW.company_code AND warehouse_code=NEW.warehouse_code),NEW.unit);
+            coalesce(prior_farm,assigned_farm),NEW.unit,NEW.source_xid);
         RETURN NULL;
       END $fn$;
       CREATE CONSTRAINT TRIGGER egg_daily_committed AFTER INSERT ON wms_close_capture
@@ -215,6 +251,8 @@ export class EggInventoryDaily1796130000000 implements MigrationInterface {
       DROP TRIGGER egg_daily_committed ON wms_close_capture;
       DROP FUNCTION capture_egg_daily_event();
       DROP FUNCTION egg_daily_completion_time();
+      DROP FUNCTION egg_daily_resolve_commits();
+      DROP TABLE egg_daily_commits;
       DROP TABLE egg_daily_sealed,egg_daily_events,egg_daily_batches,egg_daily_epoch;
       DROP VIEW egg_daily_identity;
       DROP FUNCTION egg_daily_admitted(text);

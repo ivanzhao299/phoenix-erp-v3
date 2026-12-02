@@ -79,6 +79,7 @@ function number(value: number | null, k: Metric) {
 
 export default function EggDailyPage() {
   const { t } = useLanguage();
+  const [loadedOptions, setLoadedOptions] = useState(-1);
   const [farms, setFarms] = useState<{ code: string; name: string }[]>([]);
   const [farm, setFarm] = useState(''),
     [date, setDate] = useState(''),
@@ -104,6 +105,7 @@ export default function EggDailyPage() {
             ? prev
             : (data.farms[0]?.code ?? ''),
         );
+        setLoadedOptions(revision);
         if (!data.farms.length) setLoading(false);
       })
       .catch((e) => {
@@ -115,7 +117,7 @@ export default function EggDailyPage() {
     return () => ac.abort();
   }, [revision]);
   useEffect(() => {
-    if (!farm || !date) return;
+    if (!farm || !date || loadedOptions !== revision) return;
     const ac = new AbortController();
     request<{ data: Report }>(
       '/inventory/egg-daily?' + new URLSearchParams({ farmCode: farm, date }),
@@ -134,7 +136,7 @@ export default function EggDailyPage() {
         }
       });
     return () => ac.abort();
-  }, [farm, date, revision]);
+  }, [farm, date, loadedOptions, revision]);
   function reset() {
     setReport(null);
     select(null);
@@ -238,7 +240,7 @@ export default function EggDailyPage() {
       {loading && !error && <p role="status">正在读取日报…</p>}
       {!loading && !error && !farms.length && <p>没有可查询的鸡场。</p>}
       {report && (
-        <>
+        <section className={`print-area egg-daily-print-area ${styles.printRoot}`}>
           <h2>
             {report.farm} · {report.date}
           </h2>
@@ -365,7 +367,7 @@ export default function EggDailyPage() {
               )}
             </section>
           )}
-        </>
+        </section>
       )}
     </main>
   );

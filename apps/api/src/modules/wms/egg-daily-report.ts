@@ -46,7 +46,12 @@ export function laoInventoryDay(now: Date) {
   return new Date(now.getTime() + 11 * 3600000).toISOString().slice(0, 10);
 }
 export function eggDayWindow(day: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  if (
+    typeof day !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+    day < '0001-01-02'
+  )
+    return null;
   const end = new Date(day + 'T20:00:00+07:00');
   if (!Number.isFinite(end.getTime()) || end.toISOString().slice(0, 10) !== day)
     return null;

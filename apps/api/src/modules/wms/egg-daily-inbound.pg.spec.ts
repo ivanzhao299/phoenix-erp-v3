@@ -47,6 +47,7 @@ run('日产蛋生产入库 → 库存日报', () => {
       ALTER TABLE production_batch_qualifications ADD COLUMN IF NOT EXISTS processing_stage text;
       CREATE TABLE IF NOT EXISTS production_batch_raw_roots(batch_no text);
       CREATE TABLE IF NOT EXISTS wms_stocktake(stocktake_no text);
+      CREATE TABLE IF NOT EXISTS production_conversion_return_receipts(batch_no text,source_batch_no text);
       CREATE TABLE IF NOT EXISTS wms_transfer_items(target_batch_no text,damaged_batch_no text,source_batch_no text);
       CREATE TABLE IF NOT EXISTS wms_defect_dispositions(target_batch_no text,batch_no text);
       CREATE TABLE IF NOT EXISTS store_sale_allocations(id bigint,batch_no text,sale_id bigint,returned_qty numeric);

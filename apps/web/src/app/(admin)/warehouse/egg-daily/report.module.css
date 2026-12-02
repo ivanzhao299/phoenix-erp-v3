@@ -66,10 +66,19 @@
 .details {
   margin-top: 1.5rem;
 }
+@media screen {
+  .printRoot:global(.print-area) {
+    display: block;
+  }
+}
 @media print {
   @page {
     size: landscape;
     margin: 8mm;
+  }
+  .printRoot:global(.print-area) {
+    position: static;
+    color: #111;
   }
   .controls,
   .details {
