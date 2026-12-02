@@ -1,0 +1,92 @@
+name: Production Feed Cutover Operator Configuration
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Exact main revision carrying this workflow
+        required: true
+        type: string
+      expected_running_sha:
+        description: Exact currently healthy API and Web revision
+        required: true
+        type: string
+      approve_production:
+        description: Type REGISTER-FEED-CUTOVER-OPERATOR-96
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-feed-cutover-operator-config
+  cancel-in-progress: false
+
+jobs:
+  register:
+    if: github.ref == 'refs/heads/main' && inputs.approve_production == 'REGISTER-FEED-CUTOVER-OPERATOR-96'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify operator input and prepare trusted host control
+        env:
+          TARGET_SHA: ${{ inputs.expected_main_sha }}
+          RUNNING_SHA: ${{ inputs.expected_running_sha }}
+          OPERATOR_ID: '96'
+        run: |
+          set -Eeuo pipefail
+          [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ && "$RUNNING_SHA" =~ ^[a-f0-9]{40}$ && "$OPERATOR_ID" = 96 ]]
+          test "$TARGET_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          node --test scripts/ops/feed-cutover-operator-config.test.mjs
+          {
+            echo "PRODUCTION_CONTRACT_B64=$(base64 -w0 scripts/ops/production-config-contract.json)"
+            echo "PRODUCTION_PATH_HELPER_B64=$(base64 -w0 scripts/ops/production-trusted-paths.mjs)"
+            echo "PRODUCTION_CONTROL_BOOTSTRAP_B64=$(base64 -w0 scripts/ops/production-control-bootstrap.sh)"
+          } >> "$GITHUB_ENV"
+      - name: Stage the confirmed ERP user 96 in the production feed roster
+        uses: appleboy/ssh-action@v1
+        env:
+          TARGET_SHA: ${{ inputs.expected_main_sha }}
+          RUNNING_SHA: ${{ inputs.expected_running_sha }}
+          OPERATOR_ID: '96'
+          PRODUCTION_CONTRACT_B64: ${{ env.PRODUCTION_CONTRACT_B64 }}
+          PRODUCTION_PATH_HELPER_B64: ${{ env.PRODUCTION_PATH_HELPER_B64 }}
+          PRODUCTION_CONTROL_BOOTSTRAP_B64: ${{ env.PRODUCTION_CONTROL_BOOTSTRAP_B64 }}
+        with:
+          host: '47.236.122.224'
+          fingerprint: 'SHA256:Y4WEXMJ24a4r1KxOw0det4qcCFNxj65mZeIG9oQOJcI'
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: 22
+          command_timeout: 5m
+          envs: TARGET_SHA,RUNNING_SHA,OPERATOR_ID,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
+          script: |
+            set -Eeuo pipefail
+            umask 077
+            [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ && "$RUNNING_SHA" =~ ^[a-f0-9]{40}$ && "$OPERATOR_ID" = 96 ]]
+            cd /data/phoenix-erp
+            export DEPLOY_REPO_ROOT=/data/phoenix-erp
+            eval "$(printf '%s' "$PRODUCTION_CONTROL_BOOTSTRAP_B64" | base64 -d)"
+            git_safe() { command git -c "safe.directory=$DEPLOY_REPO_ROOT" -c core.hooksPath=/dev/null "$@"; }
+            test "$(git_safe branch --show-current)" = main
+            test -z "$(git_safe status --porcelain --untracked-files=all)"
+            test "$(git_safe rev-parse HEAD)" = "$RUNNING_SHA"
+            git_safe fetch --no-tags origin main
+            test "$(git_safe rev-parse FETCH_HEAD)" = "$TARGET_SHA"
+            git_safe merge-base --is-ancestor "$RUNNING_SHA" "$TARGET_SHA"
+            node scripts/ops/production-config-guard.mjs --target "$TARGET_SHA"
+            node --input-type=module -e 'import {assertModernReleaseAdmission} from "./scripts/ops/production-maintenance-admission.mjs"; await assertModernReleaseAdmission()'
+            stage="$(mktemp -d "$STATE_DIR/feed-operator.XXXXXXXX")"
+            trap 'rm -f -- "$stage"/feed-cutover-operator-config.mjs "$stage"/update-managed-chanjet-env.mjs "$stage"/capture-production-runtime.mjs; rmdir -- "$stage"' EXIT
+            for helper in feed-cutover-operator-config.mjs update-managed-chanjet-env.mjs capture-production-runtime.mjs; do
+              git_safe show "$TARGET_SHA:scripts/ops/$helper" > "$stage/$helper"
+            done
+            test "$(git_safe ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$TARGET_SHA"
+            node "$stage/feed-cutover-operator-config.mjs" "$OPERATOR_ID" "$RUNNING_SHA"
+            node scripts/ops/production-config-guard.mjs --target "$TARGET_SHA"

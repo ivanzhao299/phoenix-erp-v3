@@ -8,6 +8,12 @@
 - 从获权业务负责人取得旧账查阅、旧账过渡登记、切换三类经办人的 ERP 用户 ID。配置 `FARM_FEED_HISTORY_READERS`、`FARM_FEED_HISTORY_WRITERS`、`FARM_FEED_CUTOVER_OPERATORS`，逗号分隔。旧账经办人还需全局养殖范围和 `MENU_FARM_FEED` 相应的 V/E。切换经办人还需全局养殖范围和 `MENU_BREEDING:E`。使用实际角色和账号作只读及拒绝测试，避免中断仍需使用旧账的岗位。
 - 在精确的合并提交完成官方 CI 和 API、Web 镜像构建后，按下节执行受控迁移，取得完整回执，再更新 API 和 Web。生产入口按迁移和实例清册逐一核验。旧版本仍在服务时暂停两条现场 POST，防止它们跳过共享控制。仍有原新版试点写入时，先核对旧回执、归属和后续承接。配置切换与上架安排可保持按场只读。
 
+## 配置生产具名切换经办人
+
+先在生产 ERP 用经办人本人会话验证 ERP 用户 ID、全局养殖访问和 `MENU_BREEDING:E`。饲料切换资格独立于通用菜单授权。本次经办人是 ERP 用户 `96`。通过 `Production Feed Cutover Operator Configuration` 在生产环境审批后追加这个已核验的 ID。记录正式运行编号、目标主分支和当前 API/Web 版本。名单以外的环境配置及原有经办人继续沿用。
+
+工作流成功表示生产配置已登记。接着使用正式发布流程让 API 载入配置，并用同一登录会话请求 `GET /api/farm/feed/cutover` 验证资格后再操作。账号和养殖权限有变化时重新核验。
+
 ## 本次生产发布顺序
 
 1. 在已合并的主分支提交上运行 `Controlled Pending Migration Apply` 的 `feed-ledger-1202` 专项。先执行 `inspect`，核对生产运行版本、官方镜像、账本摘要以及恰好三项待迁移。预检会报告 WMS 出库明细表规模，供评估精度调整期间的锁等待。通用的鸡蛋日报审计继续独立报告其状态。
