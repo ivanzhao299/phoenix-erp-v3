@@ -87,5 +87,6 @@ jobs:
             for helper in feed-cutover-operator-config.mjs update-managed-chanjet-env.mjs capture-production-runtime.mjs; do
               git_safe show "$TARGET_SHA:scripts/ops/$helper" > "$stage/$helper"
             done
+            test "$(git_safe ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$TARGET_SHA"
             node "$stage/feed-cutover-operator-config.mjs" "$OPERATOR_ID" "$RUNNING_SHA"
             node scripts/ops/production-config-guard.mjs --target "$TARGET_SHA"

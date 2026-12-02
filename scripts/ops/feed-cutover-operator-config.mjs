@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { captureRuntime, executionEnv } from './capture-production-runtime.mjs';
 import { envRecords } from './update-managed-chanjet-env.mjs';
