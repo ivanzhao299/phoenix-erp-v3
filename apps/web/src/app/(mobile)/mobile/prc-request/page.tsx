@@ -688,9 +688,9 @@ export default function PrcRequestPage() {
     try {
       const response = await fetch(`/api/v2/procurement/requests/${id}`, { headers: authHeader() });
       const json = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(json.message ?? json.msg ?? '读取草稿失败');
+      if (!response.ok) throw new Error(json.message ?? json.msg ?? tt("ui.feedDraftReadFailure", "读取草稿失败"));
       const draft = json.data ?? json;
-      if (String(draft.status).toUpperCase() !== 'DRAFT') throw new Error('仅草稿可以继续编辑');
+      if (String(draft.status).toUpperCase() !== 'DRAFT') throw new Error(tt("ui.feedOnlyDraftEditable", "仅草稿可以继续编辑"));
       setEditingRequestId(String(draft.id));
       setSubject(draft.subject ?? '');
       setCompanyCode(draft.companyCode ?? draft.company_code ?? '');
@@ -713,9 +713,9 @@ export default function PrcRequestPage() {
       })));
       setTab('form');
     } catch (error) {
-      setRecError(error instanceof Error ? error.message : '读取草稿失败');
+      setRecError(error instanceof Error ? error.message : tt("ui.feedDraftReadFailure", "读取草稿失败"));
     }
-  }, []);
+  }, [tt]);
   useEffect(() => {
     if (!allowed || permLoading) return;
     if (tab === 'records') loadRecords();
@@ -1231,7 +1231,7 @@ export default function PrcRequestPage() {
                           {tt('mob.biz.submit_time_label', '提交时间：')}{createdAt.slice(0, 16)}
                         </div>}
                       {st === 'DRAFT' && <button type="button" onClick={() => void reopenDraft(row.id)} style={{ marginTop: 8 }}>
-                        继续编辑草稿
+                        {tt("ui.feedContinueDraft", "继续编辑草稿")}
                       </button>}
                     </div>
                     <span style={{

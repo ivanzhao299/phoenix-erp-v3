@@ -501,15 +501,13 @@ export class WmsService {
 
   private async lockFeedDestination(manager: EntityManager, order: any, companyCode: string) {
     const houseCode = resolveOutboundDestinationCode(order);
-    const [farm] = await manager.query(`SELECT f.farm_code, f.company_code FROM brd_houses h
-      JOIN brd_farms f ON f.farm_code=h.farm_code
-      WHERE h.house_code=$1 AND h.status='ACTIVE' AND f.status='ACTIVE' FOR SHARE OF h,f`, [houseCode]);
+    const farm = await OrgOwnershipService.lockActiveHouseOwnership(manager, houseCode);
     if (!farm || farm.company_code !== companyCode ||
         (order.destination_farm_code && order.destination_farm_code !== farm.farm_code)) {
       throw new ConflictException('饲料发放的鸡舍与出库仓不属同公司，或鸡舍已变更归属');
     }
     await this.assertActiveScopedDestination(order, manager);
-    return farm.farm_code as string;
+    return farm.farm_code;
   }
 
   private async assertFeedReceiptScope(manager: EntityManager, order: any) {
@@ -517,9 +515,9 @@ export class WmsService {
     if (scope?.isGlobal) return;
     if (scope?.allowedCompanyCodes?.includes(order.company_code) ||
         scope?.allowedFarmCodes?.includes(order.destination_farm_code)) return;
-    const [allowed] = await manager.query(`SELECT 1 FROM brd_farms f WHERE f.farm_code=$1 AND f.company_code=$2
-      AND ${OrgOwnershipService.FARM_SITE_SQL}=ANY($3::text[])`,
-      [order.destination_farm_code, order.company_code, scope?.allowedSiteCodes ?? []]);
+    const allowed = await OrgOwnershipService.matchesHistoricalFarmSite(
+      manager, order.destination_farm_code, order.company_code, scope?.allowedSiteCodes ?? [],
+    );
     if (!allowed) throw new ForbiddenException('无权查看该饲料发放原单');
   }
 

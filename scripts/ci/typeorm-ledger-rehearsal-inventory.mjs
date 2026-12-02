@@ -320,6 +320,18 @@ export const featureMigrations = Object.freeze([
     effective_name: 'EggInventoryDaily1796130000000',
     timestamp: 1796130000000,
   }),
+  Object.freeze({
+    source_file: 'apps/api/dist/database/migrations/1796131000000-FarmFeedCutoverControl.js',
+    class_name: 'FarmFeedCutoverControl1796131000000',
+    effective_name: 'FarmFeedCutoverControl1796131000000',
+    timestamp: 1796131000000,
+  }),
+  Object.freeze({
+    source_file: 'apps/api/dist/database/migrations/1796131100000-FeedOutboundSnapshots.js',
+    class_name: 'FeedOutboundSnapshots1796131100000',
+    effective_name: 'FeedOutboundSnapshots1796131100000',
+    timestamp: 1796131100000,
+  }),
 ]);
 const pinned = JSON.parse(fs.readFileSync(new URL('./typeorm-ledger-rehearsal-historical-inventory.json', import.meta.url), 'utf8'));
 const sorted = entries => [...entries].sort((a,b) => a.timestamp-b.timestamp);

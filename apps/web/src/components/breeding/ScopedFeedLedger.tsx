@@ -205,7 +205,7 @@ function FeedDayForm({ editable, actor }: { editable: boolean; actor: string }) 
           setLoaded(''); setDate(event.target.value);
         }} />
       </label>
-      <label>物料查询<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="物料码或名称" /></label>
+      <label>{t("ui.feedSearchMaterial", "物料查询")}<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder={t("ui.feedSearchPlaceholder", "物料码或名称")} /></label>
       <button type="button" style={secondaryActionButton} disabled={saving || !farm} onClick={() => setReload(value => value + 1)}>{t('common.refresh','刷新')}</button>
       {editable && <button type="button" style={primaryActionButton} disabled={!writable || conflict || !Object.keys(draft).length} onClick={save}>{t('common.save','保存')}</button>}
     </div>
@@ -218,13 +218,13 @@ function FeedDayForm({ editable, actor }: { editable: boolean; actor: string }) 
       {!day.canWrite && <p role="status">{day.readOnlyReason || t('ui.feedPilotReadOnly', '当前农场的新版饲料账仅供核对。')}</p>}
       {day.warehouseCoverage === 'NONE' && <p role="status">当前账号无本公司授权仓，发放量待核。</p>}
       {day.warehouseCoverage === 'AUTHORIZED' && <p role="status">发放量仅合计本公司已授权仓库。</p>}
-      {day.issueCoverage === 'UNVERIFIED' && <p role="status">部分历史发放归属待核。</p>}
+      {day.issueCoverage === 'UNVERIFIED' && <p role="status">{t("ui.feedHistoricalIssueUnverified", "部分历史发放归属待核。")}</p>}
       {!day.rows.length && <p role="status">当天没有可查的饲料或已确认发放。</p>}
       {writable && needsReason && <label>更正原因<input value={reason} maxLength={500} onChange={event => setReason(event.target.value)} /></label>}
       {conflict && <div role="alert">
-        <p>服务器已更新到版本 {day.version}，草稿基于版本 {activeDraft?.version}。请逐行比较草稿与已保存值。</p>
+        <p>{t("ui.feedDraftVersionChanged", "服务器已更新到版本 {server}，草稿基于版本 {draft}。请逐行比较草稿与已保存值。").replace('{server}', String(day.version)).replace('{draft}', String(activeDraft?.version))}</p>
         <button type="button" style={secondaryActionButton} disabled={!writable}
-          onClick={() => keepDraft(day.version, draft)}>已核对，保留草稿</button>
+          onClick={() => keepDraft(day.version, draft)}>{t("ui.feedKeepReviewedDraft", "已核对，保留草稿")}</button>
       </div>}
       <div className={styles.tableViewport}>
         <table className={styles.feedTable}>
@@ -239,9 +239,9 @@ function FeedDayForm({ editable, actor }: { editable: boolean; actor: string }) 
                 <summary>{t('ui.查看发放分段','发放分段')}</summary>
                 <ul>{row.movements.map((move, index) => <li key={index}>{move.houseCode} · {move.outboundNo} · {move.batchNo} · {move.quantity} {row.unit}</li>)}</ul>
               </details>}</td>
-              <td>{conflict && draft[rowKey(row)] && <small>已保存 {row.consumed ?? '未填'}</small>}{canEditRow ? <input type="number" min="0" step=".001" aria-label={row.name + ' · ' + t('ui.实际耗用','实际耗用')}
+              <td>{conflict && draft[rowKey(row)] && <small>{t("ui.feedSavedValue", "已保存")} {row.consumed ?? t("ui.feedValueNotEntered", "未填")}</small>}{canEditRow ? <input type="number" min="0" step=".001" aria-label={row.name + ' · ' + t('ui.实际耗用','实际耗用')}
                 value={entry.consumed ?? ''} onChange={event => update(entry, { consumed: event.target.value })} /> : entry.consumed ?? '—'}</td>
-              <td>{conflict && draft[rowKey(row)] && <small>已保存 {row.counted ?? '未填'}</small>}{canEditRow ? <input type="number" min="0" step=".001" aria-label={row.name + ' · ' + t('ui.现场盘余','现场盘余')}
+              <td>{conflict && draft[rowKey(row)] && <small>{t("ui.feedSavedValue", "已保存")} {row.counted ?? t("ui.feedValueNotEntered", "未填")}</small>}{canEditRow ? <input type="number" min="0" step=".001" aria-label={row.name + ' · ' + t('ui.现场盘余','现场盘余')}
                 value={entry.counted ?? ''} onChange={event => update(entry, { counted: event.target.value })} /> : entry.counted ?? '—'}</td>
               <td>{canEditRow ? <input maxLength={200} aria-label={row.name + ' · ' + t('common.remark','备注')} value={entry.note}
                 onChange={event => update(entry, { note: event.target.value })} /> : entry.note}</td>

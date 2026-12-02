@@ -355,7 +355,7 @@ export default function OutboundPage() {
       const result = await apiRequest<{ data: { outbound_no: string; status: string } }>(
         '/outbound/feed/' + encodeURIComponent(feedRequestNo.current) + '/receipt',
       );
-      setSubmitError('原单 ' + result.data.outbound_no + ' 的状态为 ' + (STATUS_BADGE[result.data.status]?.label ?? result.data.status));
+      setSubmitError(t("ui.feedOutboundReceiptStatus", "原单 {number} 的状态为 {status}").replace('{number}', result.data.outbound_no).replace('{status}', STATUS_BADGE[result.data.status]?.label ?? result.data.status));
       refresh();
     } catch (error) {
       setSubmitError('回执暂不可核对。请保留同一单号 ' + feedRequestNo.current + '。' + (error instanceof Error ? error.message : ''));
@@ -431,7 +431,7 @@ export default function OutboundPage() {
           )}
           {canEditType(row.type) && row.type !== "FEED_DISTRIBUTION" && String(row.status) !== "DONE" && <button type="button" style={actionPill("default")} onClick={() => openEdit(row)}>{t("common.edit", "编辑")}</button>}
           {canDeleteType(row.type) && String(row.status) === "PENDING" && (
-            <button type="button" style={actionPill("danger")} onClick={() => handleDelete(row)}>{row.type === "FEED_DISTRIBUTION" ? "取消发放" : t("common.delete", "删除")}</button>
+            <button type="button" style={actionPill("danger")} onClick={() => handleDelete(row)}>{row.type === "FEED_DISTRIBUTION" ? t("ui.feedCancelIssue", "取消发放") : t("common.delete", "删除")}</button>
           )}
         </div>
       )
@@ -484,10 +484,10 @@ export default function OutboundPage() {
       </RightDrawer>
 
       {submitError && <p role="alert">{submitError}
-        {canInspectReceipt && <button type="button" onClick={() => { void inspectFeedReceipt(); }}>查询原单回执</button>}
+        {canInspectReceipt && <button type="button" onClick={() => { void inspectFeedReceipt(); }}>{t("ui.feedCheckOutboundReceipt", "查询原单回执")}</button>}
       </p>}
-      {confirmOpen && deleteTarget?.type === 'FEED_DISTRIBUTION' ? <div role="dialog" aria-label="取消饲料发放">
-        <label>取消原因<input value={cancelReason} maxLength={500} onChange={event => setCancelReason(event.target.value)} /></label>
+      {confirmOpen && deleteTarget?.type === 'FEED_DISTRIBUTION' ? <div role="dialog" aria-label={t("ui.feedCancelOutbound", "取消饲料发放")}>
+        <label>{t("ui.feedCancelReason", "取消原因")}<input value={cancelReason} maxLength={500} onChange={event => setCancelReason(event.target.value)} /></label>
         <button type="button" onClick={() => setConfirmOpen(false)}>返回</button>
         <button type="button" disabled={!cancelReason.trim()} onClick={() => { void confirmDelete().catch(error => setSubmitError(String(error.message))); }}>确认取消</button>
       </div> :

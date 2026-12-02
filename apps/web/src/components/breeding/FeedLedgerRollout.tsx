@@ -52,7 +52,7 @@ export default function FeedLedgerRollout({
   const showingLegacy = preview && rollout.canReadLegacy === true;
   const switcher = rollout.canReadLegacy && <div className={styles.filters}>
     <button type="button" style={secondaryActionButton} onClick={() => setPreview(value => !value)}>
-      {showingLegacy ? t('ui.feedScopedEntry', '按农场核对新版饲料账') : t('ui.feedLegacyEntry', '查阅旧版手工账')}
+      {showingLegacy ? t('ui.feedScopedEntry', '按农场核对新版饲料账') : t("ui.feedViewLegacy", "查阅旧版手工账")}
     </button>
   </div>;
   if (showingLegacy) return <>{switcher}{legacy(!readonly && rollout.canWriteLegacy === true)}</>;
