@@ -46,7 +46,7 @@ const ALL_CARDS: QuickCard[] = [
     icon: Feather,       href: '/breeding/flock',                                     accent: '#0EA5E9', perm: 'MENU_FARM_DATA',          permOp: 'V' },
   { key: 'mortality',   title: '死淘快速登记',     desc: '紧急死亡 / 淘汰登记 · 含原因',
     icon: AlertTriangle, href: '/breeding/daily?action=mortality',                    accent: '#EF4444', perm: 'MENU_FARM_DAILY',         permOp: 'E' },
-  { key: 'feed_log',    title: '饲料消耗登记',     desc: '玉米 / 豆粕 / 预混料 · 按鸡舍分配',
+  { key: 'feed_log',    title: '饲料台账',         desc: '按场查看物料、已过账发放、实际耗用与收班盘余',
     icon: Wheat,         href: '/breeding/feed?action=create&date=today',             accent: '#10B981', perm: 'MENU_BREEDING',           permOp: 'V' },
   { key: 'vet_record',  title: '兽药使用记录',     desc: '日常用药 / 治疗记录',
     icon: Pill,          href: '/breeding/medicine?action=create&date=today',         accent: '#22C55E', perm: 'MENU_FARM_VET',           permOp: 'E' },

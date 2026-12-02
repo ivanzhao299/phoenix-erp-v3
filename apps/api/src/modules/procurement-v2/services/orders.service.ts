@@ -1,3 +1,4 @@
+import { validateFeedPurchaseLines } from './feed-purchase-lines';
 import { procurementLineAmount } from './procurement-line-amount';
 import {
   Injectable, NotFoundException, ConflictException, BadRequestException, Logger,
@@ -147,6 +148,7 @@ export class OrdersService {
     items:    PurchaseOrderItemDto[],
     defaults: { projectId?: string; projectCode?: string; projectName?: string },
   ): Promise<Prc2OrderItemEntity[]> {
+    await validateFeedPurchaseLines(mgr, items);
     await mgr.delete(Prc2OrderItemEntity, { poId });
     const entities = items.map(it => {
       const amount = procurementLineAmount(it.qty, it.unitPrice, it.amount);
@@ -424,6 +426,7 @@ export class OrdersService {
       const existing = await mgr.findOne(Prc2PurchaseOrderEntity, { where: { sourceRequestId: reqId } });
       if (existing) throw new ConflictException(`该申请已有来源订单 ${existing.poNo}，请先核对`);
       const reqItems = await mgr.find(Prc2RequestItemEntity, { where: { requestId: reqId } });
+      await validateFeedPurchaseLines(mgr, reqItems, true);
       const requestItemIds = new Set(reqItems.map(item => String(item.id)));
       const priceMap = new Map<string, number>();
       for (const item of dto.items ?? []) {
@@ -595,8 +598,9 @@ export class OrdersService {
         throw new ConflictException(`只有草稿状态才可提交（当前状态：${po.status}）`);
       }
 
-      const itemCount = await mgr.count(Prc2OrderItemEntity, { where: { poId: id } });
-      if (itemCount === 0) throw new BadRequestException('采购订单至��需要一条明细行才能提交');
+      const lines = await mgr.find(Prc2OrderItemEntity, { where: { poId: id } });
+      if (!lines.length) throw new BadRequestException('采购订单至少需要一条明细行才能提交');
+      await validateFeedPurchaseLines(mgr, lines, true);
 
       if (Number(po.totalAmount) <= 0) {
         logger.warn(`PO ${po.poNo} total_amount <= 0，允许提交但请核查`);

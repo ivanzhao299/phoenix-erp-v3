@@ -391,9 +391,8 @@ export class LookupController {
         ORDER BY mat.material_code`,
       [name],
     );
-    const veterinaryMatch = materialType === 'VET_DRUG' || existingRows.some((row: { material_type: string }) => row.material_type === 'VET_DRUG');
     const existing = existingRows[0];
-    if (veterinaryMatch && existing && (existingRows.length !== 1 || existing.material_type !== materialType ||
+    if (existing && (existingRows.length !== 1 || existing.material_type !== materialType ||
         String(existing.spec ?? '').trim() !== spec || String(existing.unit ?? '').trim() !== unit)) {
       throw new BadRequestException('存在同名但类型、规格或单位不同的物料，请由物料主数据维护人核对后选择');
     }
@@ -438,7 +437,7 @@ export class LookupController {
         unit: dto.unit,
         default_currency: dto.default_currency,
         status: 'ACTIVE',
-        existing: false,
+        existing: created.existing === true,
         vet_kind_source: dto.material_type === 'VET_DRUG' ? 'UNCLASSIFIED' : null,
       },
     };

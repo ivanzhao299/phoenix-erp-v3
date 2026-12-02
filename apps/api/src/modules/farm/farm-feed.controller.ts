@@ -1,22 +1,26 @@
-import { Controller, Get, Post, Body, Query, UseGuards, Req, ForbiddenException, ConflictException, ServiceUnavailableException, Optional } from '@nestjs/common';
+import { Controller, Get, Post, Body, Query, UseGuards, Req, ForbiddenException, Optional, BadRequestException } from '@nestjs/common';
 import { FarmFeedService } from './farm-feed.service';
 import { MenuGuard, RequireMenu } from '../../common/guards/menu.guard';
 import { DataScopeGuard } from '../org/guards/data-scope.guard';
 import { hasPerm } from '../../auth/permissions.util';
 import { DataScopeService } from '../org/services/data-scope.service';
 import { deriveOrgScope } from './farm.service';
+import { feedBusinessDate, legacyFeedWritable } from './feed-cutover';
 
-function scopedFeedMode() {
-  const scope = process.env.FARM_FEED_SCOPED_WRITES?.trim() ?? '';
-  if (scope === '*') return { phase: 'ACTIVE', scope } as const;
-  if (/^[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(scope)) return { phase: 'PILOT', scope } as const;
-  if (scope) throw new ServiceUnavailableException('饲料账启用配置无效，请联系管理员');
-  return { phase: 'LEGACY', scope: '' } as const;
+function actor(req: any): string {
+  const id = req.user?.userId ?? req.user?.id ?? req.user?.sub;
+  return id == null || req.user?.impersonatedBy ? '' : String(id);
 }
 
-function scopeCanWrite(mode: ReturnType<typeof scopedFeedMode>, company: unknown, farm: unknown) {
-  return mode.phase === 'ACTIVE' ||
-    (mode.phase === 'PILOT' && typeof company === 'string' && typeof farm === 'string' && company + '/' + farm === mode.scope);
+function namedAccess(req: any, key: string): boolean {
+  const id = actor(req);
+  return Boolean(id && req.dataScope?.isGlobal &&
+    process.env[key]?.split(',').map(value => value.trim()).includes(id));
+}
+
+function legacyAccess(req: any, action: 'V' | 'E'): boolean {
+  return hasPerm(req.user?.permissions, 'MENU_FARM_FEED', action) &&
+    namedAccess(req, action === 'V' ? 'FARM_FEED_HISTORY_READERS' : 'FARM_FEED_HISTORY_WRITERS');
 }
 
 // [Fix Pack 1 — HIGH-2] 替换 AuthGuard → MenuGuard，添加 RequireMenu
@@ -37,56 +41,72 @@ export class FarmFeedController {
   }
 
   @Get('scoped/rollout')
-  scopedRollout() {
-    return { code: 200, data: { phase: scopedFeedMode().phase } };
+  async scopedRollout(@Req() req: any) {
+    const control = await this.feedService.getControl();
+    return { code: 200, data: {
+      phase: control?.state === 'OPEN' ? 'ACTIVE' : 'LEGACY',
+      canReadLegacy: legacyAccess(req, 'V'),
+      canWriteLegacy: legacyAccess(req, 'V') && legacyAccess(req, 'E') && legacyFeedWritable(control),
+    } };
   }
 
   @Get('scoped/farms')
   async scopedFarms(@Req() req: any) {
-    const mode = scopedFeedMode();
-    const farms = await this.feedService.scopedFarms(req.dataScope);
+    const [control, farms] = await Promise.all([this.feedService.getControl(), this.feedService.scopedFarms(req.dataScope)]);
     return { code: 200, data: farms.map(farm => ({
-      ...farm, canWrite: scopeCanWrite(mode, farm.company_code, farm.farm_code),
+      ...farm, canWrite: !!actor(req) && farm.status === 'ACTIVE' && control?.state === 'OPEN' &&
+        hasPerm(req.user?.permissions, 'MENU_BREEDING', 'E') &&
+        control.farms.some(key => key.companyCode === farm.company_code && key.farmCode === farm.farm_code),
     })) };
   }
 
   @Get('scoped/day')
   async scopedDay(@Query() query: Record<string, unknown>, @Req() req: any) {
-    return { code: 200, data: await this.feedService.scopedDay(req.dataScope, query, await this.warehouseScope(req)) };
+    const editable = !!actor(req) && hasPerm(req.user?.permissions, 'MENU_BREEDING', 'E');
+    return { code: 200, data: await this.feedService.scopedDay(req.dataScope, query, await this.warehouseScope(req), editable) };
   }
 
   @Post('scoped/day')
   @RequireMenu('MENU_BREEDING','E')
   async saveScopedDay(@Body() body: Record<string, unknown>, @Req() req: any) {
-    if (!scopeCanWrite(scopedFeedMode(), body?.companyCode, body?.farmCode)) {
-      throw new ConflictException('该农场的新版现场饲料账尚未开放登记');
-    }
-    const operator = String(req.user?.userId ?? req.user?.username ?? req.user?.sub ?? 'unknown');
+    const operator = actor(req);
+    if (!operator) throw new ForbiddenException('缺少有效的会话经办人');
     return { code: 200, data: await this.feedService.saveScopedDay(req.dataScope, body ?? {}, operator, await this.warehouseScope(req)) };
+  }
+
+  @Post('cutover')
+  @RequireMenu('MENU_BREEDING','E')
+  async changeCutover(@Body() body: Record<string, unknown>, @Req() req: any) {
+    if (!namedAccess(req, 'FARM_FEED_CUTOVER_OPERATORS')) throw new ForbiddenException('需要饲料账切换经办资格');
+    return { code: 200, data: await this.feedService.changeControl(body ?? {}, actor(req)) };
   }
 
   @Get('ledger')
   async getLedger(@Query('date') date: string, @Req() req: any) {
-    const legacy = scopedFeedMode().phase !== 'ACTIVE';
-    if (!legacy && !req.dataScope?.isGlobal) throw new ForbiddenException('旧饲料账暂无可核验的场归属，请使用新版按场查询');
-    return this.feedService.getLedger(date || new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Singapore' }).format(new Date()), legacy);
+    if (!legacyAccess(req, 'V')) throw new ForbiddenException('旧饲料账仅向获权历史经办人开放');
+    const control = await this.feedService.getControl();
+    const day = feedBusinessDate(date || control?.today ||
+      new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Singapore' }).format(new Date()));
+    return this.feedService.getLedger(day, legacyAccess(req, 'E') && legacyFeedWritable(control) && day <= control!.today);
   }
 
   @Post('ledger')
   @RequireMenu('MENU_BREEDING', 'E')
   async saveLedger(@Body() body: Record<string, unknown>, @Req() req: any) {
-    if (scopedFeedMode().phase === 'ACTIVE') throw new ConflictException('旧饲料账写入已关闭，请刷新至按场记账页面');
+    if (!legacyAccess(req, 'E')) throw new ForbiddenException('需要旧饲料账登记经办资格');
     const items = Array.isArray(body?.items) ? body.items : body?.rows;
-    if (typeof body?.date !== 'string' || !body.date || !Array.isArray(items)) return { code: 400, msg: '缺少 date 或 items' };
-    const operator = String(req.user?.username ?? req.user?.sub ?? 'unknown');
-    return this.feedService.saveLedger(body.date, items, operator);
+    const date = feedBusinessDate(body?.date);
+    if (!Array.isArray(items) || !items.length) throw new BadRequestException('缺少旧账保存明细');
+    return this.feedService.saveLedger(date, items, actor(req));
   }
 
   @Get('ledger-range')
   async getLedgerRange(@Query('start') start: string, @Query('end') end: string, @Req() req: any) {
-    if (scopedFeedMode().phase === 'ACTIVE' && !req.dataScope?.isGlobal) throw new ForbiddenException('旧饲料账暂无可核验的场归属');
-    if (!start || !end) return { code: 400, msg: '缺少 start/end' };
-    return this.feedService.getLedgerRange(start, end);
+    if (!legacyAccess(req, 'V')) throw new ForbiddenException('旧饲料账仅向获权历史经办人开放');
+    const first = feedBusinessDate(start);
+    const last = feedBusinessDate(end);
+    if (last < first) throw new BadRequestException('截止日期不能早于起始日期');
+    return this.feedService.getLedgerRange(first, last);
   }
 
   /** GET /api/farm/feed/houses — 返回当前用户所属农场/场区的栋舍列表

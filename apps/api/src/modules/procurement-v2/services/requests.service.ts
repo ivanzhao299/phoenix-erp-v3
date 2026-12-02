@@ -1,3 +1,4 @@
+import { validateFeedPurchaseLines } from './feed-purchase-lines';
 import { procurementLineAmount } from './procurement-line-amount';
 import {
   Injectable, NotFoundException, ConflictException, BadRequestException,
@@ -116,7 +117,7 @@ export class RequestsService {
     reqItems: CreatePurchaseRequestDto['items'],
     defaults: { projectId?: string; projectCode?: string; projectName?: string },
   ): Promise<Prc2RequestItemEntity[]> {
-    // 先删旧行
+    await validateFeedPurchaseLines(mgr, reqItems);
     await mgr.delete(Prc2RequestItemEntity, { requestId: reqId });
 
     const entities = reqItems.map(it => {
@@ -401,10 +402,9 @@ export class RequestsService {
       }
 
       // 检查是否有明细行
-      const itemCount = await mgr.count(Prc2RequestItemEntity, { where: { requestId: id } });
-      if (itemCount === 0) {
-        throw new BadRequestException('采购申请至少需要一条明细行才能提交');
-      }
+      const lines = await mgr.find(Prc2RequestItemEntity, { where: { requestId: id } });
+      if (!lines.length) throw new BadRequestException('采购申请至少需要一条明细行才能提交');
+      await validateFeedPurchaseLines(mgr, lines, true);
 
       // ── 启动审批引擎 ────────────────────────────────────────────
       req.status = STATUS.PENDING_APPROVAL;

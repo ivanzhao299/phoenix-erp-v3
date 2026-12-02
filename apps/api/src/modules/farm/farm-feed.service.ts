@@ -4,6 +4,7 @@ import { EntityManager } from 'typeorm';
 import { OrgOwnershipService } from '../org/services/org-ownership.service';
 import { birdCount } from './daily-stock-policy';
 import { feedFarms, readFeedDay, writeFeedDay, type FeedWarehouseScope } from './scoped-feed-ledger';
+import { changeFeedControl, readFeedControl, requireFeedWrite } from './feed-cutover';
 import type { DataScopeContext } from '../org/services/data-scope.service';
 import { resolveHouseCapacity } from './house-capacity';
 
@@ -28,8 +29,16 @@ export class FarmFeedService {
     return feedFarms(this.em, scope);
   }
 
-  scopedDay(scope: DataScopeContext, input: Record<string, unknown>, warehouses: FeedWarehouseScope) {
-    return this.em.transaction('REPEATABLE READ', manager => readFeedDay(manager, scope, input, warehouses));
+  getControl() {
+    return readFeedControl(this.em);
+  }
+
+  changeControl(command: Record<string, unknown>, actor: string) {
+    return changeFeedControl(this.em, command, actor);
+  }
+
+  scopedDay(scope: DataScopeContext, input: Record<string, unknown>, warehouses: FeedWarehouseScope, editable: boolean) {
+    return this.em.transaction('REPEATABLE READ', manager => readFeedDay(manager, scope, input, warehouses, editable));
   }
 
   saveScopedDay(scope: DataScopeContext, input: Record<string, unknown>, operator: string, warehouses: FeedWarehouseScope) {
@@ -77,6 +86,7 @@ export class FarmFeedService {
   // ── 保存台账（单日全量 upsert） ───────────────────────────────────────────────
   async saveLedger(date: string, items: any[], operator: string) {
     return this.em.transaction(async manager => {
+      await requireFeedWrite(manager, date);
       for (const item of items) {
         const outboundDetail = item.outbound_detail ?? {};
         const outboundTotal  = Object.values(outboundDetail).reduce((s: number, v: any) => s + (Number(v) || 0), 0);

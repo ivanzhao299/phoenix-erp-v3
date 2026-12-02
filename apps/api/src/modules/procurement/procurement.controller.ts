@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Body, Param, UseGuards, Query, GoneException } from '@nestjs/common';
+import { Controller, Post, Get, Body, Param, UseGuards, GoneException, ServiceUnavailableException } from '@nestjs/common';
 import { ProcurementService } from './procurement.service';
 import { AuthGuard } from '@nestjs/passport';
 import { MenuGuard, RequireMenu } from '../../common/guards/menu.guard';
@@ -110,12 +110,11 @@ export class ProcurementController {
   // ─── 饲料耗料对账 ──────────────────────────────────────────────────────────
   @Get('feed-reconciliation')
   @RequireMenu('MENU_PRC2_DASHBOARD', 'V')
-  async getFeedReconciliation(
-    @Query('start_date') startDate: string,
-    @Query('end_date') endDate: string,
-    @Query('house_code') houseCode?: string,
-  ) {
-    return await this.procurementService.getFeedReconciliation(startDate, endDate, houseCode);
+  async getFeedReconciliation() {
+    throw new ServiceUnavailableException({
+      code: 'FEED_RECONCILIATION_UNAVAILABLE',
+      message: '饲料耗料对账暂不可用，采购收货与设备耗用口径待核',
+    });
   }
 
   // ─── 采购申请 ──────────────────────────────────────────────────────────────

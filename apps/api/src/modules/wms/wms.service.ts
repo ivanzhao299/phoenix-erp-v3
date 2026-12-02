@@ -468,7 +468,7 @@ export class WmsService {
     }
   }
 
-  private async assertActiveScopedDestination(body: any): Promise<void> {
+  private async assertActiveScopedDestination(body: any, manager = this.em): Promise<void> {
     const type = String(body?.destination_type || '').trim().toUpperCase();
     const code = resolveOutboundDestinationCode(body);
     if (type === 'OTHER') return;
@@ -494,9 +494,90 @@ export class WmsService {
         AND ($2::boolean OR shared_scope='GROUP' OR owner_company_code=ANY($3)) LIMIT 1`, params: [code, global, companies] },
     };
     const lookup = lookups[type];
-    if (!lookup || !(await this.em.query(lookup.sql, lookup.params)).length) {
+    if (!lookup || !(await manager.query(lookup.sql, lookup.params)).length) {
       throw new BadRequestException(`去向 ${type || '(空)'}:${code || '(空)'} 不存在、未启用或不在数据范围内`);
     }
+  }
+
+  private async lockFeedDestination(manager: EntityManager, order: any, companyCode: string) {
+    const houseCode = resolveOutboundDestinationCode(order);
+    const [farm] = await manager.query(`SELECT f.farm_code, f.company_code FROM brd_houses h
+      JOIN brd_farms f ON f.farm_code=h.farm_code
+      WHERE h.house_code=$1 AND h.status='ACTIVE' AND f.status='ACTIVE' FOR SHARE OF h,f`, [houseCode]);
+    if (!farm || farm.company_code !== companyCode ||
+        (order.destination_farm_code && order.destination_farm_code !== farm.farm_code)) {
+      throw new ConflictException('饲料发放的鸡舍与出库仓不属同公司，或鸡舍已变更归属');
+    }
+    await this.assertActiveScopedDestination(order, manager);
+    return farm.farm_code as string;
+  }
+
+  private async assertFeedReceiptScope(manager: EntityManager, order: any) {
+    const scope = this.cls.get<DataScopeContext | undefined>('dataScope');
+    if (scope?.isGlobal) return;
+    if (scope?.allowedCompanyCodes?.includes(order.company_code) ||
+        scope?.allowedFarmCodes?.includes(order.destination_farm_code)) return;
+    const [allowed] = await manager.query(`SELECT 1 FROM brd_farms f WHERE f.farm_code=$1 AND f.company_code=$2
+      AND ${OrgOwnershipService.FARM_SITE_SQL}=ANY($3::text[])`,
+      [order.destination_farm_code, order.company_code, scope?.allowedSiteCodes ?? []]);
+    if (!allowed) throw new ForbiddenException('无权查看该饲料发放原单');
+  }
+
+  private async feedOutboundReceipt(manager: EntityManager, order: any) {
+    const [header] = await manager.query(
+      'SELECT outbound_no,status,date::text,qty,destination_farm_code,feed_cancellation FROM wms_outbound WHERE outbound_no=$1',
+      [order.outbound_no],
+    );
+    const lines = await manager.query(`SELECT feed_material_code AS "materialCode",feed_unit AS unit,qty,actual_qty AS "actualQty"
+      FROM wms_outbound_items WHERE outbound_no=$1 ORDER BY id`, [order.outbound_no]);
+    const movements = await manager.query(`SELECT batch_no AS "batchNo", material_code AS "materialCode", unit,
+      -qty_change AS quantity, destination_code AS "houseCode"
+      FROM inv_ledger WHERE ref_no=$1 AND company_code=$2 AND warehouse_code=$3 AND
+        change_type='FEED_ISSUE' AND business_type='FEED_DISTRIBUTION' ORDER BY id`,
+      [order.outbound_no, order.company_code, order.warehouse_code]);
+    return { ...header, lines, movements, verified: Boolean(header.destination_farm_code) };
+  }
+
+  async getFeedOutboundReceipt(outboundNo: string, user: any) {
+    this.assertOutboundPermission('FEED_DISTRIBUTION', user, 'V');
+    return this.em.transaction('REPEATABLE READ', async manager => {
+      const [order] = await manager.query("SELECT * FROM wms_outbound WHERE outbound_no=$1 AND type='FEED_DISTRIBUTION'", [outboundNo]);
+      if (!order) throw new NotFoundException('饲料发放原单不存在');
+      await this.assertWritableWarehouse(order.warehouse_code, '饲料发放原单', manager);
+      await this.assertFeedReceiptScope(manager, order);
+      return { code: 200, data: await this.feedOutboundReceipt(manager, order) };
+    });
+  }
+
+  private feedQuantityMilli(value: unknown): number {
+    const text = typeof value === 'number' || typeof value === 'string' ? String(value) : '';
+    if (!/^\d{1,11}(\.\d{1,3})?$/.test(text)) {
+      throw new BadRequestException('饲料数量须为正数且最多三位小数');
+    }
+    const [whole, fraction = ''] = text.split('.');
+    return Number(whole) * 1000 + Number(fraction.padEnd(3, '0'));
+  }
+
+  private async lockFeedMaterial(manager: EntityManager, code: unknown, expectedUnit?: unknown) {
+    const [material] = await manager.query(`SELECT material_code,unit FROM mst_materials
+      WHERE material_code=$1 AND material_type='FEED_RAW' AND status='ACTIVE'
+        AND NULLIF(BTRIM(unit),'') IS NOT NULL FOR SHARE`, [code]);
+    if (!material || (expectedUnit != null && expectedUnit !== '' && expectedUnit !== material.unit)) {
+      throw new BadRequestException('饲料须选用已启用的原物料码及其库存基本单位');
+    }
+    return material as { material_code: string; unit: string };
+  }
+
+  private async assertFeedBatch(manager: EntityManager, batch: any, order: any) {
+    if (batch.item_type !== 'MATERIAL' || batch.material_type !== 'FEED_RAW' ||
+        batch.material_code !== order.material_code || batch.unit !== order.unit ||
+        batch.company_code !== order.company_code || batch.warehouse_code !== order.warehouse_code) {
+      throw new BadRequestException('饲料批次的原码、类型、基本单位或库存归属待核');
+    }
+    const [{ usable }] = await manager.query(`SELECT EXISTS (SELECT 1 FROM inv_batches b WHERE b.batch_no=$1
+      AND b.status='AVAILABLE' AND (b.expire_date IS NULL OR b.expire_date>=(clock_timestamp() AT TIME ZONE 'Asia/Singapore')::date)
+      AND NOT vet_egg_batch_held(b.batch_no) AND ${officialInventoryPredicate('b')}) AS usable`, [batch.batch_no]);
+    if (!usable) throw new BadRequestException('饲料批次不可用、已过期或正受隔离控制');
   }
 
   private itemIdentityLabel(item: { batch_no?: unknown; product_code?: unknown; sku_code?: unknown; material_code?: unknown }): string {
@@ -1563,6 +1644,10 @@ export class WmsService {
       : body?.header && Array.isArray(body?.items) ? [{ ...body.header, items: body.items }]
       : Array.isArray(body?.items) ? [body] : [];
     if (!documents.length) throw new BadRequestException('documents 必须至少包含一条出库单');
+    if (documents.some((doc: any) => String(doc?.type).toUpperCase() === 'FEED_DISTRIBUTION') &&
+        (documents.length !== 1 || !documents[0]?.items?.length)) {
+      throw new BadRequestException('饲料发放每次须提交一张含明细的单据');
+    }
     return this.em.transaction(async manager => {
       await lockTempProductionReferences(manager, documents.flatMap((doc: any) => [doc?.batch_no, ...(Array.isArray(doc?.items) ? doc.items.map((item: any) => item?.batch_no) : [])]));
       const created: any[] = [];
@@ -1571,19 +1656,49 @@ export class WmsService {
         if (!outboundNo) throw new BadRequestException(`第 ${index + 1} 张出库单 outbound_no 必填`);
         this.assertOutboundPermission(doc?.type, user, 'C');
         const lines = Array.isArray(doc?.items) ? doc.items : [doc];
-        const totalQty = lines.reduce((sum: number, line: any) => sum + (Number(line?.qty) || 0), 0);
+        const isFeed = String(doc.type).toUpperCase() === 'FEED_DISTRIBUTION';
+        const feedLines = isFeed ? lines.map((line: any, index: number) => {
+          const code = this.nonEmptyString(line?.material_code || line?.item || line?.product_code);
+          const milli = this.feedQuantityMilli(line.qty);
+          if (line.sku_code || (line.item_type && line.item_type !== 'MATERIAL') || !code || milli <= 0) {
+            throw new BadRequestException('第 ' + (index + 1) + ' 行须选择饲料原物料并填写正数数量');
+          }
+          return { code, unit: this.nonEmptyString(line?.unit), milli, batch: this.nonEmptyString(line?.batch_no) };
+        }) : [];
+        const totalQty = isFeed ? feedLines.reduce((sum: number, line: { milli: number }) => sum + line.milli, 0) / 1000 :
+          lines.reduce((sum: number, line: any) => sum + (Number(line?.qty) || 0), 0);
+        if (isFeed && totalQty >= 100000000000) throw new BadRequestException('饲料发放数量超过单据范围');
         const validationDoc = { ...doc, item: doc?.item || lines[0]?.item || lines[0]?.product_code || lines[0]?.sku_code || lines[0]?.material_code, qty: doc?.qty ?? totalQty };
         this.validateStandaloneOutbound(validationDoc);
         const warehouseCode = this.nonEmptyString(doc?.warehouse_code);
         await this.assertWritableWarehouse(warehouseCode, `出库单 ${outboundNo}`);
-        await this.assertActiveScopedDestination(doc);
-        const existing = await manager.query('SELECT outbound_no,status FROM wms_outbound WHERE outbound_no=$1 FOR UPDATE', [outboundNo]);
+        const storedFeedRequest = isFeed ? {
+          warehouseCode, requestedCompany: this.nonEmptyString(doc.company_code),
+          date: this.nonEmptyString(doc.date), house: resolveOutboundDestinationCode(doc),
+          remark: this.nonEmptyString(doc.remark), refNo: this.nonEmptyString(doc.ref_no),
+          expiryBatch: this.nonEmptyString(doc.expiry_batch_no), lines: feedLines,
+        } : null;
+        if (isFeed) await manager.query("SELECT pg_advisory_xact_lock(hashtextextended('feed-outbound:' || $1,0))", [outboundNo]);
+        const existing = await manager.query('SELECT * FROM wms_outbound WHERE outbound_no=$1 FOR UPDATE', [outboundNo]);
         if (existing.length) {
+          if (isFeed || existing[0].type === 'FEED_DISTRIBUTION') {
+            const original = existing[0];
+            await this.assertWritableWarehouse(original.warehouse_code, '出库原单', manager);
+            this.assertOutboundPermission(original.type, user, 'C');
+            if (original.type === 'FEED_DISTRIBUTION') await this.assertFeedReceiptScope(manager, original);
+            const [same] = await manager.query('SELECT feed_request=$2::jsonb AS matches FROM wms_outbound WHERE outbound_no=$1',
+              [outboundNo, JSON.stringify(storedFeedRequest)]);
+            if (!isFeed || !same?.matches) throw new ConflictException('相同出库单号已绑定不同的原单内容');
+            created.push({ ...await this.feedOutboundReceipt(manager, original), idempotent: true });
+            continue;
+          }
           if (String(existing[0].status).toUpperCase() !== 'PENDING') throw new BadRequestException(`出库单 ${outboundNo} 已存在且状态不可幂等创建`);
           created.push({ outbound_no: outboundNo, status: 'PENDING', idempotent: true });
           continue;
         }
         const companyCode = await this.lockWarehouseCompany(manager, warehouseCode!, doc?.company_code);
+        const destinationFarm = isFeed ? await this.lockFeedDestination(manager, doc, companyCode) : null;
+        if (!isFeed) await this.assertActiveScopedDestination(doc);
         const firstLine = lines[0];
         const headerSku = SkuPolicy.optionalCode(doc?.sku_code) ?? SkuPolicy.optionalCode(firstLine?.sku_code);
         const identity = await this.resolveInventoryItem(
@@ -1593,6 +1708,12 @@ export class WmsService {
           companyCode,
           this.outboundSkuUsage(doc?.type),
         );
+        const feedMaterials = new Map<string, { material_code: string; unit: string }>();
+        for (const line of [...feedLines].sort((a, b) => a.code.localeCompare(b.code))) {
+          const material = await this.lockFeedMaterial(manager, line.code, line.unit);
+          feedMaterials.set(material.material_code, material);
+        }
+        const mixedUnits = new Set([...feedMaterials.values()].map(material => material.unit)).size > 1;
         const expiryBatch = this.nonEmptyString(doc?.expiry_batch_no);
         if (expiryBatch) {
           if (documents.length !== 1 || lines.length !== 1 || lines[0].batch_no !== expiryBatch) {
@@ -1616,33 +1737,45 @@ export class WmsService {
         }
         const destinationCode = resolveOutboundDestinationCode(doc);
         const rows = await manager.query(
-          `INSERT INTO wms_outbound (outbound_no,date,type,warehouse_code,item,qty,status,destination_type,destination_code,store_code,operator,ref_no,order_no,remark,company_code,created_at,updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6::numeric,'PENDING',$7,$8,$9,$10,$11,$12,$13,$14,now(),now()) RETURNING *`,
+          `INSERT INTO wms_outbound (outbound_no,date,type,warehouse_code,item,qty,status,destination_type,destination_code,store_code,operator,ref_no,order_no,remark,company_code,created_at,updated_at,destination_farm_code,feed_request)
+           VALUES ($1,$2,$3,$4,$5,$6::numeric,'PENDING',$7,$8,$9,$10,$11,$12,$13,$14,now(),now(),$15,$16) RETURNING *`,
           [outboundNo, doc?.date || new Date().toISOString().slice(0, 10), String(doc?.type).toUpperCase(), warehouseCode,
-            identity.itemCode, totalQty, String(doc?.destination_type).toUpperCase(), destinationCode,
+            identity.itemCode, mixedUnits ? null : totalQty, String(doc?.destination_type).toUpperCase(), destinationCode,
             this.nonEmptyString(doc?.store_code) || 'ALL', String(user?.username || user?.userId || 'SYS'), this.nonEmptyString(doc?.ref_no),
-            this.nonEmptyString(doc?.order_no), this.nonEmptyString(doc?.remark), companyCode],
+            this.nonEmptyString(doc?.order_no), this.nonEmptyString(doc?.remark), companyCode,
+            destinationFarm, storedFeedRequest == null ? null : JSON.stringify(storedFeedRequest)],
         );
-        for (const line of lines) {
+        for (const [index, line] of lines.entries()) {
           const lineQty = Number(line?.qty);
           if (!Number.isFinite(lineQty) || lineQty <= 0) throw new BadRequestException(`出库单 ${outboundNo} 明细数量必须大于 0`);
           const lineSku = SkuPolicy.optionalCode(line?.sku_code);
           const lineIdentity = await this.resolveInventoryItem(manager, lineSku ?? this.nonEmptyString(line?.item || line?.product_code || line?.material_code), lineSku ? 'SKU' : this.nonEmptyString(line?.item_type), companyCode, this.outboundSkuUsage(doc?.type));
+          const feedLine = feedLines[index];
+          const feed = feedLine ? feedMaterials.get(feedLine.code) : null;
+          if (feed && (lineIdentity.itemType !== 'MATERIAL' || lineIdentity.materialCode !== feed.material_code)) {
+            throw new BadRequestException('饲料行的选择码与原物料码不一致');
+          }
+          if (feed && feedLine.batch) {
+            // Creation only checks the selection. Confirmation owns the inventory locks.
+            const [batch] = await manager.query('SELECT * FROM inv_batches WHERE batch_no=$1', [feedLine.batch]);
+            if (!batch) throw new BadRequestException('所选饲料批次不存在');
+            await this.assertFeedBatch(manager, batch, { ...feed, company_code: companyCode, warehouse_code: warehouseCode });
+          }
           const quantitySnapshot = await resolveQuantity(manager, { qty: lineQty, skuCode: lineIdentity.skuCode ?? undefined, quantityBasis: line.quantityBasis });
           await manager.query(
-            `INSERT INTO wms_outbound_items (outbound_no,product_code,batch_no,qty,actual_qty,quantity_snapshot)
-             VALUES ($1,$2,$3,$4::numeric,0,$5::jsonb)`,
-            [outboundNo, lineIdentity.skuCode || lineIdentity.materialCode || lineIdentity.productCode, this.nonEmptyString(line?.batch_no), lineQty, quantitySnapshot == null ? null : JSON.stringify(quantitySnapshot)],
+            `INSERT INTO wms_outbound_items (outbound_no,product_code,batch_no,qty,actual_qty,quantity_snapshot,feed_material_code,feed_unit)
+             VALUES ($1,$2,$3,$4::numeric,0,$5::jsonb,$6,$7)`,
+            [outboundNo, lineIdentity.skuCode || lineIdentity.materialCode || lineIdentity.productCode, this.nonEmptyString(line?.batch_no), lineQty, quantitySnapshot == null ? null : JSON.stringify(quantitySnapshot), feed?.material_code ?? null, feed?.unit ?? null],
           );
         }
-        created.push({ ...rows[0], idempotent: false });
+        created.push({ ...(isFeed ? await this.feedOutboundReceipt(manager, rows[0]) : rows[0]), idempotent: false });
       }
       return { code: 200, msg: '批量出库单创建成功', data: created };
     });
   }
 
   /** 批量确认独立出库；复用单据确认的扣库存与流水逻辑。 */
-  async confirmBatchStandaloneOutbound(body: any, user: any) {
+  async confirmBatchStandaloneOutbound(body: any, user: any, managerOverride?: EntityManager) {
     const documents = Array.isArray(body?.documents) ? body.documents
       : Array.isArray(body?.orders) ? body.orders
       : body?.header && Array.isArray(body?.items) ? [{ ...body.header, items: body.items }]
@@ -1650,7 +1783,7 @@ export class WmsService {
     const outboundNos = documents.map((doc: any) => this.nonEmptyString(doc?.outbound_no || doc)).filter(Boolean) as string[];
     if (!outboundNos.length) throw new BadRequestException('documents 必须至少包含一条出库确认');
     if (new Set(outboundNos).size !== outboundNos.length) throw new BadRequestException('批量确认中 outbound_no 不得重复');
-    return this.em.transaction(async manager => {
+    const execute = async (manager: EntityManager) => {
       const results: any[] = [];
       for (const outboundNo of outboundNos) {
         const [order] = await manager.query(
@@ -1660,16 +1793,21 @@ export class WmsService {
         if (!order) throw new BadRequestException(`出库单 ${outboundNo} 不存在`);
         this.assertOutboundPermission(order.type, user, 'E');
         const status = String(order.status || 'PENDING').toUpperCase();
+        await this.assertWritableWarehouse(order.warehouse_code, '出库原单 ' + outboundNo, manager);
         if (status === 'DONE') {
-          results.push({ code: 200, idempotent: true, data: { outbound_no: outboundNo, status: 'DONE' } });
+          if (order.type === 'FEED_DISTRIBUTION') {
+            await this.assertFeedReceiptScope(manager, order);
+            results.push({ code: 200, idempotent: true, data: await this.feedOutboundReceipt(manager, order) });
+          } else {
+            results.push({ code: 200, idempotent: true, data: { outbound_no: outboundNo, status: 'DONE' } });
+          }
           continue;
         }
         if (!['PENDING', 'PICKING'].includes(status)) {
           throw new BadRequestException(`出库单 ${outboundNo} 当前状态 ${status} 不允许确认`);
         }
-        await this.assertWritableWarehouse(order.warehouse_code, `出库单 ${outboundNo}`);
         const lines = await manager.query(
-          `SELECT id, product_code, batch_no, qty, quantity_snapshot FROM wms_outbound_items WHERE outbound_no = $1 ORDER BY id ASC FOR UPDATE`,
+          `SELECT id, product_code, batch_no, qty, quantity_snapshot, feed_material_code, feed_unit FROM wms_outbound_items WHERE outbound_no = $1 ORDER BY id ASC FOR UPDATE`,
           [outboundNo],
         );
         if (!lines.length) {
@@ -1677,6 +1815,12 @@ export class WmsService {
           continue;
         }
         order.company_code = await this.lockWarehouseCompany(manager, order.warehouse_code, order.company_code);
+        const isFeed = order.type === 'FEED_DISTRIBUTION';
+        if (isFeed) {
+          if (outboundNos.length !== 1) throw new BadRequestException('请逐张确认饲料发放单，单内明细会一起过账');
+          if (!order.destination_farm_code) throw new ConflictException('历史饲料单缺少已核场归属，请取消后按原凭据重开');
+          await this.lockFeedDestination(manager, order, order.company_code);
+        }
         await lockQuantityPools(manager,lines.map((line: any) => ({ company: order.company_code, warehouses: [order.warehouse_code], snapshot: line.quantity_snapshot })));
         let totalQty = 0;
         for (const line of lines.sort((a: any,b: any) => String(a.product_code).localeCompare(String(b.product_code)) || String(a.batch_no).localeCompare(String(b.batch_no)) || Number(a.id)-Number(b.id))) {
@@ -1685,6 +1829,13 @@ export class WmsService {
           if (line.quantity_snapshot && line.product_code!==line.quantity_snapshot.skuCode) throw new BadRequestException('出库明细 SKU 与服务器计量记录不一致');
           const lineIdentity = await this.resolveInventoryItem(manager, line.product_code, line.quantity_snapshot ? 'SKU' : null, order.company_code, this.outboundSkuUsage(order.type));
           const lineOrder = { ...order, item: line.product_code, item_type: lineIdentity.itemType, qty, batch_no: line.batch_no, quantity_snapshot: line.quantity_snapshot };
+          if (isFeed) {
+            if (!line.feed_material_code || !line.feed_unit || line.product_code !== line.feed_material_code || line.quantity_snapshot) {
+              throw new ConflictException('历史出库行缺少有效的原物料和单位快照，请按凭据核对');
+            }
+            const feed = await this.lockFeedMaterial(manager, line.feed_material_code, line.feed_unit);
+            Object.assign(lineOrder, { material_code: feed.material_code, material_type: 'FEED_RAW', unit: feed.unit });
+          }
           if (line.quantity_snapshot) await SkuPolicy.requireUsable(manager,line.quantity_snapshot.skuCode,this.outboundSkuUsage(order.type),order.company_code);
           if (line.quantity_snapshot) await lockQuantityPools(manager,[{ company: order.company_code, warehouses: [order.warehouse_code], snapshot: line.quantity_snapshot }]);
           const batchNo = this.nonEmptyString(line.batch_no);
@@ -1696,22 +1847,53 @@ export class WmsService {
             );
             if (!batch) throw new BadRequestException(`库存批次 ${batchNo} 不存在`);
             if (line.quantity_snapshot) assertBatchPool(batch,line.quantity_snapshot);
+            if (isFeed) await this.assertFeedBatch(manager, batch, lineOrder);
             if (batch.warehouse_code !== order.warehouse_code) throw new BadRequestException(`库存批次 ${batchNo} 与出库仓库不一致`);
             await this.deductOutboundBatch(manager, batch, qty, outboundNo, lineOrder, user, 'DONE');
           } else {
             await this.deductStandaloneOutboundByItem(manager, String(line.product_code || ''), qty, outboundNo, lineOrder, user);
           }
           await manager.query(`UPDATE wms_outbound_items SET actual_qty = $1::numeric WHERE id = $2`, [qty, line.id]);
-          totalQty += qty;
+          totalQty += isFeed ? this.feedQuantityMilli(qty) : qty;
         }
-        await manager.query(`UPDATE wms_outbound SET status = 'DONE', qty = $1::numeric, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [totalQty, order.id]);
-        results.push({ code: 200, msg: '出库确认成功，库存与台账已同步扣减', data: { outbound_no: outboundNo, status: 'DONE', qty: totalQty } });
+        if (isFeed) totalQty /= 1000;
+        const headerQty = isFeed && new Set(lines.map((line: any) => line.feed_unit)).size > 1 ? null : totalQty;
+        await manager.query(`UPDATE wms_outbound SET status = 'DONE', qty = $1::numeric, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [headerQty, order.id]);
+        results.push({ code: 200, msg: '出库确认成功，库存与台账已同步扣减', data: isFeed ? await this.feedOutboundReceipt(manager, order) : { outbound_no: outboundNo, status: 'DONE', qty: headerQty } });
       }
       return { code: 200, msg: '批量出库确认成功', data: results };
+    };
+    return managerOverride ? execute(managerOverride) : this.em.transaction(execute);
+  }
+
+  async cancelFeedOutbound(outboundNo: string, reason: unknown, user: any) {
+    if (typeof reason !== 'string' || !reason.trim() || reason.length > 500) {
+      throw new BadRequestException('取消饲料发放须填写原因');
+    }
+    return this.em.transaction(async manager => {
+      const [order] = await manager.query("SELECT * FROM wms_outbound WHERE outbound_no=$1 AND type='FEED_DISTRIBUTION' FOR UPDATE", [outboundNo]);
+      if (!order) throw new NotFoundException('饲料发放单不存在');
+      this.assertOutboundPermission(order.type, user, 'D');
+      await this.assertWritableWarehouse(order.warehouse_code, '饲料发放原单', manager);
+      await this.assertFeedReceiptScope(manager, order);
+      if (order.status === 'CANCELLED' && order.feed_cancellation) {
+        return { code: 200, data: { outbound_no: outboundNo, status: order.status } };
+      }
+      if (order.status !== 'PENDING') throw new ConflictException('当前出库单不能取消，请先核对原回执');
+      const operator = user?.userId ?? user?.id ?? user?.sub;
+      if (operator == null || user?.impersonatedBy) throw new ForbiddenException('须使用实名经办账号');
+      await manager.query(`UPDATE wms_outbound SET status='CANCELLED',updated_at=clock_timestamp(),
+        feed_cancellation=jsonb_build_object('reason',$2::text,'operator',$3::text,'time',clock_timestamp())
+        WHERE outbound_no=$1`, [outboundNo, reason.trim(), String(operator)]);
+      return { code: 200, data: { outbound_no: outboundNo, status: 'CANCELLED' } };
     });
   }
 
   async createStandaloneOutbound(body: any, user: any) {
+    if (String(body?.type).toUpperCase() === 'FEED_DISTRIBUTION') {
+      const result = await this.createBatchStandaloneOutbound({ documents: [{ ...body, items: [body] }] }, user);
+      return { code: 200, msg: '饲料发放草稿已受理', data: result.data[0] };
+    }
     this.assertOutboundPermission(body?.type, user, 'C');
     this.validateStandaloneOutbound(body);
     const warehouseCode = this.nonEmptyString(body?.warehouse_code);
@@ -1990,6 +2172,9 @@ export class WmsService {
       }
 
       const merged = { ...existing, ...body, outbound_no: normalizedNo };
+      if ([existing.type, String(merged.type).toUpperCase()].includes('FEED_DISTRIBUTION')) {
+        throw new ConflictException('饲料发放草稿须保留原单，取消后按原凭据重开');
+      }
       await lockTempProductionReferences(manager, [existing.batch_no, merged.batch_no]);
       this.assertOutboundPermission(existing.type, user, 'E');
       this.assertOutboundPermission(merged.type, user, 'E');
@@ -2111,6 +2296,9 @@ export class WmsService {
         [itemCode],
       );
       if (material) {
+        if (material.material_type === 'FEED_RAW' && !material.unit?.trim()) {
+          throw new BadRequestException('饲料缺少库存基本单位，请到物料档案核定');
+        }
         return {
           itemCode: material.material_code,
           itemName: material.material_name,
@@ -2147,7 +2335,7 @@ export class WmsService {
     throw new BadRequestException(`库存品目 ${itemCode} 不存在、已停用或不在生效期`);
   }
 
-  async confirmStandaloneOutbound(outboundNo: string, user: any, managerOverride?: EntityManager) {
+  async confirmStandaloneOutbound(outboundNo: string, user: any, managerOverride?: EntityManager): Promise<any> {
     const normalizedNo = this.nonEmptyString(outboundNo);
     if (!normalizedNo) throw new BadRequestException('outbound_no 必填');
 
@@ -2158,7 +2346,7 @@ export class WmsService {
                 batch_no, qty, quantity_snapshot, destination_type, destination_code,
                 destination_house_code, destination_customer_code,
                 destination_warehouse_code, destination_store_code,
-                department_code, project_code, receiver_username, purpose_code
+                department_code, project_code, receiver_username, purpose_code, destination_farm_code
            FROM wms_outbound
           WHERE outbound_no = $1
           FOR UPDATE`,
@@ -2170,6 +2358,16 @@ export class WmsService {
 
       const order = rows[0];
       this.assertOutboundPermission(order.type, user, 'E');
+      if (order.type === 'FEED_DISTRIBUTION') {
+        await this.assertWritableWarehouse(order.warehouse_code, '出库原单 ' + normalizedNo, manager);
+        if (order.status === 'DONE') {
+          await this.assertFeedReceiptScope(manager, order);
+          return { code: 200, idempotent: true, data: await this.feedOutboundReceipt(manager, order) };
+        }
+        if (managerOverride) throw new ConflictException('历史饲料草稿没有逐行快照，请按原凭据重开');
+        const result = await this.confirmBatchStandaloneOutbound({ documents: [normalizedNo] }, user, manager);
+        return result.data[0];
+      }
       this.validateStandaloneOutbound(order);
       const status = String(order.status || 'PENDING').toUpperCase();
       await this.assertWritableWarehouse(order.warehouse_code, `出库单 ${normalizedNo}`);
@@ -2261,22 +2459,26 @@ export class WmsService {
     user: any,
   ): Promise<void> {
     if (!order.quantity_snapshot && !['SKU', 'MATERIAL'].includes(order.item_type)) throw new BadRequestException('历史出库缺少明确品目类型，请先核实');
+    const isFeed = order.type === 'FEED_DISTRIBUTION';
     const column = order.item_type === 'MATERIAL' ? 'material_code' : 'sku_code';
     const batches = order.quantity_snapshot
       ? await sharedBatches(manager, order.company_code, [order.warehouse_code], order.quantity_snapshot)
       : await manager.query(`SELECT * FROM inv_batches WHERE ${column}=$1 AND warehouse_code=$2
           AND company_code=(SELECT company_code FROM wms_warehouses WHERE warehouse_code=$2)
           AND COALESCE(qty_available,qty,0)>0 AND status='AVAILABLE' AND NOT vet_egg_batch_held(inv_batches.batch_no) AND ${officialInventoryPredicate('inv_batches')}
-          AND (expire_date IS NULL OR expire_date>=CURRENT_DATE)
-          ORDER BY expire_date NULLS LAST,created_at,batch_no FOR UPDATE`, [itemCode, order.warehouse_code]);
+          AND (expire_date IS NULL OR expire_date>=CASE WHEN $3::text IS NULL THEN CURRENT_DATE
+            ELSE (clock_timestamp() AT TIME ZONE 'Asia/Singapore')::date END)
+          AND ($3::text IS NULL OR (unit=$3 AND item_type='MATERIAL' AND material_type='FEED_RAW'))
+          ORDER BY expire_date NULLS LAST,created_at,batch_no FOR UPDATE`, [itemCode, order.warehouse_code, isFeed ? order.unit : null]);
 
-    let remaining = qty;
+    let remaining = isFeed ? this.feedQuantityMilli(qty) : qty;
     for (const batch of batches) {
       if (remaining <= 0) break;
       if (!await this.canUseDefectSaleBatch(manager, batch, { ...order, type: order.type || 'SALE' })) continue;
       const available = Number(batch.qty_available ?? batch.qty) || 0;
       if (available <= 0) continue;
-      const deductQty = Math.min(remaining, available);
+      if (isFeed) await this.assertFeedBatch(manager, batch, order);
+      const deductQty = isFeed ? Math.min(remaining, this.feedQuantityMilli(available)) / 1000 : Math.min(remaining, available);
       await this.deductOutboundBatch(
         manager,
         batch,
@@ -2286,7 +2488,7 @@ export class WmsService {
         user,
         'DONE',
       );
-      remaining -= deductQty;
+      remaining -= isFeed ? this.feedQuantityMilli(deductQty) : deductQty;
     }
     if (remaining > 0) {
       throw new BadRequestException(`库存不足：${itemCode} 仍缺 ${remaining}`);

@@ -226,7 +226,7 @@ describe('WmsService inventory read queries', () => {
     const insertLine = (manager.query.mock.calls as any[][]).find(call => String(call[0]).includes('INSERT INTO wms_outbound_items'));
     expect(insertLine).toBeTruthy();
     // 物料行走 material_code 身份，绝不因空串 sku_code 被当成 SKU 校验。
-    expect(insertLine![1]).toEqual(['WO-MAT-EMPTY-SKU', 'MAT-VET-NDV', null, 10, null]);
+    expect(insertLine![1]).toEqual(['WO-MAT-EMPTY-SKU', 'MAT-VET-NDV', null, 10, null, null, null]);
   });
 
   it('uses qty_available fallback and projects warehouse display name when reading visible inventory batches', async () => {

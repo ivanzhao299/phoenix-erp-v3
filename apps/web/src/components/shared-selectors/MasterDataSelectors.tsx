@@ -615,10 +615,10 @@ export function MaterialSelector(p: BaseProps) {
 }
 
 // ── WMS 统一品目（物料 + 产成品 SKU）─────────────────────────────────────────
-export function InventoryItemSelector(p: BaseProps & { itemType?: string }) {
+export function InventoryItemSelector(p: BaseProps & { itemType?: string; feedOnly?: boolean }) {
   const { t } = useLanguage();
   const [identities, setIdentities] = useState<Array<{ itemType: string; itemCode: string }>>([]);
-  const { itemType, ...base } = p;
+  const { itemType, feedOnly, ...base } = p;
   const matches = identities.filter(r => r.itemCode === p.value);
   const resolvedType = itemType || (matches.length === 1 ? matches[0].itemType : '');
   const ambiguous = !!p.value && !itemType && matches.length > 1;
@@ -627,7 +627,8 @@ export function InventoryItemSelector(p: BaseProps & { itemType?: string }) {
     onPick={option => p.onPick?.(option ? { ...option, value: option.raw.itemCode } : null)}
     placeholder={ambiguous ? '同码存在多个类型，请重新明确选择物料或 SKU' : p.placeholder ?? t('ui.请选择库存品目','请选择物料或产成品 SKU')}
     loader={async () => {
-      const rows = await requestLookup('/lookup/inventory-items');
+      const all = await requestLookup('/lookup/inventory-items');
+      const rows = feedOnly ? all.filter(r => r.itemType === 'MATERIAL' && r.materialType === 'FEED_RAW' && String(r.unit ?? '').trim()) : all;
       setIdentities(rows.map(r => ({ itemType: r.itemType, itemCode: r.itemCode })));
       return rows.map((r: any) => ({
         value: `${r.itemType}:${r.itemCode}`,

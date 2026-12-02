@@ -53,6 +53,10 @@ services:
       db:
         condition: service_healthy
     environment:
+      FARM_FEED_SCOPED_WRITES: ${FARM_FEED_SCOPED_WRITES:-}
+      FARM_FEED_HISTORY_READERS: ${FARM_FEED_HISTORY_READERS:-}
+      FARM_FEED_HISTORY_WRITERS: ${FARM_FEED_HISTORY_WRITERS:-}
+      FARM_FEED_CUTOVER_OPERATORS: ${FARM_FEED_CUTOVER_OPERATORS:-}
       NODE_ENV: ${NODE_ENV:-production}
       # 512m 容器内为只读全量财务对齐保留受控堆空间，同时给 native/RSS 留余量。
       NODE_OPTIONS: ${API_NODE_OPTIONS:---max-old-space-size=320}

@@ -1,5 +1,5 @@
 "use client";
-import { useState, useCallback, useEffect, useMemo } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { usePathname } from "next/navigation";
 import { flockBusinessToday } from '@/components/flock-lifecycle-form';
 import { crudApi } from "@/lib/api-client";
@@ -94,6 +94,10 @@ export default function OutboundPage() {
   const canCreateAny = canCreateInout || canCreateIssue;
   const canEditAny = canEditInout || canEditIssue;
   const [expiryError, setExpiryError] = useState("");
+  const feedRequestNo = useRef('');
+  const [canInspectReceipt, setCanInspectReceipt] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [cancelReason, setCancelReason] = useState('');
   const [drawerOpen,   setDrawerOpen]   = useState(false);
   const [editing,      setEditing]      = useState<Row | null>(null);
   const [saving,       setSaving]       = useState(false);
@@ -235,10 +239,13 @@ export default function OutboundPage() {
     const type = requestedType ? allowedBatchTypes.find(value => value === requestedType) : allowedBatchTypes[0];
     if (!type) return;
     setEditing(null);
+    feedRequestNo.current = '';
+    setCanInspectReceipt(false);
+    setSubmitError('');
     setBatchHeader({ date: flockBusinessToday(), type, warehouse_code: siteCode ?? "", destination_type: OUTBOUND_DESTINATIONS[type]?.[0] ?? "" });
     setBatchItems([newBatchLine()]);
     setDrawerOpen(true);
-  }, [canCreateCurrent, allowedBatchTypes, siteCode, setBatchHeader, setBatchItems]);
+  }, [canCreateCurrent, allowedBatchTypes, siteCode, setBatchHeader, setBatchItems, setSubmitError, setCanInspectReceipt]);
   const openNew = useCallback(() => openNewWithType(), [openNewWithType]);
   useEffect(() => {
     const url = new URL(location.href);
@@ -326,21 +333,50 @@ export default function OutboundPage() {
     setSaving(true);
     try {
       const stamp = Date.now().toString().slice(-8);
-      const outboundNo = String(batchHeader.outbound_no || `WO-${stamp}`);
+      const feed = batchHeader.type === 'FEED_DISTRIBUTION';
+      if (feed && !feedRequestNo.current) feedRequestNo.current = String(batchHeader.outbound_no || 'WO-FEED-' + crypto.randomUUID());
+      const outboundNo = feed ? feedRequestNo.current : String(batchHeader.outbound_no || `WO-${stamp}`);
+      setSubmitError('');
       const items = batchItems.map(({ _key, ...item }) => omitEmptyIdentityFields({ ...item, item: item.item || item.product_code || item.sku_code || item.material_code }));
       await apiRequest("/outbound/batch", { method: "POST", body: JSON.stringify({ documents: [{ ...batchHeader, outbound_no: outboundNo, status: "PENDING", operator: currentOperator, ...(siteCode ? { site_code: siteCode } : {}), items }] }) });
+      feedRequestNo.current = '';
+      setCanInspectReceipt(false);
       setDrawerOpen(false); refresh();
+    } catch (error) {
+      setCanInspectReceipt(Boolean(feedRequestNo.current));
+      setSubmitError((error instanceof Error ? error.message : '提交失败') +
+        (feedRequestNo.current ? '。请先在出库列表按单号核对或使用同一单号重试：' + feedRequestNo.current : ''));
     } finally { setSaving(false); }
-  }, [batchHeader, batchItems, batchPolicy, currentOperator, refresh, siteCode]);
+  }, [batchHeader, batchItems, batchPolicy, currentOperator, refresh, siteCode, setSubmitError, setCanInspectReceipt]);
+
+  const inspectFeedReceipt = async () => {
+    if (!feedRequestNo.current) return;
+    try {
+      const result = await apiRequest<{ data: { outbound_no: string; status: string } }>(
+        '/outbound/feed/' + encodeURIComponent(feedRequestNo.current) + '/receipt',
+      );
+      setSubmitError('原单 ' + result.data.outbound_no + ' 的状态为 ' + (STATUS_BADGE[result.data.status]?.label ?? result.data.status));
+      refresh();
+    } catch (error) {
+      setSubmitError('回执暂不可核对。请保留同一单号 ' + feedRequestNo.current + '。' + (error instanceof Error ? error.message : ''));
+    }
+  };
 
   const handleDelete = (row: Row) => {
     if (!canDeleteType(row.type)) return;
     setDeleteTarget(row);
+    setCancelReason('');
     setConfirmOpen(true);
   };
   const confirmDelete = async () => {
     if (!deleteTarget?.id) return;
-    await crudApi.delete(TABLE, deleteTarget.id as number);
+    if (deleteTarget.type === 'FEED_DISTRIBUTION') {
+      await apiRequest('/outbound/feed/' + encodeURIComponent(String(deleteTarget.outbound_no)) + '/cancel', {
+        method: 'POST', body: JSON.stringify({ reason: cancelReason }),
+      });
+    } else {
+      await crudApi.delete(TABLE, deleteTarget.id as number);
+    }
     setConfirmOpen(false); refresh();
   };
 
@@ -393,9 +429,9 @@ export default function OutboundPage() {
               {confirmingNo === String(row.outbound_no) ? t("common.processing", "处理中") : t("ui.确认出库", "确认出库")}
             </button>
           )}
-          {canEditType(row.type) && String(row.status) !== "DONE" && <button type="button" style={actionPill("default")} onClick={() => openEdit(row)}>{t("common.edit", "编辑")}</button>}
+          {canEditType(row.type) && row.type !== "FEED_DISTRIBUTION" && String(row.status) !== "DONE" && <button type="button" style={actionPill("default")} onClick={() => openEdit(row)}>{t("common.edit", "编辑")}</button>}
           {canDeleteType(row.type) && String(row.status) === "PENDING" && (
-            <button type="button" style={actionPill("danger")} onClick={() => handleDelete(row)}>{t("common.delete", "删除")}</button>
+            <button type="button" style={actionPill("danger")} onClick={() => handleDelete(row)}>{row.type === "FEED_DISTRIBUTION" ? "取消发放" : t("common.delete", "删除")}</button>
           )}
         </div>
       )
@@ -447,8 +483,16 @@ export default function OutboundPage() {
         {editing ? <CrudForm transformValues={resetOutboundDestination} fields={FIELDS} batchRefreshKey={refreshKey} initialValues={{ ...(editing ?? {}), operator: currentOperator }} onSubmit={handleSave} onCancel={closeDrawer} loading={saving} /> : <BatchDocumentEditor kind="outbound" policy={batchPolicy} header={batchHeader} setHeader={setBatchHeader} items={batchItems} setItems={setBatchItems} onSubmit={handleBatchSave} onCancel={closeDrawer} loading={saving} />}
       </RightDrawer>
 
+      {submitError && <p role="alert">{submitError}
+        {canInspectReceipt && <button type="button" onClick={() => { void inspectFeedReceipt(); }}>查询原单回执</button>}
+      </p>}
+      {confirmOpen && deleteTarget?.type === 'FEED_DISTRIBUTION' ? <div role="dialog" aria-label="取消饲料发放">
+        <label>取消原因<input value={cancelReason} maxLength={500} onChange={event => setCancelReason(event.target.value)} /></label>
+        <button type="button" onClick={() => setConfirmOpen(false)}>返回</button>
+        <button type="button" disabled={!cancelReason.trim()} onClick={() => { void confirmDelete().catch(error => setSubmitError(String(error.message))); }}>确认取消</button>
+      </div> :
       <ConfirmDialog open={confirmOpen} title={t("ui.确认删除", "确认删除")} message={t("ui.删除后不可恢复确认继续", "删除后不可恢复，确认继续？")}
-        onConfirm={confirmDelete} onCancel={() => setConfirmOpen(false)} />
+        onConfirm={confirmDelete} onCancel={() => setConfirmOpen(false)} /> }
     </div>
   );
 }
