@@ -12,3 +12,8 @@ binding=$(docker port "$container" 5432/tcp)
 export EGG_DAILY_PG_PORT="${binding##*:}"
 export EGG_DAILY_POSTING_PORT="$EGG_DAILY_PG_PORT"
 ./node_modules/.bin/jest --runInBand --runTestsByPath src/modules/wms/egg-daily.pg.spec.ts src/modules/wms/egg-daily-inbound.pg.spec.ts
+
+docker exec "$container" createdb -U postgres installments_fixture
+OFFICIAL_INVENTORY_PG_URL="postgresql://postgres@127.0.0.1:$EGG_DAILY_PG_PORT/installments_fixture" \
+  ./node_modules/.bin/jest --runInBand --runTestsByPath src/modules/sales-v2/services/production-inbound-documents.pg.spec.ts \
+  -t 'includes committed formal installments'

@@ -78,12 +78,12 @@ pnpm typecheck:api
 pnpm typecheck:web
 ```
 
-PostgreSQL 集成脚本新建回环地址上的临时 PostgreSQL 18，仅操作该次运行的测试库，结束后清理。一个套件验证真实生产入库服务和幂等，另一个验证截止、权限、历史及迁移。另有两张样表及浏览器 DOM 交互回归。
+PostgreSQL 集成脚本新建回环地址上的临时 PostgreSQL 18，仅操作该次运行的测试库，结束后清理。覆盖日产蛋直接入库、正式分次入库原服务及幂等，以及截止、权限、历史和迁移。另有两张样表及浏览器 DOM 交互回归。
 
 测试环境发布采用项目已有的受控 Compose/TypeORM 流程。Compose 已启用 PostgreSQL 的 `track_commit_timestamp`。现有测试库在维护窗口重启数据库后，用 `SHOW track_commit_timestamp` 核对为 `on`，再执行迁移、启用页面和验证上表。独立管理的数据库需要使用其对应的数据库启动设置。已经用初版提交 `5ea50881b` 做过本地验收的测试库，可以用该提交的迁移执行器回退旧日报迁移后升级，或在新测试库执行完整迁移。不需要设置仓库日结授权或人工录入期初。日常运维关注新迁移耗时、生产入库提交耗时、报表查询时延及页面异常；目标测试环境可用现场数据验证查询规模和纸张版式。回退先恢复旧页面与 API，优先保留派生表；测试库确需 down 时先备份，down 会删除本功能的历史快照，原生产和库存单据保留。
 
 ### 本次验证记录
 
-在隔离 PostgreSQL 18 上验证生产入库原服务、原单幂等、跨场隔离、同源调拨和其他商品排除、仓归属后补、部分仓零档、实物流出、预留、事务回滚、截止前后与迁移回退。两张样表逐列回算、次日冲销单列和折提结果写入单元测试。Web DOM 用例验证切场和带版本的批次钻取，Chromium 用例验证打印模式下表格可见、按钮隐藏。12 月 2 日独立验收通过 21 项自动化用例。包括 PostgreSQL 集成 13 项、统计规则 6 项、Web DOM 1 项和 Chromium 打印 1 项。全新 PostgreSQL 18 测试库也已通过仓库完整 SQL 与 TypeORM 迁移链。API 与 Web 均完成 TypeScript 检查及应用构建，新功能文件通过 ESLint。完整生产规模、真实打印机出纸和两场现场账号联调留给目标测试环境。
+在隔离 PostgreSQL 18 上验证生产入库原服务、原单幂等、跨场隔离、同源调拨和其他商品排除、仓归属后补、部分仓零档、实物流出、预留、事务回滚、截止前后与迁移回退。两张样表逐列回算、次日冲销单列和折提结果写入单元测试。Web DOM 用例验证切场和带版本的批次钻取，Chromium 用例验证打印模式下表格可见、按钮隐藏。12 月 2 日独立验收通过 22 项自动化用例。包括 PostgreSQL 集成 14 项、统计规则 6 项、Web DOM 1 项和 Chromium 打印 1 项。全新 PostgreSQL 18 测试库也已通过仓库完整 SQL 与 TypeORM 迁移链。API 与 Web 均完成 TypeScript 检查及应用构建，新功能文件通过 ESLint。完整生产规模、真实打印机出纸和两场现场账号联调留给目标测试环境。
 
 代码入口可从[生产入库服务](../apps/api/src/modules/sales-v2/services/production-inbound.service.ts)、[正式分次入库服务](../apps/api/src/modules/sales-v2/services/production-inbound-documents.service.ts)、[报表迁移](../apps/api/src/database/migrations/1796130000000-EggInventoryDaily.ts)、[统计规则](../apps/api/src/modules/wms/egg-daily-report.ts)、[查询与权限](../apps/api/src/modules/wms/egg-daily.service.ts)、[报表页面](../apps/web/src/app/%28admin%29/warehouse/egg-daily/page.tsx)和[数据库验收脚本](../scripts/test-egg-daily-pg.sh)核对。
