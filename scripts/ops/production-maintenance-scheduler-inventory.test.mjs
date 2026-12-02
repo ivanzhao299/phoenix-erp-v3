@@ -92,8 +92,8 @@ test('diagnosis retains exact scheduler rejection and stable-read safeguards',()
  assert.match(reader,/if\(source==='SYSTEMD_FRAGMENT'&&stat\.isSymbolicLink\(\)\)/);
  assert.match(reader,/stat\.ino!==after\.ino\|\|stat\.mtimeMs!==after\.mtimeMs\|\|stat\.size!==after\.size/);
  assert.match(reader,/if\(stat\.isDirectory\(\)&&directory==='\/var\/spool\/cron'\)continue/);
- const fixture=fs.readFileSync(new URL('../ci/maintenance-full-first-switch.fixture.mjs',import.meta.url),'utf8');
- assert.match(fixture,/result\.schedulerFileDiagnostic=readMaintenanceSchedulerDiagnostic\(error\)/);
+ const fixture=fs.readFileSync(new URL('../ci/modern-schema-native-host.fixture.mjs',import.meta.url),'utf8');
+ assert.match(fixture,/const diagnostic=readMaintenanceSchedulerDiagnostic\(error\);\s+if\(diagnostic\)receipt\.schedulerDiagnostic=diagnostic;/);
 });
 
 
