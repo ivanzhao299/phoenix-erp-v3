@@ -9,6 +9,7 @@ import { Interval } from '@nestjs/schedule';
 import { ClsService } from 'nestjs-cls';
 import { DataSource, EntityManager } from 'typeorm';
 import { createHash } from 'node:crypto';
+import { OrgOwnershipService } from '../org/services/org-ownership.service';
 import type { DataScopeContext } from '../org/services/data-scope.service';
 import {
   buildEggDay,
@@ -53,28 +54,30 @@ export class EggDailyService {
   private async farms(m: EntityManager): Promise<Farm[]> {
     const s = this.cls.get<DataScopeContext>('dataScope');
     if (!s) throw new ForbiddenException('缺少库存查看范围');
+    const identities = await new OrgOwnershipService(
+      m,
+    ).listScopedFarmIdentities({
+      isGlobal: s.isGlobal,
+      allowedCompanyCodes: s.allowedCompanyCodes,
+      breedingCompanyCodes: s.allowedBreedingCompanyCodes,
+      farmCodes: s.allowedBreedingFarmCodes ?? s.allowedFarmCodes,
+      siteCodes: s.allowedBreedingSiteCodes ?? s.allowedSiteCodes,
+    });
+    if (!identities.length) return [];
     const rows = await m.query(
       `
       WITH custody AS (
         SELECT * FROM egg_daily_farm_warehouses
         UNION SELECT DISTINCT company_code,warehouse_code,farm_code FROM egg_daily_events WHERE farm_code IS NOT NULL
       )
-      SELECT f.farm_code AS code,f.farm_name AS name,f.company_code AS company,
+      SELECT f."farmCode" AS code,f."farmName" AS name,f."companyCode" AS company,
         coalesce(array_agg(DISTINCT w.warehouse_code ORDER BY w.warehouse_code)
-          FILTER(WHERE w.warehouse_code IS NOT NULL AND ($1 OR w.warehouse_code=ANY($6::text[]))),'{}') AS warehouses,
-        coalesce(bool_and($1 OR w.warehouse_code=ANY($6::text[])),false) AS complete
-      FROM brd_farms f LEFT JOIN custody w ON w.company_code=f.company_code AND w.farm_code=f.farm_code
-      WHERE ($1 OR (f.company_code=ANY($2::text[]) AND
-        (f.company_code=ANY($3::text[]) OR f.farm_code=ANY($4::text[]) OR f.mapped_site_code=ANY($5::text[]))))
-      GROUP BY f.farm_code,f.farm_name,f.company_code ORDER BY f.farm_code`,
-      [
-        s.isGlobal,
-        s.allowedCompanyCodes ?? [],
-        s.allowedBreedingCompanyCodes ?? [],
-        s.allowedBreedingFarmCodes ?? s.allowedFarmCodes ?? [],
-        s.allowedBreedingSiteCodes ?? s.allowedSiteCodes ?? [],
-        s.allowedWarehouseCodes ?? [],
-      ],
+          FILTER(WHERE w.warehouse_code IS NOT NULL AND ($1 OR w.warehouse_code=ANY($3::text[]))),'{}') AS warehouses,
+        coalesce(bool_and($1 OR w.warehouse_code=ANY($3::text[])),false) AS complete
+      FROM jsonb_to_recordset($2::jsonb) AS f("farmCode" text,"farmName" text,"companyCode" text)
+      LEFT JOIN custody w ON w.company_code=f."companyCode" AND w.farm_code=f."farmCode"
+      GROUP BY f."farmCode",f."farmName",f."companyCode" ORDER BY f."farmCode"`,
+      [s.isGlobal, JSON.stringify(identities), s.allowedWarehouseCodes ?? []],
     );
     return rows.filter((f: Farm) => s.isGlobal || f.warehouses.length > 0);
   }
