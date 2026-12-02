@@ -107,4 +107,53 @@ suite('scoped feed day on owned PostgreSQL', () => {
       await db.destroy();
     }
   });
+
+  it('retires legacy test rows and opens only the selected farm on the same business day', async () => {
+    const url = new URL(fixtureUrl!);
+    if (url.hostname !== '127.0.0.1' || url.pathname !== '/scoped_feed_fixture') throw new Error('Owned feed fixture required');
+    const db = await new DataSource({ type: 'postgres', url: fixtureUrl, installExtensions: false }).initialize();
+    const runner = db.createQueryRunner();
+    try {
+      const [owner] = await db.query('SELECT owner_key FROM feed_fixture_owner');
+      if (!process.env.SCOPED_FEED_FIXTURE_OWNER || owner?.owner_key !== process.env.SCOPED_FEED_FIXTURE_OWNER) throw new Error('Feed fixture ownership mismatch');
+      await runner.startTransaction();
+      await runner.query(`CREATE SCHEMA feed_direct_cutover_fixture;
+        SET LOCAL search_path=feed_direct_cutover_fixture;
+        CREATE TABLE brd_farms (farm_code text PRIMARY KEY, company_code text, status text);
+        INSERT INTO brd_farms VALUES ('A','CO','ACTIVE'),('B','CO','ACTIVE');
+        CREATE TABLE farm_feed_ledger (ledger_date date, marker text);
+        INSERT INTO farm_feed_ledger VALUES
+          ((clock_timestamp() AT TIME ZONE 'Asia/Singapore')::date,'test-today'),
+          ((clock_timestamp() AT TIME ZONE 'Asia/Singapore')::date+1,'test-future')`);
+      await new FarmFeedCutoverControl1796131000000().up(runner);
+      const manager = runner.manager;
+      const [{ today }] = await manager.query("SELECT (clock_timestamp() AT TIME ZONE 'Asia/Singapore')::date::text AS today");
+      const farm = { companyCode: 'CO', farmCode: 'A' };
+      const actor = 'cutover-operator';
+      const request = (action: string) => ({ action, receipt: action, reason: 'approved legacy test ledger retirement' });
+      await changeFeedControl(manager, request('BOOTSTRAP'), actor);
+      const retire = { ...request('RETIRE_TEST_LEDGER'), date: today, farms: [farm], confirmAllLegacyRowsAreTestData: true };
+      await expect(changeFeedControl(manager, { ...retire, version: 0 }, actor)).rejects.toThrow('当前状态');
+      await changeFeedControl(manager, { ...request('FREEZE'), version: 0 }, actor);
+      const operation = { ...retire, version: 1 };
+      await expect(changeFeedControl(manager, { ...operation, confirmAllLegacyRowsAreTestData: false }, actor)).rejects.toThrow('须确认');
+      const receipt = { state: 'OPEN', date: today, version: 2, receipt: 'RETIRE_TEST_LEDGER', legacyRetired: true };
+      await expect(changeFeedControl(manager, operation, actor)).resolves.toEqual(receipt);
+      await expect(changeFeedControl(manager, operation, actor)).resolves.toEqual(receipt);
+      await expect(changeFeedControl(manager, { ...operation, farms: [{ ...farm, farmCode: 'B' }] }, actor)).rejects.toThrow('此凭据');
+      await expect(requireFeedWrite(manager, today, farm)).resolves.toBeUndefined();
+      await expect(requireFeedWrite(manager, today, { ...farm, farmCode: 'B' })).rejects.toThrow('尚未开放');
+      await expect(requireFeedWrite(manager, today)).rejects.toThrow('尚未开放');
+      await expect(changeFeedControl(manager, { ...request('ABORT'), version: 2 }, actor)).rejects.toThrow('当前状态');
+      expect(await manager.query('SELECT marker FROM farm_feed_ledger ORDER BY ledger_date')).toEqual([
+        { marker: 'test-today' }, { marker: 'test-future' },
+      ]);
+      const [audit] = await manager.query("SELECT request,operator FROM farm_feed_cutover_audit WHERE receipt='RETIRE_TEST_LEDGER'");
+      expect(audit).toMatchObject({ request: { confirmAllLegacyRowsAreTestData: true, farms: [farm] }, operator: actor });
+    } finally {
+      if (runner.isTransactionActive) await runner.rollbackTransaction();
+      await runner.release();
+      await db.destroy();
+    }
+  });
 });

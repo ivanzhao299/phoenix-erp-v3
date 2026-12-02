@@ -81,7 +81,7 @@ function fixture(options: Options = {}) {
     }];
     if (sql.includes('FROM wms_inbound_items')) return [];
     if (sql.includes('SELECT task_no,status FROM wms_inbound')) return [];
-    if (sql.includes('SELECT outbound_no,status FROM wms_outbound')) return [];
+    if (sql === 'SELECT * FROM wms_outbound WHERE outbound_no=$1 FOR UPDATE') return [];
     if (sql.includes('FROM wms_outbound_items')) return [{ id: 2, product_code: SKU, batch_no: 'B-1', qty: 2, quantity_snapshot: options.quantity ? snapshot : null }];
     if (sql.includes('FROM wms_outbound')) return [{ ...order }];
     if (sql.includes('FROM ord_orders')) return [{ order_no: 'SO-1', status: options.orderStatus ?? (options.done ? 'SHIPPED' : 'ALLOCATED'), store_code: 'ALL' }];

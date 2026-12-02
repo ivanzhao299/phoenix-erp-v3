@@ -8,6 +8,8 @@ export class FarmFeedCutoverControl1796131000000 implements MigrationInterface {
       version integer NOT NULL DEFAULT 0 CHECK (version>=0),
       cutover_day date,
       legacy_write_allowed boolean NOT NULL DEFAULT false,
+      legacy_retired boolean NOT NULL DEFAULT false,
+      CHECK (NOT legacy_retired OR (NOT legacy_write_allowed AND cutover_day IS NOT NULL)),
       farms jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(farms)='array'),
       CHECK ((cutover_day IS NULL AND (state='LEGACY' OR state='FROZEN'))
           OR (cutover_day IS NOT NULL AND state<>'LEGACY' AND state<>'FROZEN'))

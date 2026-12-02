@@ -48,6 +48,18 @@ describe('FarmFeedController ledger save payload compatibility', () => {
     expect(getLedgerRange).not.toHaveBeenCalled();
   });
 
+  it('removes legacy reads after test ledger retirement even for a previously authorized reader', async () => {
+    const { controller, getControl, getLedger, getLedgerRange } = setup();
+    getControl.mockResolvedValue({ state: 'OPEN', today: date, legacy_retired: true } as never);
+    await expect(controller.scopedRollout(request('01'))).resolves.toMatchObject({
+      data: { phase: 'ACTIVE', canReadLegacy: false, canWriteLegacy: false },
+    });
+    await expect(controller.getLedger(date, request('01'))).rejects.toMatchObject({ status: 410 });
+    await expect(controller.getLedgerRange(date, date, request('01'))).rejects.toMatchObject({ status: 410 });
+    expect(getLedger).not.toHaveBeenCalled();
+    expect(getLedgerRange).not.toHaveBeenCalled();
+  });
+
   it('requires a separately named cutover operator and a real session actor', async () => {
     const { controller, changeControl, saveScopedDay } = setup();
     await expect(controller.changeCutover({ action: 'FREEZE' }, request('02'))).rejects.toThrow('切换经办资格');

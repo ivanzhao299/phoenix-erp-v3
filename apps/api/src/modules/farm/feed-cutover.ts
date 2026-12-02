@@ -3,8 +3,8 @@ import type { EntityManager } from 'typeorm';
 
 type State = 'LEGACY' | 'FROZEN' | 'SIGNED' | 'OPEN' | 'PAUSED';
 type FarmKey = { companyCode: string; farmCode: string };
-type Control = { state: State; version: number; legacy_write_allowed: boolean; cutover_day: string | null; today: string; farms: FarmKey[] };
-type Command = { action: string; version?: number; receipt: string; reason: string; date?: string; farms?: FarmKey[]; allowLegacyWrites?: boolean };
+type Control = { state: State; version: number; legacy_write_allowed: boolean; legacy_retired: boolean; cutover_day: string | null; today: string; farms: FarmKey[] };
+type Command = { action: string; version?: number; receipt: string; reason: string; date?: string; farms?: FarmKey[]; allowLegacyWrites?: boolean; confirmAllLegacyRowsAreTestData?: true };
 
 export function feedBusinessDate(value: unknown): string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) ||
@@ -16,14 +16,14 @@ export function feedBusinessDate(value: unknown): string {
 
 export async function readFeedControl(db: EntityManager, lock?: 'share' | 'update'): Promise<Control | null> {
   const clause = lock === 'share' ? 'FOR SHARE' : lock === 'update' ? 'FOR UPDATE' : '';
-  const [control] = await db.query(`SELECT state,version,legacy_write_allowed,cutover_day::text,farms FROM farm_feed_cutover WHERE id=1 ${clause}`);
+  const [control] = await db.query(`SELECT state,version,legacy_write_allowed,legacy_retired,cutover_day::text,farms FROM farm_feed_cutover WHERE id=1 ${clause}`);
   if (!control) return null;
   const [{ today }] = await db.query("SELECT (clock_timestamp() AT TIME ZONE 'Asia/Singapore')::date::text AS today");
   return { ...control, today };
 }
 
 function legacyAllowed(control: Control | null): boolean {
-  return control?.state === 'LEGACY' && control.legacy_write_allowed && process.env.FARM_FEED_SCOPED_WRITES?.trim() !== '*';
+  return control?.state === 'LEGACY' && !control.legacy_retired && control.legacy_write_allowed && process.env.FARM_FEED_SCOPED_WRITES?.trim() !== '*';
 }
 
 export function legacyFeedWritable(control: Control | null): boolean {
@@ -47,7 +47,7 @@ export async function requireFeedWrite(db: EntityManager, date: string, farm?: F
 
 function normalizeCommand(input: Record<string, unknown>): Command {
   const { action, version, receipt, reason, date, farms } = input;
-  if (typeof action !== 'string' || !['BOOTSTRAP','FREEZE','ABORT','SIGN','OPEN','PAUSE','RESUME','ADD_FARMS'].includes(action) ||
+  if (typeof action !== 'string' || !['BOOTSTRAP','FREEZE','ABORT','SIGN','OPEN','PAUSE','RESUME','ADD_FARMS','RETIRE_TEST_LEDGER'].includes(action) ||
       typeof receipt !== 'string' || !/^[a-zA-Z0-9_.:-]{1,96}$/.test(receipt) ||
       typeof reason !== 'string' || !reason.trim() || reason.length > 500) {
     throw new BadRequestException('须提供有效的操作、凭据编号和原因');
@@ -59,7 +59,14 @@ function normalizeCommand(input: Record<string, unknown>): Command {
   if (action !== 'BOOTSTRAP') command.version = version as number;
   if (action === 'BOOTSTRAP') command.allowLegacyWrites = input.allowLegacyWrites === true;
   if (action === 'SIGN') command.date = feedBusinessDate(date);
-  if (action === 'SIGN' || action === 'ADD_FARMS') {
+  if (action === 'RETIRE_TEST_LEDGER') {
+    if (input.confirmAllLegacyRowsAreTestData !== true) {
+      throw new BadRequestException('须确认旧版饲料账全部为测试数据');
+    }
+    command.date = feedBusinessDate(date);
+    command.confirmAllLegacyRowsAreTestData = true;
+  }
+  if (action === 'SIGN' || action === 'ADD_FARMS' || action === 'RETIRE_TEST_LEDGER') {
     if (!Array.isArray(farms) || !farms.length || farms.length > 1000) throw new BadRequestException('须提供交接场站清单');
     command.farms = farms.map(farm => {
       if (typeof farm?.companyCode !== 'string' || !farm.companyCode.trim() || farm.companyCode.length > 64 ||
@@ -101,6 +108,7 @@ export async function changeFeedControl(db: EntityManager, input: Record<string,
     let state = control.state;
     let date = control.cutover_day;
     let farms = control.farms;
+    let legacyRetired = control.legacy_retired;
     const invalidTransition = () => new ConflictException('当前状态或业务日不允许此切换操作');
 
     switch (action) {
@@ -123,6 +131,13 @@ export async function changeFeedControl(db: EntityManager, input: Record<string,
         state = 'SIGNED';
         break;
       }
+      case 'RETIRE_TEST_LEDGER':
+        if (state !== 'FROZEN' || control.legacy_write_allowed || command.date !== control.today) throw invalidTransition();
+        date = command.date;
+        farms = command.farms!;
+        legacyRetired = true;
+        state = 'OPEN';
+        break;
       case 'OPEN':
       case 'RESUME':
         if (state !== (action === 'OPEN' ? 'SIGNED' : 'PAUSED') || !date || date > control.today) throw invalidTransition();
@@ -149,10 +164,10 @@ export async function changeFeedControl(db: EntityManager, input: Record<string,
       if (eligible !== command.farms.length) throw new BadRequestException('交接清单含停用或无效的公司和农场');
     }
     if (action !== 'BOOTSTRAP') {
-      await tx.query('UPDATE farm_feed_cutover SET state=$1,cutover_day=$2,farms=$3,version=version+1 WHERE id=1',
-        [state, date, JSON.stringify(farms)]);
+      await tx.query('UPDATE farm_feed_cutover SET state=$1,cutover_day=$2,farms=$3,legacy_retired=$4,version=version+1 WHERE id=1',
+        [state, date, JSON.stringify(farms), legacyRetired]);
     }
-    const response = { state, date, version: action === 'BOOTSTRAP' ? 0 : control.version + 1, receipt };
+    const response = { state, date, version: action === 'BOOTSTRAP' ? 0 : control.version + 1, receipt, legacyRetired };
     await tx.query('INSERT INTO farm_feed_cutover_audit(receipt,operator,request,response) VALUES($1,$2,$3,$4)',
       [receipt, operator, JSON.stringify(command), JSON.stringify(response)]);
     return response;

@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Query, UseGuards, Req, ForbiddenException, Optional, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Body, Query, UseGuards, Req, ForbiddenException, Optional, BadRequestException, GoneException } from '@nestjs/common';
 import { FarmFeedService } from './farm-feed.service';
 import { MenuGuard, RequireMenu } from '../../common/guards/menu.guard';
 import { DataScopeGuard } from '../org/guards/data-scope.guard';
@@ -45,7 +45,7 @@ export class FarmFeedController {
     const control = await this.feedService.getControl();
     return { code: 200, data: {
       phase: control?.state === 'OPEN' ? 'ACTIVE' : 'LEGACY',
-      canReadLegacy: legacyAccess(req, 'V'),
+      canReadLegacy: !control?.legacy_retired && legacyAccess(req, 'V'),
       canWriteLegacy: legacyAccess(req, 'V') && legacyAccess(req, 'E') && legacyFeedWritable(control),
     } };
   }
@@ -85,6 +85,7 @@ export class FarmFeedController {
   async getLedger(@Query('date') date: string, @Req() req: any) {
     if (!legacyAccess(req, 'V')) throw new ForbiddenException('旧饲料账仅向获权历史经办人开放');
     const control = await this.feedService.getControl();
+    if (control?.legacy_retired) throw new GoneException('旧版试验饲料账已退役，请打开新版按场台账');
     const day = feedBusinessDate(date || control?.today ||
       new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Singapore' }).format(new Date()));
     return this.feedService.getLedger(day, legacyAccess(req, 'E') && legacyFeedWritable(control) && day <= control!.today);
@@ -103,6 +104,9 @@ export class FarmFeedController {
   @Get('ledger-range')
   async getLedgerRange(@Query('start') start: string, @Query('end') end: string, @Req() req: any) {
     if (!legacyAccess(req, 'V')) throw new ForbiddenException('旧饲料账仅向获权历史经办人开放');
+    if ((await this.feedService.getControl())?.legacy_retired) {
+      throw new GoneException('旧版试验饲料账已退役，请打开新版按场台账');
+    }
     const first = feedBusinessDate(start);
     const last = feedBusinessDate(end);
     if (last < first) throw new BadRequestException('截止日期不能早于起始日期');
