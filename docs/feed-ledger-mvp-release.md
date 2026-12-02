@@ -10,7 +10,7 @@
 
 ## 配置生产具名切换经办人
 
-先在生产 ERP 用经办人本人会话验证 ERP 用户 ID、全局养殖访问和 `MENU_BREEDING:E`。饲料切换资格独立于通用菜单授权。通过 `Production Feed Cutover Operator Configuration` 在生产环境审批后追加单个已核验 ID。记录正式运行编号、目标主分支和当前 API/Web 版本。名单以外的环境配置及原有经办人继续沿用。
+先在生产 ERP 用经办人本人会话验证 ERP 用户 ID、全局养殖访问和 `MENU_BREEDING:E`。饲料切换资格独立于通用菜单授权。本次经办人是 ERP 用户 `96`。通过 `Production Feed Cutover Operator Configuration` 在生产环境审批后追加这个已核验的 ID。记录正式运行编号、目标主分支和当前 API/Web 版本。名单以外的环境配置及原有经办人继续沿用。
 
 工作流成功表示生产配置已登记。接着使用正式发布流程让 API 载入配置，并用同一登录会话请求 `GET /api/farm/feed/cutover` 验证资格后再操作。账号和养殖权限有变化时重新核验。
 

@@ -3,10 +3,6 @@ name: Production Feed Cutover Operator Configuration
 on:
   workflow_dispatch:
     inputs:
-      operator_user_id:
-        description: Verified ERP user ID of the named cutover operator
-        required: true
-        type: string
       expected_main_sha:
         description: Exact main revision carrying this workflow
         required: true
@@ -16,7 +12,7 @@ on:
         required: true
         type: string
       approve_production:
-        description: Type REGISTER-FEED-CUTOVER-OPERATOR
+        description: Type REGISTER-FEED-CUTOVER-OPERATOR-96
         required: true
         type: string
 
@@ -29,7 +25,7 @@ concurrency:
 
 jobs:
   register:
-    if: github.ref == 'refs/heads/main' && inputs.approve_production == 'REGISTER-FEED-CUTOVER-OPERATOR'
+    if: github.ref == 'refs/heads/main' && inputs.approve_production == 'REGISTER-FEED-CUTOVER-OPERATOR-96'
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 10
@@ -41,10 +37,10 @@ jobs:
         env:
           TARGET_SHA: ${{ inputs.expected_main_sha }}
           RUNNING_SHA: ${{ inputs.expected_running_sha }}
-          OPERATOR_ID: ${{ inputs.operator_user_id }}
+          OPERATOR_ID: '96'
         run: |
           set -Eeuo pipefail
-          [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ && "$RUNNING_SHA" =~ ^[a-f0-9]{40}$ && "$OPERATOR_ID" =~ ^[1-9][0-9]{0,18}$ ]]
+          [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ && "$RUNNING_SHA" =~ ^[a-f0-9]{40}$ && "$OPERATOR_ID" = 96 ]]
           test "$TARGET_SHA" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$TARGET_SHA"
           node --test scripts/ops/feed-cutover-operator-config.test.mjs
@@ -53,12 +49,12 @@ jobs:
             echo "PRODUCTION_PATH_HELPER_B64=$(base64 -w0 scripts/ops/production-trusted-paths.mjs)"
             echo "PRODUCTION_CONTROL_BOOTSTRAP_B64=$(base64 -w0 scripts/ops/production-control-bootstrap.sh)"
           } >> "$GITHUB_ENV"
-      - name: Append only the authorized user ID to the production feed roster
+      - name: Stage the confirmed ERP user 96 in the production feed roster
         uses: appleboy/ssh-action@v1
         env:
           TARGET_SHA: ${{ inputs.expected_main_sha }}
           RUNNING_SHA: ${{ inputs.expected_running_sha }}
-          OPERATOR_ID: ${{ inputs.operator_user_id }}
+          OPERATOR_ID: '96'
           PRODUCTION_CONTRACT_B64: ${{ env.PRODUCTION_CONTRACT_B64 }}
           PRODUCTION_PATH_HELPER_B64: ${{ env.PRODUCTION_PATH_HELPER_B64 }}
           PRODUCTION_CONTROL_BOOTSTRAP_B64: ${{ env.PRODUCTION_CONTROL_BOOTSTRAP_B64 }}
@@ -73,7 +69,7 @@ jobs:
           script: |
             set -Eeuo pipefail
             umask 077
-            [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ && "$RUNNING_SHA" =~ ^[a-f0-9]{40}$ && "$OPERATOR_ID" =~ ^[1-9][0-9]{0,18}$ ]]
+            [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ && "$RUNNING_SHA" =~ ^[a-f0-9]{40}$ && "$OPERATOR_ID" = 96 ]]
             cd /data/phoenix-erp
             export DEPLOY_REPO_ROOT=/data/phoenix-erp
             eval "$(printf '%s' "$PRODUCTION_CONTROL_BOOTSTRAP_B64" | base64 -d)"
