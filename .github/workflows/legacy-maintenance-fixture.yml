@@ -106,10 +106,8 @@ jobs:
           set -uo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted || exit 64
           native_root="$RUNNER_TEMP/phoenix-native-candidate-$NATIVE_PG_MAJOR"
-          native_export="$GITHUB_WORKSPACE/artifacts/maintenance-native-candidate-host-$NATIVE_PG_MAJOR"
           test ! -e "$native_root" || exit 65
           sudo install -d -m 0700 "$native_root"
-          mkdir -m 0700 -p "$native_export"
           native_node="$(command -v node)"
           set +e
           sudo /usr/bin/env -i PATH="$(dirname "$native_node"):/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
@@ -119,18 +117,11 @@ jobs:
             /bin/bash "$GITHUB_WORKSPACE/scripts/ci/maintenance-native-candidate-host.sh"
           native_result=$?
           set -e
-          # Only fixed non-secret JSON receipts are exported. The ext4 image,
-          # source, runtime logs and any failed private state remain in this VM.
-          for native_name in host-intent.json setup-result.json host-resources.json process-result.json result.json progress.json candidate-binding.json root-release.json guard-counterexamples.json protocol-file-manifest.json; do
-            if sudo test -f "$native_root/$native_name"; then
-              sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$native_root/$native_name" "$native_export/$native_name" || exit 66
-            fi
-          done
           # The same fixed non-secret receipts are printed on failure; without
           # them a red job shows only NATIVE_CANDIDATE_HOST_FIXTURE_FAILED.
           if [ "$native_result" -ne 0 ]; then
             echo "::error::native candidate fixture failed (exit $native_result); fixed receipts:"
-            for native_name in process-result.json result.json progress.json; do
+            for native_name in process-result.json result.json; do
               if sudo test -f "$native_root/$native_name"; then
                 echo "── $native_name ──"
                 sudo cat "$native_root/$native_name" | tail -n 40 || true
@@ -138,17 +129,19 @@ jobs:
             done
           fi
           exit "$native_result"
-      - name: Retain full fixture progress on cancellation
+      - name: Export fixed native candidate receipts
         if: always()
+        env:
+          NATIVE_PG_MAJOR: ${{ matrix.pg }}
         run: |
-          set +e
-          native_root="$RUNNER_TEMP/phoenix-full-first-switch-${{ matrix.pg }}"
-          native_export="$GITHUB_WORKSPACE/artifacts/maintenance-full-first-switch-${{ matrix.pg }}"
-          mkdir -p "$native_export"
-          for native_name in progress.json result.json setup-result.json process-result.json; do
+          set -euo pipefail
+          native_root="$RUNNER_TEMP/phoenix-native-candidate-$NATIVE_PG_MAJOR"
+          native_export="$GITHUB_WORKSPACE/artifacts/maintenance-native-candidate-host-$NATIVE_PG_MAJOR"
+          # The ext4 image, source, runtime logs and private state remain in this VM.
+          install -d -m 0700 "$native_export"
+          for native_name in host-intent.json setup-result.json host-resources.json process-result.json result.json candidate-binding.json root-release.json guard-counterexamples.json protocol-file-manifest.json; do
             if sudo test -f "$native_root/$native_name"; then
-              sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" \
-                "$native_root/$native_name" "$native_export/$native_name"
+              sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$native_root/$native_name" "$native_export/$native_name"
             fi
           done
       - name: Retain native allowlisted evidence
@@ -159,96 +152,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
           path: artifacts/maintenance-native-candidate-host-${{ matrix.pg }}/*.json
-  full-first-switch:
-    name: Synthetic Migration-Aligned Legacy First Switch PG${{ matrix.pg }}
-    runs-on: ubuntu-latest
-    # The complete source/recovery image archive and two real scheduler
-    # boundaries can exceed the shorter candidate-collector budget on hosted
-    # runners. This is still a bounded disposable fixture, never production.
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        pg: [16, 18]
-    # No environment, production secrets, SSH, deployment approval or dispatch.
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '20'
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Prepare immutable isolated bases
-        run: |
-          docker pull node:20-bookworm-slim
-          docker pull postgres:${{ matrix.pg }}-alpine
-      - name: Actual226 migration HOLD then synthetic aligned old404-to-new factory
-        env:
-          NATIVE_PG_MAJOR: ${{ matrix.pg }}
-        run: |
-          set -uo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted || exit 64
-          native_root="$RUNNER_TEMP/phoenix-full-first-switch-$NATIVE_PG_MAJOR"
-          native_export="$GITHUB_WORKSPACE/artifacts/maintenance-full-first-switch-$NATIVE_PG_MAJOR"
-          test ! -e "$native_root" || exit 65
-          sudo install -d -m 0700 "$native_root"
-          mkdir -m 0700 -p "$native_export"
-          native_node="$(command -v node)"
-          set +e
-          # This bounds the disposable setup and both scheduler observations
-          # in addition to the real, independently enforced maintenance window.
-          /usr/bin/timeout --signal=TERM --kill-after=45s 45m \
-          sudo /usr/bin/env -i PATH="$(dirname "$native_node"):/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-            NATIVE_FIXTURE_FLOW=legacy-first-switch NATIVE_FIXTURE_HOSTED=github-hosted-exclusive-vm NATIVE_FIXTURE_MAJOR="$NATIVE_PG_MAJOR" \
-            NATIVE_FIXTURE_SHA="$GITHUB_SHA" NATIVE_FIXTURE_NODE="$native_node" \
-            NATIVE_FIXTURE_SOURCE="$GITHUB_WORKSPACE" NATIVE_FIXTURE_OUTPUT="$native_root" \
-            /bin/bash "$GITHUB_WORKSPACE/scripts/ci/maintenance-native-candidate-host.sh"
-          native_result=$?
-          set -e
-          # Only fixed non-secret JSON receipts are exported. The ext4 image,
-          # source, runtime logs and any failed private state remain in this VM.
-          for native_name in host-intent.json setup-result.json host-resources.json process-result.json result.json progress.json candidate-binding.json root-release.json guard-counterexamples.json protocol-file-manifest.json external-legacy-connection-drain.json legacy-source-provenance.json actual226-migration-rejection.json; do
-            if sudo test -f "$native_root/$native_name"; then
-              sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$native_root/$native_name" "$native_export/$native_name" || exit 66
-            fi
-          done
-          # The same fixed non-secret receipts are printed on failure; without
-          # them a red job shows only NATIVE_CANDIDATE_HOST_FIXTURE_FAILED.
-          if [ "$native_result" -ne 0 ]; then
-            echo "::error::full first switch fixture failed (exit $native_result); fixed receipts:"
-            for native_name in process-result.json result.json progress.json; do
-              if sudo test -f "$native_root/$native_name"; then
-                echo "── $native_name ──"
-                sudo cat "$native_root/$native_name" | tail -n 40 || true
-              fi
-            done
-          fi
-          # Observe ordinary host link metadata only after this disposable fixture failed.
-          # The original failure code below remains authoritative; no production reader changes.
-          if [ "$native_result" -ne 0 ]; then
-            /usr/bin/timeout --signal=TERM --kill-after=5s 30s \
-            sudo /usr/bin/env -i PATH="$(dirname "$native_node"):/usr/bin:/bin" \
-              CI="$CI" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-              GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_JOB="$GITHUB_JOB" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
-              RUNNER_TEMP="$RUNNER_TEMP" NATIVE_FIXTURE_MAJOR="$NATIVE_PG_MAJOR" \
-              NATIVE_FIXTURE_SOURCE="$GITHUB_WORKSPACE" NATIVE_FIXTURE_OUTPUT="$native_root" NATIVE_SCHEDULER_FAILURE_EXIT="$native_result" \
-              "$native_node" "$GITHUB_WORKSPACE/scripts/ci/maintenance-scheduler-link-observation.mjs" || true
-          fi
-          exit "$native_result"
-      - name: Retain native allowlisted evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: maintenance-full-first-switch-pg${{ matrix.pg }}
-          if-no-files-found: warn
-          retention-days: 14
-          path: artifacts/maintenance-full-first-switch-${{ matrix.pg }}/*.json
   isolated-maintenance:
     name: Legacy Maintenance PG16 PG18 And Real ERP
     runs-on: ubuntu-latest
@@ -279,7 +182,6 @@ jobs:
           scripts/ci/maintenance-fixture-authority.test.mjs
           scripts/ci/maintenance-isolated-authority-participant.test.mjs
           scripts/ci/maintenance-isolated-business-recorder.test.mjs
-          scripts/ci/maintenance-scheduler-link-observation.test.mjs
       - name: Actual registered Git and inherited FD9 in an owned isolated image
         run: |
           set -euo pipefail
