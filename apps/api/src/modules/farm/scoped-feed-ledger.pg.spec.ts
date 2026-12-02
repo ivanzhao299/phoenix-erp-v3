@@ -1,3 +1,4 @@
+import { RetireLegacyFarmFeedLedger1796131200000 } from '../../database/migrations/1796131200000-RetireLegacyFarmFeedLedger';
 import { DataSource } from 'typeorm';
 import { ScopedFarmFeedLedger1795565300000 } from '../../database/migrations/1795565300000-ScopedFarmFeedLedger';
 import { FarmFeedCutoverControl1796131000000 } from '../../database/migrations/1796131000000-FarmFeedCutoverControl';
@@ -41,6 +42,7 @@ suite('scoped feed day on owned PostgreSQL', () => {
       const migration = new ScopedFarmFeedLedger1795565300000();
       await migration.up(runner);
       await new FarmFeedCutoverControl1796131000000().up(runner);
+      await new RetireLegacyFarmFeedLedger1796131200000().up(runner);
       const cmd = (action: string, version: number) => ({ action, version, reason: 'fixture confirmation', receipt: action });
       await expect(db.transaction(tx => requireFeedWrite(tx, '2026-11-24'))).rejects.toThrow('共享控制预置');
       await changeFeedControl(db.manager, { ...cmd('BOOTSTRAP', 0), allowLegacyWrites: true }, 'operator');
@@ -122,6 +124,7 @@ suite('scoped feed day on owned PostgreSQL', () => {
         CREATE TABLE brd_farms (farm_code text PRIMARY KEY, company_code text, status text);
         INSERT INTO brd_farms VALUES ('A','CO','ACTIVE'),('B','CO','ACTIVE');
         CREATE TABLE farm_feed_ledger (ledger_date date, marker text);
+        CREATE TABLE farm_feed_days (ledger_date date, company_code text, farm_code text);
         INSERT INTO farm_feed_ledger VALUES
           ((clock_timestamp() AT TIME ZONE 'Asia/Singapore')::date,'test-today'),
           ((clock_timestamp() AT TIME ZONE 'Asia/Singapore')::date+1,'test-future')`);
@@ -131,16 +134,24 @@ suite('scoped feed day on owned PostgreSQL', () => {
       const farm = { companyCode: 'CO', farmCode: 'A' };
       const actor = 'cutover-operator';
       const request = (action: string) => ({ action, receipt: action, reason: 'approved legacy test ledger retirement' });
-      await changeFeedControl(manager, request('BOOTSTRAP'), actor);
+      // The older schema may already contain a writable legacy bootstrap.
+      await manager.query("INSERT INTO farm_feed_cutover(id,state,legacy_write_allowed) VALUES(1,'LEGACY',true)");
+      await manager.query('ALTER TABLE farm_feed_cutover ADD COLUMN legacy_retired boolean NOT NULL DEFAULT false');
+      await new RetireLegacyFarmFeedLedger1796131200000().up(runner);
+      expect(await readFeedControl(manager)).toMatchObject({ legacy_retired: false, legacy_write_allowed: true });
       const retire = { ...request('RETIRE_TEST_LEDGER'), date: today, farms: [farm], confirmAllLegacyRowsAreTestData: true };
       await expect(changeFeedControl(manager, { ...retire, version: 0 }, actor)).rejects.toThrow('当前状态');
       await changeFeedControl(manager, { ...request('FREEZE'), version: 0 }, actor);
       const operation = { ...retire, version: 1 };
       await expect(changeFeedControl(manager, { ...operation, confirmAllLegacyRowsAreTestData: false }, actor)).rejects.toThrow('须确认');
+      await manager.query("INSERT INTO farm_feed_days VALUES ($1,'CO','A')", [today]);
+      await expect(changeFeedControl(manager, operation, actor)).rejects.toThrow('请先核对试点记录');
+      await manager.query("UPDATE farm_feed_days SET ledger_date=ledger_date-1");
       const receipt = { state: 'OPEN', date: today, version: 2, receipt: 'RETIRE_TEST_LEDGER', legacyRetired: true };
       await expect(changeFeedControl(manager, operation, actor)).resolves.toEqual(receipt);
       await expect(changeFeedControl(manager, operation, actor)).resolves.toEqual(receipt);
       await expect(changeFeedControl(manager, { ...operation, farms: [{ ...farm, farmCode: 'B' }] }, actor)).rejects.toThrow('此凭据');
+      expect(await readFeedControl(manager)).toMatchObject({ legacy_retired: true, legacy_write_allowed: false });
       await expect(requireFeedWrite(manager, today, farm)).resolves.toBeUndefined();
       await expect(requireFeedWrite(manager, today, { ...farm, farmCode: 'B' })).rejects.toThrow('尚未开放');
       await expect(requireFeedWrite(manager, today)).rejects.toThrow('尚未开放');

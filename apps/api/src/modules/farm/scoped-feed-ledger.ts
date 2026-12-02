@@ -37,6 +37,9 @@ export async function readFeedDay(db: EntityManager, scope: DataScopeContext, in
   const params = [farm.company_code, farm.farm_code, date, warehouses.isGlobal, effectiveWarehouses] as const;
   const [header] = await db.query('SELECT version FROM farm_feed_days WHERE company_code=$1 AND farm_code=$2 AND ledger_date=$3', params.slice(0, 3));
   const control = await readFeedControl(db);
+  const initialDirectCutover = control?.legacy_retired && control.cutover_day === date &&
+    control.farms.some(key => key.companyCode === farm.company_code && key.farmCode === farm.farm_code);
+  const usePriorCount = !initialDirectCutover;
   const canWrite = editable && farm.status === 'ACTIVE' && scopedFeedWritable(control, date, farm.company_code, farm.farm_code);
   const [{ unverified }] = await db.query(`SELECT EXISTS (
     SELECT 1 FROM inv_ledger l
@@ -61,7 +64,7 @@ export async function readFeedDay(db: EntityManager, scope: DataScopeContext, in
   ), keys AS (
     SELECT material_code,unit FROM mst_materials WHERE material_type='FEED_RAW' AND status='ACTIVE' AND NULLIF(BTRIM(unit),'') IS NOT NULL
     UNION SELECT material_code,unit FROM issues
-    UNION SELECT material_code,unit FROM farm_feed_day_items WHERE company_code=$1 AND farm_code=$2 AND ledger_date IN ($3::date,$3::date-1)
+    UNION SELECT material_code,unit FROM farm_feed_day_items WHERE company_code=$1 AND farm_code=$2 AND (ledger_date=$3::date OR ($7 AND ledger_date=$3::date-1))
   )
   SELECT k.material_code AS "materialCode",COALESCE(m.material_name,k.material_code) AS name,k.unit,
     COALESCE(m.status='ACTIVE' AND m.material_type='FEED_RAW' AND m.unit=k.unit AND NULLIF(BTRIM(m.unit),'') IS NOT NULL,false) AS "canWrite",
@@ -74,8 +77,8 @@ export async function readFeedDay(db: EntityManager, scope: DataScopeContext, in
   LEFT JOIN farm_feed_day_items day ON day.material_code=k.material_code AND day.unit=k.unit
     AND day.company_code=$1 AND day.farm_code=$2 AND day.ledger_date=$3::date
   LEFT JOIN farm_feed_day_items prior ON prior.material_code=k.material_code AND prior.unit=k.unit
-    AND prior.company_code=$1 AND prior.farm_code=$2 AND prior.ledger_date=$3::date-1
-  ORDER BY name,k.unit,k.material_code`, [...params, unverified]);
+    AND prior.company_code=$1 AND prior.farm_code=$2 AND $7 AND prior.ledger_date=$3::date-1
+  ORDER BY name,k.unit,k.material_code`, [...params, unverified, usePriorCount]);
   return {
     ...farm, date, version: header?.version ?? 0, rows, canWrite,
     readOnlyReason: canWrite ? null : '所选场站、日期或当前权限仅供核对',

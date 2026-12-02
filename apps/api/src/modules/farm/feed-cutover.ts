@@ -109,6 +109,7 @@ export async function changeFeedControl(db: EntityManager, input: Record<string,
     let date = control.cutover_day;
     let farms = control.farms;
     let legacyRetired = control.legacy_retired;
+    let legacyWriteAllowed = control.legacy_write_allowed;
     const invalidTransition = () => new ConflictException('当前状态或业务日不允许此切换操作');
 
     switch (action) {
@@ -131,13 +132,20 @@ export async function changeFeedControl(db: EntityManager, input: Record<string,
         state = 'SIGNED';
         break;
       }
-      case 'RETIRE_TEST_LEDGER':
-        if (state !== 'FROZEN' || control.legacy_write_allowed || command.date !== control.today) throw invalidTransition();
+      case 'RETIRE_TEST_LEDGER': {
+        if (state !== 'FROZEN' || command.date !== control.today) throw invalidTransition();
+        const [pilotDay] = await tx.query(`SELECT 1 FROM jsonb_to_recordset($1::jsonb)
+          AS selected("companyCode" text,"farmCode" text)
+          JOIN farm_feed_days d ON d.company_code=selected."companyCode" AND d.farm_code=selected."farmCode"
+          WHERE d.ledger_date >= $2::date LIMIT 1`, [JSON.stringify(command.farms), control.today]);
+        if (pilotDay) throw new ConflictException('所选场当天或以后已有新版现场账，请先核对试点记录');
         date = command.date;
         farms = command.farms!;
         legacyRetired = true;
+        legacyWriteAllowed = false;
         state = 'OPEN';
         break;
+      }
       case 'OPEN':
       case 'RESUME':
         if (state !== (action === 'OPEN' ? 'SIGNED' : 'PAUSED') || !date || date > control.today) throw invalidTransition();
@@ -164,8 +172,8 @@ export async function changeFeedControl(db: EntityManager, input: Record<string,
       if (eligible !== command.farms.length) throw new BadRequestException('交接清单含停用或无效的公司和农场');
     }
     if (action !== 'BOOTSTRAP') {
-      await tx.query('UPDATE farm_feed_cutover SET state=$1,cutover_day=$2,farms=$3,legacy_retired=$4,version=version+1 WHERE id=1',
-        [state, date, JSON.stringify(farms), legacyRetired]);
+      await tx.query('UPDATE farm_feed_cutover SET state=$1,cutover_day=$2,farms=$3,legacy_retired=$4,legacy_write_allowed=$5,version=version+1 WHERE id=1',
+        [state, date, JSON.stringify(farms), legacyRetired, legacyWriteAllowed]);
     }
     const response = { state, date, version: action === 'BOOTSTRAP' ? 0 : control.version + 1, receipt, legacyRetired };
     await tx.query('INSERT INTO farm_feed_cutover_audit(receipt,operator,request,response) VALUES($1,$2,$3,$4)',
