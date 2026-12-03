@@ -24,6 +24,7 @@ const CHANGE_TYPE_LABELS: Record<string, string> = {
   SCRAP: "报废",
   TEMP_PRODUCTION_INBOUND: "临时生产入库",
   TEMP_PRODUCTION_REVERSAL: "误入库冲销",
+  TEST_INVENTORY_CORRECTION: "测试库存专项更正",
   TRANSFER_IN: "调拨入库",
   TRANSFER_OUT: "调拨出库",
 };
@@ -52,6 +53,7 @@ const CHANGE_TYPE_TONES: Record<string, WarehouseLedgerChangeTone> = {
   SCRAP: "default",
   TEMP_PRODUCTION_INBOUND: "success",
   TEMP_PRODUCTION_REVERSAL: "warning",
+  TEST_INVENTORY_CORRECTION: "warning",
   TRANSFER_IN: "info",
   TRANSFER_OUT: "warning",
 };
@@ -77,6 +79,7 @@ export function formatWarehouseLedgerNote(
   changeType: unknown,
   t: (key: string, fallback: string) => string,
 ): string {
+  if (changeType === "TEST_INVENTORY_CORRECTION") return String(value ?? "—");
   if (changeType !== "TEMP_PRODUCTION_REVERSAL") return String(value ?? "—");
   let trace: unknown;
   try {
