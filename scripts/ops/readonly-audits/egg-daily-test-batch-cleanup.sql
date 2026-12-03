@@ -3,6 +3,15 @@
 -- A match, incomplete coverage, changed identity or external accounting evidence gap is a hold.
 \set egg_cleanup_case '[{"batch_no":"EGG-20261008-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":0,"expected_available":0,"expected_status":"AVAILABLE","egg_date":"2026-10-08","expected_inbound_id":null},{"batch_no":"EGG-20261008-00002","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":0,"expected_available":0,"expected_status":"AVAILABLE","egg_date":"2026-10-08","expected_inbound_id":null},{"batch_no":"EGG-20261008-00003","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":0,"expected_available":0,"expected_status":"AVAILABLE","egg_date":"2026-10-08","expected_inbound_id":null},{"batch_no":"EGG-20261008-00004","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":0,"expected_available":0,"expected_status":"AVAILABLE","egg_date":"2026-10-08","expected_inbound_id":null},{"batch_no":"EGG-20261008-00005","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":5,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-08","expected_inbound_id":11},{"batch_no":"EGG-20261008-00006","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":5,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-08","expected_inbound_id":12},{"batch_no":"EGG-20261008-00007","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":5,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-08","expected_inbound_id":13},{"batch_no":"EGG-20261008-00008","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":5,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-08","expected_inbound_id":14},{"batch_no":"EGG-20261008-00009","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":10,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-08","expected_inbound_id":15},{"batch_no":"EGG-20261009-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":10,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-09","expected_inbound_id":24},{"batch_no":"EGG-20261026-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":200,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-26","expected_inbound_id":395},{"batch_no":"EGG-20261029-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":100,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-29","expected_inbound_id":404},{"batch_no":"EGG-20261029-00002","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":100,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-29","expected_inbound_id":405},{"batch_no":"EGG-20261104-00001","company_code":"COMP-LAO-XINGCHI","warehouse_code":"LPH_DP_EGG_FARM","expected_qty":50,"expected_available":50,"expected_status":"AVAILABLE","egg_date":"2026-11-04","expected_inbound_id":423},{"batch_no":"EGG-20261104-00002","company_code":"COMP-LAO-XINGCHI","warehouse_code":"LPH_DP_EGG_FARM","expected_qty":50,"expected_available":50,"expected_status":"AVAILABLE","egg_date":"2026-11-04","expected_inbound_id":424},{"batch_no":"EGG-20261105-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":50,"expected_available":50,"expected_status":"AVAILABLE","egg_date":"2026-11-05","expected_inbound_id":419},{"batch_no":"EGG-20261105-00002","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":0,"expected_available":0,"expected_status":"AVAILABLE","egg_date":"2026-11-05","expected_inbound_id":420},{"batch_no":"EGG-20261107-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":15,"expected_available":15,"expected_status":"AVAILABLE","egg_date":"2026-11-07","expected_inbound_id":425},{"batch_no":"EGG-20261107-00002","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":15,"expected_available":15,"expected_status":"AVAILABLE","egg_date":"2026-11-07","expected_inbound_id":426},{"batch_no":"EGG-20261110-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":10,"expected_available":10,"expected_status":"AVAILABLE","egg_date":"2026-11-10","expected_inbound_id":479},{"batch_no":"EGG-20261110-00002","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":10,"expected_available":10,"expected_status":"AVAILABLE","egg_date":"2026-11-10","expected_inbound_id":480},{"batch_no":"EGG-20261110-00003","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":20,"expected_available":20,"expected_status":"AVAILABLE","egg_date":"2026-11-10","expected_inbound_id":481},{"batch_no":"EGG-20261110-00004","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":30,"expected_available":30,"expected_status":"AVAILABLE","egg_date":"2026-11-10","expected_inbound_id":482},{"batch_no":"EGG-20261110-00005","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":40,"expected_available":40,"expected_status":"AVAILABLE","egg_date":"2026-11-10","expected_inbound_id":483},{"batch_no":"EGG-20261110-00006","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":50,"expected_available":50,"expected_status":"AVAILABLE","egg_date":"2026-11-10","expected_inbound_id":484}]'
 
+\set ON_ERROR_STOP on
+SELECT current_setting('transaction_read_only')='on' AS audit_read_only
+\gset
+\if :audit_read_only
+\else
+  \echo EGG_TEST_BATCH_AUDIT_REFUSED expected_read_only_transaction
+  SELECT 1 / 0;
+\endif
+
 WITH expected AS (
   SELECT * FROM jsonb_to_recordset(:'egg_cleanup_case'::jsonb) AS x(
     batch_no text,company_code text,warehouse_code text,expected_qty numeric,expected_available numeric,
@@ -86,8 +95,14 @@ WITH predicates(relation_name,column_name,mode) AS (
     ('pkg_exceptions','batch_no','batch'),
     ('pkg_source_batches','batch_code','source'),
     ('pkg_source_batches','source_inbound_no','source'),
+    ('brd_medication_records','inventory_batch_no','batch'),
+    ('brd_medication_records','batch_no','batch'),
     ('brd_medication_issue_lines','inventory_batch_no','batch'),
+    ('brd_vaccinations','inventory_batch_no','batch'),
+    ('brd_vaccinations','batch_no','batch'),
     ('brd_vaccination_issue_lines','inventory_batch_no','batch'),
+    ('wms_stock_balance','batch_no','batch'),
+    ('wms_stock_ledger','batch_no','batch'),
     ('chanjet_voucher_drafts','source_biz_id','source'),
     ('chanjet_voucher_drafts','source_biz_id','numeric_ledger'),
     ('chanjet_voucher_drafts','voucher_lines','json_source'),
@@ -149,3 +164,25 @@ SELECT b.batch_no,b.warehouse_code,b.status,b.qty_available,
 FROM public.inv_batches b LEFT JOIN public.sal_order_item_batch_allocations a USING(batch_no)
 WHERE b.batch_no=ANY(:'egg_cleanup_batches'::text[])
 GROUP BY b.batch_no,b.warehouse_code,b.status,b.qty_available ORDER BY b.warehouse_code,b.batch_no;
+
+-- Report only the identifiers and workflow facts required to resolve an outbound hit.
+SELECT 'OUTBOUND_REFERENCE' AS finding, o.batch_no,o.outbound_no,o.warehouse_code,o.status,o.type,
+       o.qty,
+       (SELECT count(*) FROM public.wms_outbound_items i WHERE i.outbound_no=o.outbound_no) AS item_count,
+       (SELECT count(*) FROM public.inv_ledger l WHERE l.ref_no=o.outbound_no) AS posted_ledger_count
+FROM public.wms_outbound o
+WHERE btrim(o.batch_no)=ANY(:'egg_cleanup_batches'::text[])
+ORDER BY o.batch_no,o.outbound_no;
+
+SELECT b.batch_no,b.warehouse_code,public.vet_egg_batch_held(b.batch_no) AS held,
+       count(*) FILTER (WHERE s.flock_no IS NULL OR s.production_date IS NULL) AS unresolved_sources,
+       count(*) FILTER (WHERE s.flock_no IS NOT NULL AND s.production_date IS NOT NULL
+         AND public.vet_egg_day_held(s.flock_no,s.production_date)) AS known_held_sources
+FROM public.inv_batches b JOIN LATERAL public.vet_egg_batch_sources(b.batch_no) s ON true
+WHERE b.batch_no=ANY(:'egg_cleanup_batches'::text[])
+GROUP BY b.batch_no,b.warehouse_code ORDER BY b.warehouse_code,b.batch_no;
+
+SELECT 'SPECIAL_CLEANUP_PHYSICAL_HOLD' AS finding,
+       count(*) FILTER (WHERE public.vet_egg_batch_held(b.batch_no)) AS held_batches,
+       count(*) FILTER (WHERE b.qty>0 AND public.vet_egg_batch_held(b.batch_no)) AS held_with_balance
+FROM public.inv_batches b WHERE b.batch_no=ANY(:'egg_cleanup_batches'::text[]);
