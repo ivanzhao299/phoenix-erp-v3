@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { EntityManager } from 'typeorm';
 import { laoInventoryDay } from './egg-daily-report';
-import { EGG_TEST_CASE } from './egg-test-case-manifest';
+import { EGG_TEST_CASE, EGG_TEST_CASE_LEGACY_LEDGER } from './egg-test-case-manifest';
 import { cancelEggTestCaseOutbound, EGG_TEST_CASE_OUTBOUND } from './egg-test-case-outbound';
 import { assertEggTestCaseReferencesClear, lockEggTestCaseReferences } from './egg-test-case-references';
 import { writeInvLedger } from './inventory-ledger.writer';
@@ -60,29 +60,52 @@ const exactQuantity = (raw: string | null) => {
   return Math.round(milli);
 };
 
-function validateBatch(target: Target, batch: Batch, original: Ledger[]) {
+export function validateEggTestCaseBatch(target: Target, batch: Batch, original: Ledger[]) {
   const house = `HOUSE-${target.houseCode}`;
+  const reviewed = EGG_TEST_CASE_LEGACY_LEDGER[target.batchNo];
+  const withoutSource = reviewed?.withoutSource;
+  const zeroBalance = exactQuantity(batch.qty) === 0 && exactQuantity(batch.qty_available) === 0;
   if (batch.company_code !== target.companyCode || batch.warehouse_code !== target.warehouseCode ||
     batch.egg_date !== target.eggDate || batch.status !== target.status || batch.source_type !== 'TEMP_PRODUCTION' ||
-    !batch.source_no || batch.unit !== null || batch.material_code !== null ||
+    (withoutSource ? batch.source_no !== null || !zeroBalance : !batch.source_no) ||
+    batch.unit !== null || batch.material_code !== null ||
     (batch.house !== house && batch.profile_house !== target.houseCode) ||
     (batch.house !== null && batch.house !== house) ||
     (batch.profile_house !== null && batch.profile_house !== target.houseCode) ||
-    (batch.unit_cost !== null && Number(batch.unit_cost) !== 0) ||
-    !batch.writable || !batch.no_recognized_flock) {
+    (batch.unit_cost !== null && Number(batch.unit_cost) !== 0)) {
     throw new Error(`EGG_TEST_CASE_BATCH_IDENTITY:${target.batchNo}`);
   }
-  const receipts = original.filter(row => row.change_type === 'TEMP_PRODUCTION_INBOUND');
-  if (receipts.length !== 1 || receipts[0].ref_no !== batch.source_no ||
-    (target.inboundLedgerId !== null && receipts[0].id !== String(target.inboundLedgerId)) ||
-    exactQuantity(receipts[0].qty_change) <= 0 ||
-    original.some(row => row.company_code !== batch.company_code || row.warehouse_code !== batch.warehouse_code ||
-      (row.cost_change !== null && Number(row.cost_change) !== 0) ||
+  // Old aliases and scheduler expiry entries stay in the full history digest.
+  // Only the reviewed rows with different warehouse/company codes are excluded from physical reconciliation.
+  const inWarehouse = (row: Ledger) => row.company_code === batch.company_code && row.warehouse_code === batch.warehouse_code;
+  const outsideWarehouse = original.filter(row => !inWarehouse(row));
+  const expectedOutside = reviewed?.outsideWarehouse ?? [];
+  if (outsideWarehouse.length !== expectedOutside.length || expectedOutside.some(([id, fact]) =>
+    !outsideWarehouse.some(row => row.id === id && row.fact_digest === fact))) {
+    throw new Error(`EGG_TEST_CASE_LEGACY_LEDGER_SCOPE:${target.batchNo}`);
+  }
+  const stockLedger = original.filter(inWarehouse);
+  const receipts = stockLedger.filter(row => row.change_type === 'TEMP_PRODUCTION_INBOUND');
+  const [receipt] = receipts;
+  if (receipts.length !== 1 || !receipt ||
+    (withoutSource ? receipt.id !== withoutSource.inbound[0] || receipt.fact_digest !== withoutSource.inbound[1]
+      : receipt.ref_no !== batch.source_no || receipt.id !== String(target.inboundLedgerId)) ||
+    exactQuantity(receipt.qty_change) <= 0 ||
+    stockLedger.some(row => (row.cost_change !== null && Number(row.cost_change) !== 0) ||
       (row.change_type !== 'TEMP_PRODUCTION_INBOUND' &&
-        (!['TEMP_PRODUCTION_REVERSAL', 'EXPIRE_WRITEOFF'].includes(row.change_type) || exactQuantity(row.qty_change) >= 0)))) {
+        (row.change_type !== 'TEMP_PRODUCTION_REVERSAL' || exactQuantity(row.qty_change) >= 0)))) {
     throw new Error(`EGG_TEST_CASE_ORIGINAL_LEDGER:${target.batchNo}`);
   }
-  return original.reduce((sum, row) => sum + exactQuantity(row.qty_change), 0);
+  const net = stockLedger.reduce((sum, row) => sum + exactQuantity(row.qty_change), 0);
+  if (withoutSource && (stockLedger.length !== 2 || net !== 0 || !stockLedger.some(row =>
+    row.change_type === 'TEMP_PRODUCTION_REVERSAL' &&
+    row.id === withoutSource.reversal[0] && row.fact_digest === withoutSource.reversal[1]))) {
+    throw new Error(`EGG_TEST_CASE_LEGACY_REVERSAL:${target.batchNo}`);
+  }
+  if (!(zeroBalance && net === 0) && (!batch.writable || !batch.no_recognized_flock)) {
+    throw new Error(`EGG_TEST_CASE_STOCK_ADMISSION:${target.batchNo}`);
+  }
+  return net;
 }
 
 async function inspectCase(manager: EntityManager, lock: boolean) {
@@ -138,7 +161,7 @@ async function inspectCase(manager: EntityManager, lock: boolean) {
     const original = rows.filter(row => row.change_type !== correction);
     const acknowledgement = debits.find(row => row.batch_no === target.batchNo);
     const corrections = rows.filter(row => row.change_type === correction);
-    const net = validateBatch(target, batch, original);
+    const net = validateEggTestCaseBatch(target, batch, original);
     const quantity = exactQuantity(batch.qty);
     const available = exactQuantity(batch.qty_available);
     if (net < 0 || net > target.quantity * 1000 ||
