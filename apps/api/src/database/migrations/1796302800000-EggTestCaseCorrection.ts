@@ -4,7 +4,7 @@ const ordinaryGuard = `NEW.qty<OLD.qty OR (NEW.qty_available IS DISTINCT FROM OL
   OR NEW.status IS DISTINCT FROM OLD.status AND NEW.status IN ('RESERVED','AVAILABLE')`;
 const availabilityCredit = `OLD.status='AVAILABLE' AND NEW.status='AVAILABLE' AND NEW.qty=OLD.qty AND NEW.qty_available>OLD.qty_available`;
 
-/** DDL only for one explicitly authorized test-data correction case. */
+/** @allow-data-dml: DDL trigger event declarations and a sys_dict value only; up never changes business rows. */
 export class EggTestCaseCorrection1796302800000 implements MigrationInterface {
   async up(q: QueryRunner): Promise<void> {
     if ((await q.query("SHOW transaction_isolation"))[0].transaction_isolation !== 'read committed') {

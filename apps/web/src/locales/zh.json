@@ -15295,6 +15295,7 @@
   "auto.literal.flock.bf0a6e0b5b54": "关闭附件预览",
   "auto.literal.flock.a413edf82edd": "业务证据预览",
   "warehouse.change_type.temp_production_reversal": "误入库冲销",
+  "warehouse.change_type.test_inventory_correction": "测试库存专项更正",
   "warehouse.note.temp_production_reversal": "误入库冲销 · 原入库流水 #{id}",
   "warehouse.note.temp_production_reversal_pending": "误入库冲销 · 备注待核验",
   "productionJobs.forbidden": "当前账号无权查看此范围或办理此操作。",

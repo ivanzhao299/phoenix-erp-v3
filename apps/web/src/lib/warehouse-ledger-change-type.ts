@@ -24,7 +24,6 @@ const CHANGE_TYPE_LABELS: Record<string, string> = {
   SCRAP: "报废",
   TEMP_PRODUCTION_INBOUND: "临时生产入库",
   TEMP_PRODUCTION_REVERSAL: "误入库冲销",
-  TEST_INVENTORY_CORRECTION: "测试库存专项更正",
   TRANSFER_IN: "调拨入库",
   TRANSFER_OUT: "调拨出库",
 };
@@ -58,9 +57,15 @@ const CHANGE_TYPE_TONES: Record<string, WarehouseLedgerChangeTone> = {
   TRANSFER_OUT: "warning",
 };
 
-export function formatWarehouseLedgerChangeType(value: unknown): string {
+export function formatWarehouseLedgerChangeType(
+  value: unknown,
+  t?: (key: string, fallback: string) => string,
+): string {
   const code = String(value ?? "").trim();
   if (!code) return "—";
+  if (code === "TEST_INVENTORY_CORRECTION" && t) {
+    return t("warehouse.change_type.test_inventory_correction", code);
+  }
   return CHANGE_TYPE_LABELS[code] ?? code;
 }
 

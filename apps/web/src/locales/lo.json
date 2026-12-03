@@ -15295,6 +15295,7 @@
   "auto.literal.flock.bf0a6e0b5b54": "ປິດການສະແດງໄຟລ໌ແນບ",
   "auto.literal.flock.a413edf82edd": "ສະແດງຫຼັກຖານປະກອບ",
   "warehouse.change_type.temp_production_reversal": "ຍົກເລີກການຮັບເຂົ້າຜິດ",
+  "warehouse.change_type.test_inventory_correction": "ການແກ້ໄຂສະເພາະສິນຄ້າຄົງຄັງທົດສອບ",
   "warehouse.note.temp_production_reversal": "ຍົກເລີກການຮັບເຂົ້າຜິດ · ລາຍການຮັບເຂົ້າເດີມ #{id}",
   "warehouse.note.temp_production_reversal_pending": "ຍົກເລີກການຮັບເຂົ້າຜິດ · ຕ້ອງກວດສອບໝາຍເຫດ",
   "productionJobs.forbidden": "ບັນຊີນີ້ບໍ່ມີສິດເຂົ້າເບິ່ງ ຫຼື ດຳເນີນການນີ້.",

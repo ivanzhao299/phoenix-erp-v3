@@ -14,6 +14,7 @@ fail() {
 [[ "${CASE_ACTOR:-}" =~ ^github:[A-Za-z0-9-]{1,39}$ ]] || fail CASE_ACTOR
 [[ "${CASE_ACTION_REF:-}" =~ ^https://github\.com/ivanzhao299/phoenix-erp-v3/actions/runs/[1-9][0-9]*$ ]] || fail CASE_ACTION_REF
 [[ "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]*$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]*$ ]] || fail RUN_ID
+[[ "$CASE_ACTION_REF" == "https://github.com/ivanzhao299/phoenix-erp-v3/actions/runs/$GITHUB_RUN_ID" ]] || fail RUN_BINDING
 if [ "$OPERATION" = apply ]; then
   [[ "${APPROVED_SNAPSHOT:-}" =~ ^[a-f0-9]{64}$ ]] || fail SNAPSHOT_BINDING
 else
