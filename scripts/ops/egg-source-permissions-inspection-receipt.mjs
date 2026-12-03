@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 const pendingByScope = {
   'feed-ledger-1202': /^1796131000000-FarmFeedCutoverControl 1796131100000-FeedOutboundSnapshots 1796131200000-RetireLegacyFarmFeedLedger$/,
   'egg-inventory-daily-1202': /^1796130000000-EggInventoryDaily$/,
+  'egg-test-case-1203': /^1796302800000-EggTestCaseCorrection$/,
   'packaging-shift-close-1128': /^1795800000000-PackagingShiftCloseSnapshot$/,
   'procurement-ap-1128': /^1795719000000-EnsureFinanceApPaymentAllocations$/,
   'egg-source-operations-1127': /^1795659000000-EggSourceOperationReceipts$/,
