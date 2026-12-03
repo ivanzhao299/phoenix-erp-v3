@@ -94,7 +94,6 @@ jobs:
         id: execute
         uses: appleboy/ssh-action@v1
         env:
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/data/phoenix-erp' }}
           OPERATION: ${{ inputs.operation }}
           TARGET_SHA: ${{ github.sha }}
           EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
@@ -120,7 +119,7 @@ jobs:
           proxy_port: 22
           capture_stdout: true
           command_timeout: 40m
-          envs: DEPLOY_PATH,OPERATION,TARGET_SHA,EXPECTED_MAIN_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,APPROVED_SNAPSHOT,CASE_CONFIRMATION,CASE_ACTOR,CASE_ACTION_REF,HOST_HELPER_SHA256,HOST_STAGE,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
+          envs: OPERATION,TARGET_SHA,EXPECTED_MAIN_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,APPROVED_SNAPSHOT,CASE_CONFIRMATION,CASE_ACTOR,CASE_ACTION_REF,HOST_HELPER_SHA256,HOST_STAGE,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
           script: |
             set -Eeuo pipefail
             umask 077
@@ -129,7 +128,7 @@ jobs:
             test -f "$HELPER" && test ! -L "$HELPER"
             test "$(sha256sum "$HELPER" | cut -d' ' -f1)" = "$HOST_HELPER_SHA256"
             chmod 700 "$HELPER"
-            export DEPLOY_REPO_ROOT="$DEPLOY_PATH"
+            export DEPLOY_REPO_ROOT=/data/phoenix-erp
             cd "$DEPLOY_REPO_ROOT"
             bash "$HELPER"
       - name: Retain sanitized execution receipt
