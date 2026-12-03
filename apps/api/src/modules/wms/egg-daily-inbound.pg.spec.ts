@@ -71,7 +71,7 @@ run('日产蛋生产入库 → 库存日报', () => {
       get: (key: string) =>
         key === 'dataScope' ? { isGlobal: true } : { username: 'fixture' },
     };
-    const api = new EggDailyService(db, cls as never);
+    const api = new EggDailyService(db, cls as never, { runScheduled: jest.fn() } as never);
     const inbound = new ProductionInboundService(
       db,
       cls as never,

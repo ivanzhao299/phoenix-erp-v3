@@ -1255,7 +1255,7 @@ fixture('formal installment documents — actual PostgreSQL 18 inventory and pro
       if (reportMigration.isTransactionActive) await reportMigration.rollbackTransaction();
       await reportMigration.release();
     }
-    const reportApi = new EggDailyService(db, { get: () => ({ isGlobal: true }) } as never);
+    const reportApi = new EggDailyService(db, { get: () => ({ isGlobal: true }) } as never, { runScheduled: jest.fn() } as never);
     const { data: { today } } = await reportApi.options();
     const frozen = await ready(input(100));
     expect((await reportApi.report('FARM-A', today)).data.total.production).toBe(0);
