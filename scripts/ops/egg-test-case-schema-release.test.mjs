@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { canonicalDigest } from './production-maintenance-receipts.mjs';
-import { originalLedger, snapshotQueries, validateCatalog, verifySource } from './egg-test-case-schema-release.mjs';
+import { originalLedger, recoveryFiles, snapshotQueries, validateCatalog, verifyRecoveryPins, verifyRecoverySource, verifySource } from './egg-test-case-schema-release.mjs';
 import { parseInspectionReceipt } from './egg-source-permissions-inspection-receipt.mjs';
 
 const beforeSecurity = { triggerDefinitions: [], functionDefinitions: [], indexDefinitions: [] };
 const afterSecurity = { triggerDefinitions: [['inv_batches','vet_check_stock','O',false,false,'...'],
   ['inv_batches','vet_verify_disposition','O',true,true,'...']], functionDefinitions: [], indexDefinitions: [] };
-const empty = { primary: true, tables: [], functions: [], triggers: [
+const empty = { primary: true, serverMajor: 18, tables: [], functions: [], triggers: [
   { name: 'vet_check_stock', table: 'inv_batches', enabled: 'O', definition: '...', function_definition: '...' },
   { name: 'vet_verify_disposition', table: 'inv_batches', enabled: 'O', definition: '...', function_definition: '...' },
 ], indexes: [], dict: [], debits: null, tableDefinition: null, security: beforeSecurity };
@@ -20,7 +20,7 @@ const triggers = ['aa_wms_egg_test_case_reject_unbound_ledger', 'vet_check_stock
   'wms_egg_test_case_accept_receipt', 'wms_egg_test_case_audit_immutable', 'wms_egg_test_case_debits_immutable',
   'wms_egg_test_case_ledger_immutable', 'wms_egg_test_case_outbound_immutable', 'wms_egg_test_case_verify_debit'];
 const applied = {
-  primary: true, tables, functions: [...functions].sort().map(name => ({ name, definition: '...' })),
+  primary: true, serverMajor: 18, tables, functions: [...functions].sort().map(name => ({ name, definition: '...' })),
   triggers: [...triggers].sort().map(name => ({ name,
     table: name === 'vet_check_stock' || name === 'vet_verify_disposition' ? 'inv_batches' :
       name === 'aa_wms_egg_test_case_reject_unbound_ledger' || name === 'wms_egg_test_case_ledger_immutable' ? 'inv_ledger' :
@@ -68,6 +68,29 @@ test('the migration ledger may gain only the exact schema migration', () => {
   assert.throws(() => originalLedger({ ...before, typeorm: [...before.typeorm, migration] }, false), /LEDGER_DELTA/);
   assert.throws(() => originalLedger({ ...before, typeorm: [migration, migration] }, true), /LEDGER_DELTA/);
   assert.throws(() => verifySource('main', assert.fail), /EGG_TEST_CASE_SCHEMA_HOLD=TARGET/);
+});
+
+test('recovery source is an exact follow-up to the original applied main source', () => {
+  const env = { TARGET_SHA: 'a'.repeat(40), RECOVERY_SOURCE_SHA: 'db24111eb176319f061382859fcd0c9115f3e861',
+    RECOVERY_APPLY_RUN: '47057670054-1', RECOVERY_INSPECTION_RUN: '47057476694-1',
+    EXPECTED_BEFORE_LEDGER_SHA256: 'a397a80da7572bfec4c06dccdb84d34a095448811d617c91b27a9a1976a7cdb2',
+    EXPECTED_VET_INSPECTION_SHA256: '06ad7d99adc660bdebbed74f6be4ccb8fa580d05b20dc2638be7e820c5c62a8d' };
+  assert.equal(verifyRecoveryPins(env), true);
+  assert.throws(() => verifyRecoveryPins({ ...env, RECOVERY_APPLY_RUN: '1-1' }), /RECOVERY_BINDING/);
+  const target = 'a'.repeat(40), head = 'b'.repeat(40), tree = 'tree';
+  const allowed = recoveryFiles;
+  const git = (...args) => {
+    if (args[0] === 'show' && args[3] === target) return 'db24111eb176319f061382859fcd0c9115f3e861 ' + head;
+    if (args[0] === 'rev-parse' && args[1] === head + '^{tree}') return tree;
+    if (args[0] === 'rev-parse' && args[1] === target + '^{tree}') return tree;
+    if (args[0] === 'diff' && args[1] === '--no-renames' && args[2] === '--name-only' && args[3] === 'db24111eb176319f061382859fcd0c9115f3e861') return allowed.join('\n');
+    if (args[0] === 'diff' && args[1] === '--no-renames' && args[2] === '--name-only') return '';
+    if (args[0] === 'diff' && args[1] === '--no-renames' && args[2] === '--name-status') return 'A\tapps/api/src/database/migrations/1796302800000-EggTestCaseCorrection.ts';
+    if (args[0] === 'rev-parse' && args[1] === target + ':apps/api/src/database/migrations/1796302800000-EggTestCaseCorrection.ts') return '7d816873aec2c8a3881477deeccf426b83d9d7ab';
+    if (args[0] === 'rev-parse' && args[1] === target + ':apps/api/src/modules/wms/egg-test-case-manifest.ts') return '4c8f5caed57d50667e8dc7362055ef76daa47eb9';
+    assert.fail('Unexpected git query: ' + args.join(' '));
+  };
+  assert.equal(verifyRecoverySource(target, git).recoveryOf, 'db24111eb176319f061382859fcd0c9115f3e861');
 });
 
 test('inspection receipt accepts only the single test-case migration scope', () => {

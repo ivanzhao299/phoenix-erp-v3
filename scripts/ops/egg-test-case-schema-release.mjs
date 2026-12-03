@@ -9,6 +9,11 @@ import { losslessJsonFacts } from './production-lossless-json.mjs';
 
 const baseline = '4e4212f6fa87836cfe0e246b0423974120286379';
 const feature = '7b6ea987efd141beb441e83e0b19e47cb55c17bb';
+const appliedSource = 'db24111eb176319f061382859fcd0c9115f3e861';
+const recoveryApplyRun = '47057670054-1';
+const recoveryInspectionRun = '47057476694-1';
+const recoveryBeforeLedger = 'a397a80da7572bfec4c06dccdb84d34a095448811d617c91b27a9a1976a7cdb2';
+const recoveryInspectionSha = '06ad7d99adc660bdebbed74f6be4ccb8fa580d05b20dc2638be7e820c5c62a8d';
 const timestamp = 1796302800000;
 const name = 'EggTestCaseCorrection';
 export const unit = timestamp + '-' + name;
@@ -42,6 +47,21 @@ export function verifySource(target, git) {
   return { target, baseline, migrations: [{ path: migration, blob: migrationBlob }] };
 }
 
+export const recoveryFiles = ['.github/workflows/controlled-pending-migration-apply.yml',
+  'scripts/ops/egg-test-case-schema-release.mjs', 'scripts/ops/egg-test-case-schema-release.test.mjs'].sort();
+export function verifyRecoverySource(target, git) {
+  if (!sha.test(target ?? '')) hold('RECOVERY_TARGET');
+  const [parent, head, ...extra] = git('show', '-s', '--format=%P', target).split(' ');
+  if (parent !== appliedSource || !sha.test(head ?? '') || extra.length ||
+      git('rev-parse', head + '^{tree}') !== git('rev-parse', target + '^{tree}')) hold('RECOVERY_EXACT_MAIN_MERGE');
+  const changed = git('diff', '--no-renames', '--name-only', appliedSource, target).split('\n').sort();
+  if (canonicalDigest(changed) !== canonicalDigest(recoveryFiles)) hold('RECOVERY_RELEASE_SCOPE');
+  if (git('diff', '--no-renames', '--name-only', baseline, target, '--', ...CONTRACT.criticalFiles)) hold('PROTECTED_SOURCE');
+  if (git('diff', '--no-renames', '--name-status', baseline, target, '--', ...MIGRATION_PATHS) !== 'A\t' + migration ||
+      git('rev-parse', target + ':' + migration) !== migrationBlob || git('rev-parse', target + ':' + manifest) !== manifestBlob) hold('MIGRATION_SET');
+  return { target, baseline, migrations: [{ path: migration, blob: migrationBlob }], recoveryOf: appliedSource };
+}
+
 export function originalLedger(ledger, applied) {
   if (!Array.isArray(ledger?.legacy) || !Array.isArray(ledger?.typeorm)) hold('LEDGER');
   const matches = ledger.typeorm.filter(row => String(row.timestamp) === String(timestamp) || row.name === name + timestamp);
@@ -63,9 +83,14 @@ const indexes = ['wms_egg_test_case_debits_pkey', 'wms_egg_test_case_ledger_batc
 const securitySchemaBefore = '1f94f1d640e332979a519ed5f53a9784a3d480a8c9bfc537cb83c6a560b64025';
 const securitySchemaAfter = 'f01ba57ad9202dc87fb8510b74e9eccb81ff9bf7df953faaf647b87d4f5260f7';
 const debitTableSchemaAfter = '5f898bb91c63d15d07e3c5254001c34e8a529db79d0cab17b6e7861d5676b16a';
+const debitTableSchemaByMajor = {
+  16: 'bdfb6004a4105a8710854d6df67471305f824071ac248b99d3147f6b76619dc4',
+  18: debitTableSchemaAfter,
+};
 const sqlList = values => values.map(value => "'" + value + "'").join(',');
 export function catalogSql(applied) { return `SELECT jsonb_build_object(
   'primary', NOT pg_is_in_recovery(),
+  'serverMajor', current_setting('server_version_num')::integer / 10000,
   'tables', coalesce((SELECT jsonb_agg(relname ORDER BY relname) FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p') AND relname IN (${sqlList(tables)})), '[]'::jsonb),
   'functions', coalesce((SELECT jsonb_agg(jsonb_build_object('name',p.proname,'definition',pg_get_functiondef(p.oid)) ORDER BY p.proname,pg_get_function_identity_arguments(p.oid)) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN (${sqlList(functions)})), '[]'::jsonb),
   'triggers', coalesce((SELECT jsonb_agg(jsonb_build_object('name',t.tgname,'table',c.relname,'enabled',t.tgenabled,
@@ -92,8 +117,9 @@ export function catalogSql(applied) { return `SELECT jsonb_build_object(
 )::text;`; }
 
 export function validateCatalog(row, applied, expectedSecuritySha256 = applied ? securitySchemaAfter : securitySchemaBefore,
-  expectedTableSha256 = applied ? debitTableSchemaAfter : canonicalDigest(null)) {
+  expectedTableSha256 = applied ? debitTableSchemaByMajor[row?.serverMajor] : canonicalDigest(null)) {
   if (row?.primary !== true) hold('DATABASE_NOT_PRIMARY');
+  if (![16,18].includes(row.serverMajor)) hold('DATABASE_VERSION_UNSUPPORTED');
   if (!row.security || !Array.isArray(row.security.triggerDefinitions) || !Array.isArray(row.security.functionDefinitions) ||
       !Array.isArray(row.security.indexDefinitions)) hold('CASE_SCHEMA_SECURITY_DEFINITION');
   if (!hash.test(expectedSecuritySha256) || canonicalDigest(row.security) !== expectedSecuritySha256) hold('CASE_SCHEMA_SECURITY_DEFINITION');
@@ -210,8 +236,10 @@ function snapshot(applied) {
   return reviewSnapshot({ auditRaw, factsRaw, ledgerRaw, catalogRaw, applied });
 }
 
-function evidence(env, reviewed, applied) {
-  if (!hash.test(env.VET_CI_SHA256 ?? '') || !/^ghcr\.io\/ivanzhao299\/phoenix-erp-v3\/api@sha256:[a-f0-9]{64}$/.test(env.VET_API_IMAGE ?? '')) hold('CANDIDATE_IMAGE');
+function evidence(env, reviewed, applied, recovery = false) {
+  const apiImage = recovery ? env.RECOVERY_VET_API_IMAGE : env.VET_API_IMAGE;
+  const ci = recovery ? env.RECOVERY_VET_CI_SHA256 : env.VET_CI_SHA256;
+  if (!hash.test(ci ?? '') || !/^ghcr\.io\/ivanzhao299\/phoenix-erp-v3\/api@sha256:[a-f0-9]{64}$/.test(apiImage ?? '')) hold('CANDIDATE_IMAGE');
   const runtime = captureRuntime();
   if (env.RUNNING_CHECKOUT !== baseline || !['api', 'web'].every(service => runtime[service]?.revision === baseline)) hold('RUNNING_BASELINE');
   const current = snapshot(applied);
@@ -219,10 +247,20 @@ function evidence(env, reviewed, applied) {
   const beforeLedger = digest(JSON.stringify(before));
   const expected = applied ? env.EXPECTED_BEFORE_LEDGER_SHA256 : env.LEDGER_SHA256;
   if (beforeLedger !== expected || (!applied && env.PENDING_CLASSES?.trim() !== unit)) hold('LEDGER_MOVED');
-  if (applied && (canonicalDigest(before) !== canonicalDigest(JSON.parse(env.BEFORE_LEDGER)) ||
+  if (applied && !recovery && (canonicalDigest(before) !== canonicalDigest(JSON.parse(env.BEFORE_LEDGER)) ||
       canonicalDigest(current.ledger) !== canonicalDigest(JSON.parse(env.AFTER_LEDGER)))) hold('AUDIT_LEDGER_MOVED');
-  return canonicalDigest({ reviewed, runtime, beforeLedger, audit: current.audit, caseFacts: current.facts,
-    apiImage: env.VET_API_IMAGE, ci: env.VET_CI_SHA256 });
+  return canonicalDigest({ reviewed, runtime, beforeLedger, audit: current.audit, caseFacts: current.facts, apiImage, ci });
+}
+
+export function verifyRecoveryPins(env) {
+  if (env.RECOVERY_SOURCE_SHA !== appliedSource || env.RECOVERY_APPLY_RUN !== recoveryApplyRun ||
+      env.RECOVERY_INSPECTION_RUN !== recoveryInspectionRun || env.EXPECTED_BEFORE_LEDGER_SHA256 !== recoveryBeforeLedger ||
+      env.EXPECTED_VET_INSPECTION_SHA256 !== recoveryInspectionSha) hold('RECOVERY_BINDING');
+  return true;
+}
+export function verifyRecoveryContext(env, git) {
+  verifyRecoveryPins(env);
+  return { recovery: verifyRecoverySource(env.TARGET_SHA, git), original: verifySource(env.RECOVERY_SOURCE_SHA, git) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -230,11 +268,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const env = process.env;
     const git = (...args) => execFileSync('git', ['--no-replace-objects', '-c', 'safe.directory=' + process.cwd(),
       '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    const reviewed = verifySource(env.TARGET_SHA, git);
     const action = process.argv[2];
-    if (action === 'source') console.log(JSON.stringify(reviewed));
-    else if (action === 'inspect') console.log(evidence(env, reviewed, false));
+    const recoveryContext = action === 'recover' || action === 'source' &&
+      [env.RECOVERY_APPLY_RUN, env.RECOVERY_SOURCE_SHA].some(Boolean);
+    if (recoveryContext) {
+      const context = verifyRecoveryContext(env, git);
+      if (action === 'source') console.log(JSON.stringify(context));
+      else if (action === 'recover') {
+        const proof = evidence(env, context.original, true, true);
+        if (proof !== env.EXPECTED_VET_INSPECTION_SHA256) hold('RECOVERY_FACTS_MOVED');
+        console.log('EGG_TEST_CASE_SCHEMA_RECOVERY=READ_ONLY_ORIGINAL_INSPECTION_REPRODUCED');
+      } else hold('COMMAND');
+    } else if (action === 'source') console.log(JSON.stringify(verifySource(env.TARGET_SHA, git)));
+    else if (action === 'inspect') console.log(evidence(env, verifySource(env.TARGET_SHA, git), false));
     else if (action === 'after') {
+      const reviewed = verifySource(env.TARGET_SHA, git);
       if (evidence(env, reviewed, true) !== env.EXPECTED_VET_INSPECTION_SHA256) hold('FACTS_MOVED');
       console.log('EGG_TEST_CASE_SCHEMA_POST_MIGRATION=EXACT_CASE_FACTS_PRESERVED');
     } else hold('COMMAND');
