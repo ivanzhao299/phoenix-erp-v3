@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { flockSettlementReasonLabel } from '@/components/breeding/flock-settlement-labels';
 import { documentIdPattern } from '@/components/breeding/flock-lifecycle-workspace';
 import { ConfirmDialogV2 } from '@/components/design-system';
 import { useLanguage } from '@/contexts/LanguageContext';
@@ -114,7 +115,7 @@ function DeliveryLookup({ editable, onOpenInvoice }: Props & { editable: boolean
         <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       {result.creation_status === 'REVIEW_REQUIRED' && <p role="status">{t('flockCash.REVIEW_REQUIRED')}</p>}
       {result.creation_status === 'OUT_OF_SCOPE' && <p role="status">
-        {t('flockCash.reason.' + result.reason_code, t('flockCash.OUT_OF_SCOPE'))}
+        {t(flockSettlementReasonLabel(result.reason_code))}
       </p>}
       {!result.creation_status && !result.invoice_id && <p role="status">{t('flockCash.OUT_OF_SCOPE')}</p>}
       {result.invoice_id && (!result.creation_status || result.creation_status === 'EXISTING') && <>

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import request from '@/lib/api-client';
+import { flockSettlementReasonLabel } from './flock-settlement-labels';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { usePermission } from '@/hooks/usePermission';
 import { ConfirmDialogV2, StatusBadge } from '@/components/design-system';
@@ -77,7 +78,7 @@ function FinanceSummaryPanel({ documentId, editable }: { documentId: string; edi
     {canIssue && <button type="button" onClick={() => setConfirm(true)}>{t('flockCash.create')}</button>}
     {summary?.creation_status === 'REVIEW_REQUIRED' && <p role="status">{t('flockCash.REVIEW_REQUIRED')}</p>}
     {summary?.creation_status === 'OUT_OF_SCOPE' && summary.reason_code !== 'READ_ONLY_PHASE' && <p role="status">
-      {t('flockCash.reason.' + summary.reason_code, t('flockCash.OUT_OF_SCOPE'))}
+      {t(flockSettlementReasonLabel(summary.reason_code))}
     </p>}
     <ConfirmDialogV2 open={confirm && canIssue} title={t('flockCash.create')} message={<>
       <p>{t('flockCash.createExplanation')}</p>{error && <p role="alert">{translateLiteral(error)}</p>}
