@@ -53,13 +53,16 @@ it.each(['zh','en','lo'])('shows business notes in the real ledger table without
   const ordinary='{"customer":"ordinary note remains unchanged"}';
   context.rows=[{id:1,change_type:'TEMP_PRODUCTION_REVERSAL',note:trace},
     ...invalid.map((note,index)=>({id:index+2,change_type:'TEMP_PRODUCTION_REVERSAL',note})),
-    {id:100,change_type:'TEMP_PRODUCTION_INBOUND',note:ordinary}];
+    {id:100,change_type:'TEMP_PRODUCTION_INBOUND',note:ordinary},
+    {id:101,change_type:'TEST_INVENTORY_CORRECTION',note:'case cleanup reference'}];
   await act(async()=>root.render(<LedgerPage/>));
   const dictionary=lang==='en'?en:lang==='lo'?lo:zh;
   const cells=Array.from(host.querySelectorAll('td')).map(cell=>cell.textContent);
   expect(cells).toContain(dictionary['warehouse.note.temp_production_reversal'].replace('{id}','649'));
   expect(cells.filter(text=>text===dictionary['warehouse.note.temp_production_reversal_pending'])).toHaveLength(invalid.length);
   expect(cells).toContain(ordinary);
+  expect(cells).toContain(dictionary['warehouse.change_type.test_inventory_correction']);
+  expect(cells).not.toContain('TEST_INVENTORY_CORRECTION');
   expect(host.textContent).not.toMatch(/private-plan-digest|private-execution-actor|broken-private-receipt|plan_sha256|technical_actor/);
   expect(context.rows[0].note).toBe(trace);
 });
