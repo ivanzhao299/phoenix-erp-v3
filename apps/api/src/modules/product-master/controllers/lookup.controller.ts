@@ -238,7 +238,7 @@ export class LookupController {
 
   /** GET /api/lookup/customers — 客户下拉（替代 /master-data/runtime/customer/active） */
   @Get('customers')
-  async customers() {
+  async customers(@Query('companyCode') requestedCompanyCode?: string) {
     const scope = await this.resolveCompanyScope('MENU_MD_CUSTOMER');
     if (!scope.isGlobal && scope.companyCodes.length === 0) return { code: 200, data: [] };
     const params: any[] = [];
@@ -246,6 +246,15 @@ export class LookupController {
     if (!scope.isGlobal) {
       params.push(scope.companyCodes);
       conds.push(`company_code = ANY($${params.length})`);
+    }
+    if (requestedCompanyCode !== undefined && typeof requestedCompanyCode !== 'string') {
+      throw new BadRequestException('公司筛选无效');
+    }
+    if (requestedCompanyCode?.trim()) {
+      const companyCode = requestedCompanyCode.trim();
+      if (!scope.isGlobal && !scope.companyCodes.includes(companyCode)) return { code: 200, data: [] };
+      params.push(companyCode);
+      conds.push(`company_code = $${params.length}`);
     }
     const rows = await this.em.query(
       `SELECT customer_no AS code, customer_name AS name, customer_type AS "customerType",

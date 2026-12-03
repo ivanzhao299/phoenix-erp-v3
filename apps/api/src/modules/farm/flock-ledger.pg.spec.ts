@@ -272,6 +272,32 @@ suite('approved flock ledger on isolated PostgreSQL',()=>{
     await post(await create({kind:'SELL_HELD',customerCode:'CUST',currencyCode:'CNY',unitPrice:10,receiver:'customer-witness',flockNo:'FA',quantity:6,heldId:held.id,salesRef:'DISPATCH-1',expectedHeldVersion:0,expectedVersion:2,businessDate:'2026-11-13'}));
     expect((await bal()).quantity).toBe(85);expect((await ds.query('SELECT quantity FROM brd_flock_held_balances'))[0].quantity).toBe(4);
   });
+  it('locates one cull batch and returns only its posted deliveries, including after depletion', async () => {
+    await baseline();
+    const other = await post(await create({kind:'CULL',flockNo:'FA',quantity:10,positionCode:'STORE',businessDate:'2026-11-11'}));
+    const original = await post(await create({kind:'CULL',flockNo:'FA',quantity:10,positionCode:'PEN',expectedVersion:1,businessDate:'2026-11-11'}));
+    const held = (await s.detail(original.id, scope)).held_batch;
+    const otherHeld = (await s.detail(other.id, scope)).held_batch;
+    expect(held).toMatchObject({quantity:10,position_code:'PEN'});
+    expect(otherHeld.id).not.toBe(held.id);
+    await ds.query("INSERT INTO sal_customers VALUES('OTHER-COMPANY','CB','ACTIVE') ON CONFLICT DO NOTHING");
+    const sale = {kind:'SELL_HELD',customerCode:'CUST',currencyCode:'CNY',unitPrice:10,receiver:'customer-witness',
+      flockNo:'FA',quantity:6,heldId:held.id,salesRef:'SIGNED-1',expectedHeldVersion:0,expectedVersion:2,businessDate:'2026-11-12'};
+    await expect(create({...sale,customerCode:'OTHER-COMPANY'})).rejects.toThrow('客户');
+    const first = await create(sale);
+    expect((await searchFlockDocuments(ds.manager,scope,{heldId:held.id})).items).toEqual([]);
+    await post(first);
+    expect((await s.detail(original.id, scope)).held_batch.quantity).toBe(4);
+    const second = await post(await create({...sale,quantity:4,salesRef:'SIGNED-2',expectedVersion:3,expectedHeldVersion:1}));
+    expect((await s.detail(original.id, scope)).held_batch.quantity).toBe(0);
+    expect((await s.detail(other.id, scope)).held_batch.quantity).toBe(10);
+    expect((await bal()).quantity).toBe(80);
+    const firstPage = await searchFlockDocuments(ds.manager,scope,{heldId:held.id,limit:'1'});
+    const nextPage = await searchFlockDocuments(ds.manager,scope,{heldId:held.id,limit:'1',cursor:firstPage.nextCursor!});
+    expect([...firstPage.items,...nextPage.items].map(row=>row.id).sort()).toEqual([first.id,second.id].sort());
+    expect((await searchFlockDocuments(ds.manager,scope,{heldId:otherHeld.id})).items).toEqual([]);
+    expect((await searchFlockDocuments(ds.manager,{...scope,companyCodes:['CB']},{heldId:held.id})).items).toEqual([]);
+  });
   it('rejects unsupported sale precision or a zero settlement and posts a reproducible receipt after close',async()=>{
     await baseline();
     await post(await create({kind:'CULL',flockNo:'FA',quantity:10,positionCode:'P1',businessDate:'2026-11-11'}));

@@ -361,7 +361,15 @@ export class FlockLifecycleService {
       if (p.kind==='CLOSE') {
         p.originalOccupancyId=await checkLockedClose(m,p.flockNo,h,p.businessDate,p);
       }
-      if (p.kind==='SELL_HELD') assertHeldSalePrice(p.unitPrice,p.quantity);
+      if (p.kind==='SELL_HELD') {
+        assertHeldSalePrice(p.unitPrice,p.quantity);
+        const [held]=await m.query('SELECT id,flock_no,company_code,house_code FROM brd_flock_held_balances WHERE id=$1',[p.heldId]);
+        if (!held || held.flock_no!==p.flockNo || held.company_code!==h.company_code || held.house_code!==p.houseCode) {
+          throw new BadRequestException('待售批次不属于所选公司、鸡舍和鸡群');
+        }
+        const [customer]=await m.query("SELECT 1 FROM sal_customers WHERE customer_no=$1 AND company_code=$2 AND status='ACTIVE'",[p.customerCode,h.company_code]);
+        if (!customer) throw new BadRequestException('客户未启用或不属于本公司');
+      }
       await assertFlockEvidence(m,p,h,actor.id);
       if(p.kind==='REPORT_CORRECTION'){
         await this.assertHistoricalReportWindow(m,p.flockNo,p.houseCode,p.businessDate);
@@ -584,8 +592,9 @@ export class FlockLifecycleService {
   }
   async held(scope: OrgScope) {
     const params: any[]=[];const where=scopeWhere(scope,params,'f.');
-    return this.db.query(`SELECT b.*,COALESCE(f.mapped_site_code,'') AS site_code FROM brd_flock_held_balances b
-      JOIN (SELECT farm_code,company_code,mapped_site_code,mapped_site_code AS site_code FROM brd_farms) f ON f.farm_code=b.farm_code
+    return this.db.query(`SELECT b.*,COALESCE(f.mapped_site_code,'') AS site_code,h.house_name FROM brd_flock_held_balances b
+      JOIN (SELECT farm_code,company_code,mapped_site_code,mapped_site_code AS site_code FROM brd_farms) f ON f.farm_code=b.farm_code AND f.company_code=b.company_code
+      LEFT JOIN brd_houses h ON h.house_code=b.house_code AND h.farm_code=b.farm_code
       ${where?'WHERE '+where:''} ORDER BY b.id`,params);
   }
   async care(scope: OrgScope) {
@@ -622,13 +631,20 @@ export class FlockLifecycleService {
   async detail(id: string, scope: OrgScope) {
     const [doc]=await this.db.query('SELECT *,business_date::text AS business_date FROM brd_flock_documents WHERE id=$1',[id]);
     if (!doc) throw new NotFoundException('单据不存在');
-    await this.house(this.db,doc.house_code,scope);
+    const sourceHouse=await this.house(this.db,doc.house_code,scope);
     const events=await this.db.query(`WITH grouped AS (SELECT document_id,flock_no,MIN(recorded_at) AS at,SUM(quantity_delta) AS delta FROM brd_flock_events WHERE flock_no=$2 GROUP BY document_id,flock_no),
       balances AS (SELECT *,SUM(delta) OVER(PARTITION BY flock_no ORDER BY at,document_id) AS closing FROM grouped)
       SELECT e.*,e.business_date::text AS business_date,b.closing-b.delta AS document_opening_qty,b.closing AS document_closing_qty FROM brd_flock_events e JOIN balances b ON b.document_id=e.document_id AND b.flock_no=e.flock_no
       WHERE e.document_id=$1 ORDER BY e.line_no`,[id,doc.flock_no]);
     const audits=await this.db.query('SELECT * FROM brd_flock_document_audits WHERE document_id=$1 ORDER BY version',[id]);
     const amendments=doc.kind==='CLOSE'?await this.db.query("SELECT id,business_date::text AS business_date,payload->>'differenceReceipt' AS difference_receipt,posted_at FROM brd_flock_documents WHERE kind='REPORT_CORRECTION' AND status='POSTED' AND payload->'originalZeroConfirmation'->>'documentId'=$1 ORDER BY posted_at",[id]):[];
+    const cullEvents = doc.kind === 'CULL' && doc.status === 'POSTED'
+      && sourceHouse.company_code === doc.company_code && sourceHouse.farm_code === doc.farm_code
+      ? events.filter((event: { kind: string; held_delta: number }) => event.kind === 'CULL' && event.held_delta > 0) : [];
+    const [heldBatch] = cullEvents.length === 1 && cullEvents[0].held_id
+      ? await this.db.query(`SELECT id,quantity,position_code FROM brd_flock_held_balances
+          WHERE id=$1 AND document_id=$2 AND company_code=$3 AND farm_code=$4 AND house_code=$5 AND flock_no=$6`,
+        [cullEvents[0].held_id,id,doc.company_code,doc.farm_code,doc.house_code,doc.flock_no]) : [];
     const [settlement]=doc.kind==='SELL_HELD'&&doc.status==='POSTED'
       ? await this.db.query('SELECT * FROM brd_flock_sales_settlements WHERE document_id=$1',[id]) : [];
     const [authorizedDocument]=doc.kind==='HISTORY_AUTH' ? await this.db.query(`
@@ -636,7 +652,7 @@ export class FlockLifecycleService {
       WHERE company_code=$1 AND farm_code=$2 AND house_code=$3 AND flock_no=$4 AND site_code IS NOT DISTINCT FROM $5
         AND source_key=$6 AND kind<>'HISTORY_AUTH'`,
       [doc.company_code,doc.farm_code,doc.house_code,doc.flock_no,doc.site_code,doc.payload.authorizedSourceKey]) : [];
-    return {...doc,events,audits,amendments,settlement:settlement??null,authorized_document_id:authorizedDocument?.id??null};
+    return {...doc,events,audits,amendments,settlement:settlement??null,held_batch:heldBatch??null,authorized_document_id:authorizedDocument?.id??null};
   }
 
   async evidence(id: string,fileId: string,scope: OrgScope) {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import request from '@/lib/api-client';
 import { useLanguage } from '@/contexts/LanguageContext';
@@ -14,6 +14,8 @@ type FinanceSummary = {
   received_amount?: string;
   outstanding_amount?: string;
   collection_status: string;
+  creation_status?: 'READY' | 'EXISTING' | 'REVIEW_REQUIRED' | 'OUT_OF_SCOPE';
+  reason_code?: string;
 };
 
 export default function FlockSettlementFinance({ documentId }: { documentId: string }) {
@@ -29,12 +31,14 @@ function FinanceSummaryPanel({ documentId, editable }: { documentId: string; edi
   const [revision, setRevision] = useState(0);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const requestVersion = useRef(0);
   useEffect(() => {
     const controller = new AbortController();
+    const version = ++requestVersion.current;
     request<FinanceSummary>(path,{ signal:controller.signal,silent:true }).then(result=>{
-      if (!controller.signal.aborted) setSummary(result);
+      if (!controller.signal.aborted && version === requestVersion.current) setSummary(result);
     }).catch((failure: unknown)=>{
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '');
+      if (!controller.signal.aborted && version === requestVersion.current) setError(failure instanceof Error ? failure.message : '');
     });
     return () => controller.abort();
   },[path,revision]);
@@ -43,7 +47,9 @@ function FinanceSummaryPanel({ documentId, editable }: { documentId: string; edi
     setBusy(true);
     setError('');
     try {
-      setSummary(await request<FinanceSummary>(path,{ method:'POST',body:'{}',silent:true }));
+      const version = requestVersion.current;
+      const result = await request<FinanceSummary>(path,{ method:'POST',body:'{}',silent:true });
+      if (version === requestVersion.current) setSummary(result);
       setConfirm(false);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t('flockCash.loadError'));
@@ -52,6 +58,8 @@ function FinanceSummaryPanel({ documentId, editable }: { documentId: string; edi
     }
   }
 
+  const canIssue = Boolean(editable && summary && !summary.invoice_id
+    && (summary.creation_status === 'READY' || !summary.creation_status || summary.reason_code === 'READ_ONLY_PHASE'));
   const label = (status: string) => t(String('flockCash.' + status),status);
   return <section aria-label={t('flockCash.title')}>
     <h4>{t('flockCash.title')}</h4>
@@ -66,8 +74,12 @@ function FinanceSummaryPanel({ documentId, editable }: { documentId: string; edi
         {' · '}{t('flockCash.outstanding')} {summary.outstanding_amount} {summary.currency_code}</>}
     </p>}
     {summary?.invoice_id && <Link href={{pathname:'/finance2/ar',query:{invoiceId:summary.invoice_id}}}>{summary.ar_no}</Link>}
-    {summary && !summary.invoice_id && editable && <button type="button" onClick={() => setConfirm(true)}>{t('flockCash.create')}</button>}
-    <ConfirmDialogV2 open={confirm} title={t('flockCash.create')} message={<>
+    {canIssue && <button type="button" onClick={() => setConfirm(true)}>{t('flockCash.create')}</button>}
+    {summary?.creation_status === 'REVIEW_REQUIRED' && <p role="status">{t('flockCash.REVIEW_REQUIRED')}</p>}
+    {summary?.creation_status === 'OUT_OF_SCOPE' && summary.reason_code !== 'READ_ONLY_PHASE' && <p role="status">
+      {t('flockCash.reason.' + summary.reason_code, t('flockCash.OUT_OF_SCOPE'))}
+    </p>}
+    <ConfirmDialogV2 open={confirm && canIssue} title={t('flockCash.create')} message={<>
       <p>{t('flockCash.createExplanation')}</p>{error && <p role="alert">{translateLiteral(error)}</p>}
     </>} onConfirm={() => void create()} onCancel={() => { setConfirm(false); setError(''); }} loading={busy} />
   </section>;

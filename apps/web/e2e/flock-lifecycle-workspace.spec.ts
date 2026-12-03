@@ -491,3 +491,59 @@ for (const permitted of [true, false]) {
     }
   });
 }
+
+test('opens the precise held batch from a posted cull on a 390px mobile viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const requests = await workspaceFixture(page);
+  const batch = '30000000-0000-4000-8000-000000000665';
+  const other = '30000000-0000-4000-8000-000000000666';
+  await page.route('**/api/v3/farm/flock-lifecycle/documents/' + id, route => route.fulfill({
+    json: { code: 200, data: { ...document, kind: 'CULL', held_batch: { id: batch, quantity: 500, position_code: 'PEN' } } },
+  }));
+  await page.route('**/api/v3/farm/flock-lifecycle/held', route => route.fulfill({
+    json: { code: 200, data: [
+      { ...house, id: other, position_code: 'STORE', quantity: 500, document_id: id },
+      { ...house, id: batch, position_code: 'PEN', quantity: 500, document_id: id },
+    ] },
+  }));
+  await page.goto('/mobile/flock-lifecycle/losses?doc=' + id);
+  const sourceAction = page.getByRole('dialog').getByRole('button', { name: /办理.*交付/ });
+  await expect(sourceAction).toBeInViewport();
+  await sourceAction.click();
+  await expect(page).toHaveURL(new RegExp('/mobile/flock-lifecycle/held-deliveries.*heldId=' + batch));
+  await page.goBack();
+  await expect(sourceAction).toBeVisible();
+  await page.getByRole('button', { name: '查看本批交付' }).click();
+  await expect(page).toHaveURL(new RegExp('view=records.*listHeldId=' + batch));
+  await expect.poll(() => requests.some(request => request.pathname === prefix + '/documents/search'
+    && request.params.get('heldId') === batch)).toBe(true);
+
+  await page.goto('/mobile/flock-lifecycle/held-deliveries');
+  const card = page.getByRole('listitem').filter({ hasText: batch });
+  const cardAction = card.getByRole('button', { name: /办理.*交付/ });
+  await expect(cardAction).toBeVisible();
+  const box = await cardAction.boundingBox();
+  expect(box && box.x >= 0 && box.x + box.width <= 390).toBe(true);
+  await cardAction.click();
+  await expect(page).toHaveURL(new RegExp('heldId=' + batch));
+});
+
+test('finance lookup shows signed facts and blocks creation during read-only rollout', async ({ page }) => {
+  const financeUser = { username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'], permissions: ['MENU_FIN2_AR:V', 'MENU_FIN2_AR:E'] };
+  const seen = await workspaceFixture(page, financeUser);
+  await page.route('**/api/v2/finance/ar/invoices?*', route => route.fulfill({ json: { items: [], total: 0, page: 1 } }));
+  await page.route('**/api/v2/finance/ar/summary', route => route.fulfill({ json: { byCurrency: [] } }));
+  await page.route('**/api/v2/finance/ar/flock-settlements/' + id, route => route.fulfill({ json: {
+    document_id: id, company_code: 'CO', business_date: date, customer_code: 'CUSTOMER',
+    customer_name: 'Fixture customer', quantity: 300, unit_price: '10.000000', receipt_reference: 'SIGNED-665',
+    settlement_amount: '3000.00', currency_code: 'LAK', creation_status: 'OUT_OF_SCOPE', reason_code: 'READ_ONLY_PHASE',
+  } }));
+  await page.goto('/finance2/ar');
+  const lookup = page.getByRole('region', { name: '按交付单号办理' });
+  await lookup.getByRole('textbox', { name: '交付单号' }).fill(id.toUpperCase());
+  await lookup.getByRole('textbox', { name: '交付单号' }).press('Enter');
+  await expect(lookup.getByText('SIGNED-665')).toBeVisible();
+  await expect(lookup.getByText('财务查号目前仅供核对。')).toBeVisible();
+  await expect(lookup.getByRole('button', { name: '生成交付应收' })).toHaveCount(0);
+  expect(seen.some(request => request.method === 'POST' && request.pathname.includes('/flock-settlements/'))).toBe(false);
+});

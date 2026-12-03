@@ -60,7 +60,8 @@ type DetailProps = {
   onExpand: () => void;
   onChanged: () => void;
   onOpen: (id: string) => void;
-  onForm: (kind: LifecycleKind, context: { documentId: string }) => void;
+  onBatchHistory: (id: string) => void;
+  onForm: (kind: LifecycleKind, context: { documentId: string; heldId?: string; houseCode?: string; flockNo?: string }) => void;
   canCreate: (kind: LifecycleKind) => boolean;
 };
 
@@ -110,7 +111,7 @@ function settlementFacts(row: LifecycleRow) {
 const fullKinds = new Set<LifecycleKind>(['BASELINE', 'CLOSE', 'REVERSE', 'REPORT_CORRECTION']);
 
 export default function FlockLifecycleDocument({
-  id, actor, expanded, created, sourceId, onClose, onExpand, onChanged, onOpen, onForm, canCreate,
+  id, actor, expanded, created, sourceId, onClose, onExpand, onChanged, onOpen, onForm, onBatchHistory, canCreate,
 }: DetailProps) {
   const { label, blockerLabel, locale } = useLifecycleLabels();
   const { t, translateLiteral } = useLanguage();
@@ -258,6 +259,9 @@ export default function FlockLifecycleDocument({
   const sourceDocument = sourceId ?? detail?.authorized_document_id;
   const visibleSourceId = typeof sourceDocument === 'string' && sourceDocument !== id && documentIdPattern.test(sourceDocument)
     ? sourceDocument : undefined;
+  const postedCull = detail?.kind === 'CULL' && detail.status === 'POSTED';
+  const heldBatch = asRow(detail?.held_batch);
+  const cullHeldId = typeof heldBatch.id === 'string' && documentIdPattern.test(heldBatch.id) ? heldBatch.id : '';
   const date = (value: unknown) => {
     if (!value) return missing;
     const parsed = new Date(String(value));
@@ -331,15 +335,21 @@ export default function FlockLifecycleDocument({
         }}>{label('copyId')}</button>
         {!expanded && fullKinds.has(detail.kind) && <button onClick={onExpand}>{label('fullDetail')}</button>}
         {visibleSourceId && <button onClick={() => onOpen(visibleSourceId)}>{label('openOriginal')}</button>}
+        {postedCull && (cullHeldId ? <>
+          {Number(heldBatch.quantity) > 0 && (canCreate('SELL_HELD')
+            ? <button type="button" onClick={() => onForm('SELL_HELD', { documentId: id, heldId: cullHeldId })}>{label('createSell')}</button>
+            : <span>{label('deliveryHandoff')}</span>)}
+          <button type="button" onClick={() => onBatchHistory(cullHeldId)}>{label('viewBatchDeliveries')}</button>
+        </> : <span role="status">{label('batchSourceReview')}</span>)}
         {copied && <span role="status">{label(copied)}</span>}
       </div>
       <dl className={css.facts}>
         {[...basics, ...(kindFacts[detail.kind] ?? [])].map(([key, value]) =>
           <div key={String(key)}><dt>{label(String(key))}</dt><dd>{value && typeof value === 'object' ? value as ReactNode : stringify(value)}</dd></div>)}
       </dl>
-      {detail.kind === 'SELL_HELD' && Object.keys(settlement).length > 0 && <section className={css.detailSection}>
-        <h3>{label('settlement')}</h3>
-        <p>{quantity(settlement.quantity)}</p>
+      {detail.kind === 'SELL_HELD' && detail.status === 'POSTED' && Object.keys(settlement).length > 0 && <section className={css.detailSection}>
+        <h3>{label('signedDelivery')}</h3>
+        <p>{quantity(settlement.quantity)} · {label('financeHandoff')}</p>
         <FlockSettlementFinance documentId={id} />
       </section>}
       {detail.kind === 'REPORT_CORRECTION' && <>

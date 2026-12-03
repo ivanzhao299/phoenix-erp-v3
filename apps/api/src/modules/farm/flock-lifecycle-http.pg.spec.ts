@@ -3,6 +3,14 @@ import {FlockReportCorrection1794903000000} from '../../database/migrations/1794
 import {GenericCrudController} from '../generic-crud/generic-crud.controller';
 import {GenericCrudService} from '../generic-crud/generic-crud.service';
 import {WmsService} from '../wms/wms.service';
+import { randomUUID } from 'crypto';
+import { FinArController } from '../finance-v2/controllers/fin-ar.controller';
+import { ArInvoicesService } from '../finance-v2/services/ar-invoices.service';
+import { ArReceiptsService } from '../finance-v2/services/ar-receipts.service';
+import { CashAccountsService } from '../finance-v2/services/cash-accounts.service';
+import { CashTransactionsService } from '../finance-v2/services/cash-transactions.service';
+import * as companyPolicy from '../finance-v2/services/flock-ar-company-policy';
+import { RestoreFinanceSourceTypeChecks1787304000000 } from '../../database/migrations/1787304000000-RestoreFinanceSourceTypeChecks';
 import 'reflect-metadata';
 import {Body,Controller,Get,INestApplication,Post,Req,UseGuards} from '@nestjs/common';
 import {Test} from '@nestjs/testing';
@@ -39,6 +47,7 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
  let db:DataSource,app:INestApplication,scopeService:DataScopeService;let seq=0;
  const token=(id:number,impersonatedBy?:{id:number;username:string})=>sign({sub:id,impersonatedBy},secret,{expiresIn:'1h'});
  const api=(id:number,method:'get'|'post',path:string)=>request(app.getHttpServer())[method]('/api/v3/farm/flock-lifecycle'+path).auth(token(id),{type:'bearer'});
+ const finance=(id:number,method:'get'|'post',path:string)=>request(app.getHttpServer())[method]('/api/v2/finance/ar'+path).auth(token(id),{type:'bearer'});
  const payload=(extra:Record<string,unknown>={})=>({kind:'BASELINE',sourceKey:`http-${++seq}`,houseCode:'HA',flockNo:'FA',businessDate:'2026-11-10',quantity:100,expectedLegacyQty:100,expectedVersion:0,reason:'actual fixture physical count',responsible:'keeper',differenceReceipt:'SIGNED-COUNT',...extra});
  const upload=(id=1,house='HA',company='CA',site='SA')=>request(app.getHttpServer()).post('/api/upload/contract').auth(token(id),{type:'bearer'})
    .field('moduleCode','FLOCK_LIFECYCLE').field('ownerType','HOUSE').field('ownerId',house).field('companyCode',company).field('storeCode',site)
@@ -90,6 +99,22 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
     ('BRD_BREED','BREED','approved breed','ACTIVE'),('BRD_BREED','OTHER','another breed','ACTIVE'),('BRD_BREED','RETIRED_BREED','retired breed','INACTIVE') ON CONFLICT DO NOTHING;
    INSERT INTO sys_menu(menu_code,menu_name_zh,domain) VALUES('MENU_FARM_DATA','Flock data','FARM'),('MENU_PRC2_ORDER','Purchase order','PRC') ON CONFLICT DO NOTHING;`);
   const q=db.createQueryRunner();await new FlockLifecycleLedger1794900000000().up(q);await new FlockProductionProvenance1794901000000().up(q);await new FlockActivitySources1794902000000().up(q);await new FlockReportCorrection1794903000000().up(q);await q.release();
+  await db.query(readFileSync(resolve(__dirname,'../../../ddl/22_finance_v2_tables.sql'),'utf8'));
+  const financeRunner=db.createQueryRunner();
+  try { await new RestoreFinanceSourceTypeChecks1787304000000().up(financeRunner); } finally { await financeRunner.release(); }
+  await db.query(`CREATE TABLE IF NOT EXISTS sal_customers(customer_no text PRIMARY KEY,company_code text,customer_name text,status text);
+    INSERT INTO sal_customers VALUES('HTTP-665','CA','Fixture 665 customer','ACTIVE') ON CONFLICT DO NOTHING;
+    INSERT INTO sys_dict(dict_type,dict_code,dict_label_zh,status) VALUES('SYS_CURRENCY','LAK','LAK','ACTIVE') ON CONFLICT DO NOTHING;
+    INSERT INTO sys_menu(menu_code,menu_name_zh,domain) VALUES('MENU_FIN2_AR','Receivables','FIN') ON CONFLICT DO NOTHING;
+    INSERT INTO sys_role VALUES('ROLE_FIN_665','ACTIVE'),('ROLE_FIN_VIEW_665','ACTIVE') ON CONFLICT DO NOTHING;
+    INSERT INTO fixture_users VALUES(9,'finance665','ROLE_FIN_665'),(10,'finance665viewer','ROLE_FIN_VIEW_665'),
+      (11,'finance665foreign','ROLE_FIN_665') ON CONFLICT DO NOTHING;
+    DELETE FROM fixture_permissions WHERE role='ROLE_FIN_665';
+    INSERT INTO fixture_permissions VALUES('ROLE_FIN_665','MENU_FIN2_AR:V,E,A'),('ROLE_FIN_VIEW_665','MENU_FIN2_AR:V') ON CONFLICT DO NOTHING;
+    INSERT INTO sys_user_orgs(user_id,org_id,data_scope_level,is_primary)
+      VALUES(9,1,'COMPANY',true),(10,1,'COMPANY',true),(11,2,'COMPANY',true) ON CONFLICT DO NOTHING;
+    INSERT INTO fin_cash_accounts(account_code,account_name,company_code,currency_code)
+      VALUES('HTTP-665-CASH','Fixture account','CA','LAK') ON CONFLICT DO NOTHING;`);
   class FixtureJwt extends PassportStrategy(Strategy){
    constructor(){super({jwtFromRequest:ExtractJwt.fromAuthHeaderAsBearerToken(),secretOrKey:secret});}
    async validate(p:{sub:number;impersonatedBy?:{id:number;username:string}}){const [u]=await db.query('SELECT * FROM fixture_users WHERE id=$1',[p.sub]);if(!u)return null;
@@ -105,7 +130,10 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
     @Get('farms')async farms(){return {code:200,data:[{farmCode:'A',farmNameZh:'farm A',farmName:'farm A',status:'ACTIVE'}]};}
   }
   const mod=await Test.createTestingModule({imports:[PassportModule,ClsModule.forRoot({global:true,middleware:{mount:true}})],
-   controllers:[FlockLifecycleController,GenericCrudController,FixtureLookups,UploadController,FixtureLogin],providers:[FixtureJwt,FlockLifecycleService,GenericCrudService,FileAccessService,OrgOwnershipService,{provide:WmsService,useValue:{}},
+   controllers:[FlockLifecycleController,GenericCrudController,FixtureLookups,UploadController,FixtureLogin,FinArController],providers:[FixtureJwt,FlockLifecycleService,GenericCrudService,FileAccessService,OrgOwnershipService,ArInvoicesService,ArReceiptsService,
+    {provide:CashAccountsService,inject:[ClsService],useFactory:(cls:ClsService)=>new CashAccountsService({} as never,db,cls)},
+    {provide:CashTransactionsService,useFactory:()=>new CashTransactionsService({} as never,db)},
+    {provide:WmsService,useValue:{}},
     {provide:EntityManager,useValue:db.manager},{provide:DataSource,useValue:db},{provide:getRepositoryToken(FileMetadataEntity),useValue:db.getRepository(FileMetadataEntity)},
     {provide:DataScopeService,inject:[ClsService,OrgOwnershipService],useFactory:(cls:ClsService,own:OrgOwnershipService)=>new DataScopeService(db.getRepository(SysDataScopeEntity),db.getRepository(SysUserOrgEntity),db.getRepository(SysUserProjectScopeEntity),db.getRepository(SysUserWarehouseScopeEntity),db.getRepository(SysUserFarmScopeEntity),db.getRepository(SysOrganizationEntity),cls,own)}]}).compile();
   app=mod.createNestApplication();await app.init();if(process.env.FLOCK_HTTP_PORT)await app.listen(Number(process.env.FLOCK_HTTP_PORT),'127.0.0.1');scopeService=app.get(DataScopeService);
@@ -121,6 +149,64 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
   if(process.env.FLOCK_HTTP_HOLD==='1'){console.log('Owned HTTP/browser fixture ready');await new Promise<void>(done=>process.once('SIGUSR2',done));}
   await app?.close();await db?.destroy();releaseBusinessClock?.();
  },process.env.FLOCK_HTTP_HOLD==='1'?21600000:30000);
+ it('hands two partial deliveries to finance and reconciles two payments and a reversal over authenticated HTTP',async()=>{
+  const activation=jest.replaceProperty(companyPolicy,'flockArCompanyPolicies',[{
+    companyCode:'CA',functionalCurrency:'LAK',from:'2026-11-10',through:'2026-11-30',
+    directSale:true,enabled:true,approvalReference:'synthetic-known-functional-currency',
+  }]);
+  const file=(await upload().expect(201)).body.fileId;
+  const make=async(extra:Record<string,unknown>)=>{
+    let doc=(await api(1,'post','/documents').send(payload({evidence:[file],...extra})).expect(201)).body.data;
+    for(const [actor,action] of [[1,'submit'],[2,'approve'],[3,'post']] as const) {
+      doc=(await api(actor,'post',`/documents/${doc.id}/${action}`).send({version:doc.version}).expect(201)).body.data;
+    }
+    return doc;
+  };
+  try {
+    await db.query("UPDATE brd_houses SET max_capacity=6000 WHERE house_code='HA'; UPDATE brd_flocks SET initial_qty=5000,current_qty=5000 WHERE flock_no='FA'");
+    await make({quantity:5000,expectedLegacyQty:5000});
+    const previous=await make({kind:'CULL',quantity:500,positionCode:'STORE',expectedVersion:0,businessDate:'2026-11-11'});
+    const cull=await make({kind:'CULL',quantity:500,positionCode:'PEN',expectedVersion:1,businessDate:'2026-11-11'});
+    const held=(await api(1,'get','/documents/'+cull.id).expect(200)).body.data.held_batch;
+    const sale={kind:'SELL_HELD',heldId:held.id,customerCode:'HTTP-665',currencyCode:'LAK',unitPrice:10,
+      receiver:'signed customer',businessDate:'2026-11-12'};
+    const first=await make({...sale,quantity:300,salesRef:'HTTP-SIGNED-1',expectedVersion:2,expectedHeldVersion:0});
+    expect((await api(1,'get','/documents/'+cull.id).expect(200)).body.data.held_batch.quantity).toBe(200);
+    const second=await make({...sale,quantity:200,salesRef:'HTTP-SIGNED-2',expectedVersion:3,expectedHeldVersion:1});
+    const deliveries=(await api(1,'get','/documents/search').query({heldId:held.id}).expect(200)).body.data.items;
+    expect(deliveries.map((doc:{id:string})=>doc.id).sort()).toEqual([first.id,second.id].sort());
+    expect((await api(1,'get','/documents/'+cull.id).expect(200)).body.data.held_batch.quantity).toBe(0);
+    expect((await api(1,'get','/documents/'+previous.id).expect(200)).body.data.held_batch.quantity).toBe(500);
+    const settlement='/flock-settlements/'+first.id;
+    await finance(1,'get',settlement).expect(403);
+    await finance(11,'get',settlement).expect(404);
+    await finance(10,'post',settlement+'?workbench=true').expect(403);
+    expect((await finance(10,'get',settlement).expect(200)).body).toMatchObject({
+      creation_status:'READY',quantity:300,settlement_amount:'3000.00',receipt_reference:'HTTP-SIGNED-1',
+    });
+    const invoice=(await finance(9,'post',settlement+'?workbench=true').send({}).expect(201)).body;
+    expect((await finance(9,'post',settlement).send({}).expect(201)).body.invoice_id).toBe(invoice.invoice_id);
+    const payments:number[]=[];
+    for (const amount of [1000,2000]) {
+      const receipt=(await finance(9,'post','/receipts').send({flockInvoiceId:invoice.invoice_id,paymentKey:randomUUID(),
+        companyCode:'CA',customerCode:'HTTP-665',customerName:'Fixture 665 customer',currencyCode:'LAK',baseCurrency:'LAK',
+        amountOriginal:amount,receiptDate:'2026-11-13',receivedAccountCode:'HTTP-665-CASH'}).expect(201)).body;
+      payments.push(receipt.id);
+      await finance(9,'post',`/receipts/${receipt.id}/confirm`).send({
+        allocations:[{arInvoiceId:invoice.invoice_id,allocatedAmountOriginal:amount}],
+      }).expect(201);
+      expect((await finance(10,'get',settlement).expect(200)).body.outstanding_amount).toBe(amount===1000?'2000.00':'0.00');
+    }
+    await finance(9,'post',`/receipts/${payments[0]}/reverse-flock`).send({reason:'Owned fixture reversal'}).expect(201);
+    expect((await finance(10,'get',settlement).expect(200)).body).toMatchObject({received_amount:'2000.00',outstanding_amount:'1000.00'});
+    expect(await db.query('SELECT quantity FROM brd_flock_balances')).toEqual([{quantity:4000}]);
+    expect((await db.query(`SELECT direction FROM fin_cash_transactions WHERE source_type='AR_RECEIPT'
+      AND source_id=ANY($1::bigint[]) ORDER BY id`,[payments])).map((row:{direction:string})=>row.direction)).toEqual(['IN','IN','OUT']);
+  } finally {
+    activation.restore();
+    await db.query("UPDATE brd_houses SET max_capacity=200 WHERE house_code='HA'");
+  }
+ },30000);
  it('registers actions without auto grants, denying ordinary-user provisioning',async()=>{
   await api(1,'post','/provision-actions').send({}).expect(403);
   const r=await api(6,'post','/provision-actions').send({}).expect(201);expect(r.body.data.rolesGranted).toBe(false);

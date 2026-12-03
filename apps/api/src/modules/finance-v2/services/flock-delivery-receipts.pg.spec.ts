@@ -6,6 +6,7 @@ import { DataSource } from 'typeorm';
 import type { ClsService } from 'nestjs-cls';
 import { ArInvoicesService } from './ar-invoices.service';
 import { ArReceiptsService } from './ar-receipts.service';
+import * as companyPolicy from './flock-ar-company-policy';
 import { flockMoneyNumber } from './flock-ar-receipts';
 import { CashAccountsService } from './cash-accounts.service';
 import { CashTransactionsService } from './cash-transactions.service';
@@ -128,6 +129,58 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     await accounts.recalcBalance(account.id,{dataScope:{scopeAll:true}});
     expect(await db.query('SELECT current_balance FROM fin_cash_accounts WHERE id=$1',[account.id])).toEqual([{current_balance:'70368744177664.23'}]);
     expect(await db.query('SELECT balance_after FROM fin_cash_transactions WHERE account_id=$1',[account.id])).toEqual([{balance_after:'70368744177664.23'}]);
+  });
+
+  it('reads signed facts, gates both POST paths in the pilot phase and preserves a linked receivable', async () => {
+    companies = ['CA'];
+    scopeLevel = 'COMPANY';
+    await db.query(`ALTER TABLE brd_flock_sales_settlements
+      ADD COLUMN held_id text, ADD COLUMN quantity integer, ADD COLUMN unit_price numeric(18,6);
+      CREATE TABLE sys_organizations(org_code text,org_type text,status text);
+      CREATE TABLE sys_dict(dict_type text,dict_code text,status text);
+      INSERT INTO sys_organizations VALUES('CA','COMPANY','ACTIVE');
+      INSERT INTO sys_dict VALUES('SYS_CURRENCY','LAK','ACTIVE');`);
+    const id = randomUUID();
+    const mismatch = randomUUID();
+    for (const [doc, currency] of [[id, 'LAK'], [mismatch, 'USD']]) {
+      await db.query("INSERT INTO brd_flock_documents VALUES($1,'CA','SELL_HELD','POSTED','2026-11-16')", [doc]);
+      await db.query(`INSERT INTO brd_flock_sales_settlements
+        VALUES($1,'CA','K',$2,3000,'SIGNED-SHARED','held-665',300,10)`, [doc, currency]);
+    }
+    const count = async () => (await db.query('SELECT count(*)::int AS n FROM fin_ar_invoices'))[0].n;
+    const before = await count();
+    expect(await invoices.flockSettlement(' ' + id.toUpperCase() + ' ')).toMatchObject({
+      document_id: id, creation_status: 'OUT_OF_SCOPE', reason_code: 'READ_ONLY_PHASE', business_date: '2026-11-16',
+      quantity: 300, unit_price: '10.000000', held_id: 'held-665', receipt_reference: 'SIGNED-SHARED',
+    });
+    await expect(invoices.flockSettlement(id, true, true)).rejects.toMatchObject({ status: 409 });
+    expect(await count()).toBe(before);
+    const activation = jest.replaceProperty(companyPolicy, 'flockArCompanyPolicies', [{
+      companyCode: 'CA', functionalCurrency: 'LAK', from: '2026-11-01', through: '2026-11-30',
+      directSale: true, enabled: true, approvalReference: 'synthetic-fixture',
+    }]);
+    try {
+      expect(await invoices.flockSettlement(id)).toMatchObject({ creation_status: 'READY' });
+      expect(await invoices.flockSettlement(mismatch)).toMatchObject({ reason_code: 'CURRENCY_MISMATCH' });
+      await expect(invoices.flockSettlement(mismatch, true)).rejects.toMatchObject({ status: 409 });
+      expect(await count()).toBe(before);
+      const [first, retry] = await Promise.all([
+        invoices.flockSettlement(id, true, true), invoices.flockSettlement(id, true),
+      ]);
+      expect(first.invoice_id).toBe(retry.invoice_id);
+      expect(await count()).toBe(before + 1);
+      activation.replaceValue([]);
+      expect(await invoices.flockSettlement(id, true, true)).toMatchObject({
+        creation_status: 'EXISTING', invoice_id: first.invoice_id,
+      });
+      await db.query('UPDATE fin_ar_invoices SET status=$1 WHERE id=$2', ['CANCELLED', first.invoice_id]);
+      expect(await invoices.flockSettlement(id)).toMatchObject({
+        creation_status: 'REVIEW_REQUIRED', reason_code: 'AR_IDENTITY_CONFLICT',
+      });
+      await expect(invoices.flockSettlement(id, true)).rejects.toMatchObject({ status: 409 });
+    } finally {
+      activation.restore();
+    }
   });
 
 });

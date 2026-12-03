@@ -49,10 +49,11 @@ interface Props {
   setSourceKind: (value: string) => void;
   originalReport?: FlockRow;
   originalHeldId?: string;
+  companyCode?: string;
   transferTargets: FlockRow[];
 }
 
-export function FlockLifecycleFields({ kind, value, edit, setSourceKind, originalReport, originalHeldId, transferTargets }: Props) {
+export function FlockLifecycleFields({ kind, value, edit, setSourceKind, originalReport, originalHeldId, companyCode, transferTargets }: Props) {
   const { t } = useLanguage();
   const label = (key: string) => t(formLabelKey(key));
   const text = (key: TextField, required = true, type = 'text', options?: { min?: string; step?: string; max?: string; hint?: string }) =>
@@ -98,7 +99,8 @@ export function FlockLifecycleFields({ kind, value, edit, setSourceKind, origina
     </label>,
     SELL_HELD: <>
       <label>{label('customerCode')}
-        <CustomerSelector ariaLabel={label('customerCode')} value={value.customerCode} onChange={next => edit('customerCode', next)} />
+        <CustomerSelector ariaLabel={label('customerCode')} value={value.customerCode} companyCode={companyCode}
+          disabled={!companyCode} onChange={next => edit('customerCode', next)} />
       </label>
       {dict('currencyCode', 'SYS_CURRENCY')}
       {text('unitPrice', true, 'number', { min: '0.000001', step: '0.000001', max: '999999999', hint: 'unitPriceScale' })}
