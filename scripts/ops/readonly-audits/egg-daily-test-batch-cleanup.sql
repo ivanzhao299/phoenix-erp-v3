@@ -186,3 +186,70 @@ SELECT 'SPECIAL_CLEANUP_PHYSICAL_HOLD' AS finding,
        count(*) FILTER (WHERE public.vet_egg_batch_held(b.batch_no)) AS held_batches,
        count(*) FILTER (WHERE b.qty>0 AND public.vet_egg_batch_held(b.batch_no)) AS held_with_balance
 FROM public.inv_batches b WHERE b.batch_no=ANY(:'egg_cleanup_batches'::text[]);
+
+-- Inspect the exact pending-sale reference without exporting the recipient or raw log bodies.
+WITH target AS (
+  SELECT o.outbound_no,o.batch_no,o.status,o.type,o.qty,to_jsonb(o) AS fact
+  FROM public.wms_outbound o
+  WHERE o.outbound_no='WO-86968808'
+), markers AS (
+  SELECT t.*,
+    concat_ws(' ',t.fact->>'remark',t.fact->>'comments',t.fact->>'note',t.fact->>'purpose_code') AS purpose,
+    nullif(btrim(t.fact->>'order_no'),'') AS order_no,
+    nullif(btrim(t.fact->>'ref_no'),'') AS ref_no
+  FROM target t
+), logs AS (
+  SELECT a.action,to_jsonb(a) AS fact
+  FROM public.sys_audit_log a CROSS JOIN markers t
+  WHERE a.entity_id=t.outbound_no
+     OR (a.entity_id=t.fact->>'id' AND upper(a.entity_type) IN ('WMS_OUTBOUND','OUTBOUND'))
+     OR position(t.outbound_no IN coalesce(to_jsonb(a)->>'after_value',''))>0
+     OR position(t.outbound_no IN coalesce(to_jsonb(a)->>'before_value',''))>0
+)
+SELECT 'EXACT_OUTBOUND_EVIDENCE' AS finding,m.outbound_no,m.batch_no,m.status,m.type,m.qty,
+       m.fact->>'created_at' AS created_at,
+       nullif(btrim(m.purpose),'') IS NOT NULL AS has_purpose,
+       m.purpose ~* '(^|[^a-z])(UAT|TEST|MOCK|FIXTURE|SANDBOX)([^a-z]|$)|测试|压测|演练' AS purpose_test_marker,
+       coalesce(m.fact->>'is_test','false')='true' AS explicit_test_flag,
+       coalesce(m.fact->>'operator','') ~* '^(uat|test|pilot)(_|-|[0-9]|$)' AS operator_test_prefix,
+       nullif(btrim(m.fact->>'destination_customer_code'),'') IS NOT NULL AS has_customer,
+       m.order_no IS NOT NULL AS has_sales_order,
+       m.ref_no IS NOT NULL AS has_reference,
+       EXISTS (SELECT 1 FROM unnest(ARRAY['source_system','source_order_id','source_order_no','external_document_no']) k
+        WHERE nullif(btrim(m.fact->>k),'') IS NOT NULL) AS has_external_source,
+       concat_ws(' ',m.fact->>'source_system',m.fact->>'source_order_no',m.fact->>'external_document_no')
+         ~* '(^|[^a-z])(UAT|TEST|MOCK|FIXTURE|SANDBOX)([^a-z]|$)|测试|压测|演练' AS external_source_test_marker,
+       (SELECT count(*) FROM logs) AS audit_rows,
+       (SELECT count(*) FROM logs WHERE fact::text ~* '(^|[^a-z])(UAT|TEST|MOCK|FIXTURE|SANDBOX)([^a-z]|$)|测试|压测|演练') AS audit_test_markers,
+       (SELECT count(*) FROM public.inv_ledger l WHERE l.ref_no=m.outbound_no) AS posted_inventory_rows,
+       (SELECT count(*) FROM public.chanjet_voucher_drafts d
+        WHERE position(m.outbound_no IN to_jsonb(d)::text)>0
+           OR m.order_no IS NOT NULL AND position(m.order_no IN to_jsonb(d)::text)>0
+           OR m.ref_no IS NOT NULL AND position(m.ref_no IN to_jsonb(d)::text)>0) AS local_financial_rows
+FROM markers m;
+
+-- Count actual source evidence by quality of linkage, without publishing flock identities.
+WITH targets AS (
+  SELECT b.batch_no,b.company_code,b.warehouse_code,b.egg_date,
+         CASE WHEN b.company_code='COMP-LAO-AGRI' THEN 'CSJS-001' ELSE 'HOUSE_DP_06' END AS house_code
+  FROM public.inv_batches b WHERE b.batch_no=ANY(:'egg_cleanup_batches'::text[])
+), source_counts AS (
+  SELECT t.*,
+    (SELECT count(*) FROM public.brd_egg_temp_origins s WHERE s.batch_no=t.batch_no) AS temp_origin_receipts,
+    (SELECT count(*) FROM public.inv_flock_source_links l WHERE l.batch_no=t.batch_no) AS flock_links,
+    (SELECT count(*) FROM public.brd_daily_logs d
+      WHERE d.company_code=t.company_code AND d.house_code=t.house_code AND d.log_date=t.egg_date) AS source_day_reports,
+    (SELECT count(*) FROM public.brd_daily_logs d
+      WHERE d.company_code=t.company_code AND d.house_code=t.house_code AND d.log_date=t.egg_date AND d.flock_no IS NOT NULL) AS reports_with_flock,
+    (SELECT count(*) FROM public.brd_flock_occupancies o
+      WHERE o.company_code=t.company_code AND o.house_code=t.house_code AND o.began_on<=t.egg_date
+        AND (o.ended_on IS NULL OR o.ended_on>t.egg_date)) AS matching_occupancies
+  FROM targets t
+)
+SELECT warehouse_code, house_code, count(*) AS batches,
+       count(*) FILTER(WHERE temp_origin_receipts>0) AS has_posted_origin,
+       count(*) FILTER(WHERE flock_links>0) AS has_flock_link,
+       count(*) FILTER(WHERE source_day_reports>0) AS has_day_report,
+       count(*) FILTER(WHERE reports_with_flock>0) AS has_report_flock,
+       count(*) FILTER(WHERE matching_occupancies=1) AS has_unique_occupancy
+FROM source_counts GROUP BY warehouse_code,house_code ORDER BY warehouse_code;
