@@ -1,0 +1,151 @@
+-- Evidence only. Run with the repository's protected Production Readonly Audit.
+-- Frozen scope from the two authenticated warehouse accounts on 2026-12-03.
+-- A match, incomplete coverage, changed identity or external accounting evidence gap is a hold.
+\set egg_cleanup_case '[{"batch_no":"EGG-20261008-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":0,"expected_available":0,"expected_status":"AVAILABLE","egg_date":"2026-10-08","expected_inbound_id":null},{"batch_no":"EGG-20261008-00002","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":0,"expected_available":0,"expected_status":"AVAILABLE","egg_date":"2026-10-08","expected_inbound_id":null},{"batch_no":"EGG-20261008-00003","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":0,"expected_available":0,"expected_status":"AVAILABLE","egg_date":"2026-10-08","expected_inbound_id":null},{"batch_no":"EGG-20261008-00004","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":0,"expected_available":0,"expected_status":"AVAILABLE","egg_date":"2026-10-08","expected_inbound_id":null},{"batch_no":"EGG-20261008-00005","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":5,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-08","expected_inbound_id":11},{"batch_no":"EGG-20261008-00006","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":5,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-08","expected_inbound_id":12},{"batch_no":"EGG-20261008-00007","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":5,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-08","expected_inbound_id":13},{"batch_no":"EGG-20261008-00008","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":5,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-08","expected_inbound_id":14},{"batch_no":"EGG-20261008-00009","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":10,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-08","expected_inbound_id":15},{"batch_no":"EGG-20261009-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":10,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-09","expected_inbound_id":24},{"batch_no":"EGG-20261026-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":200,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-26","expected_inbound_id":395},{"batch_no":"EGG-20261029-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":100,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-29","expected_inbound_id":404},{"batch_no":"EGG-20261029-00002","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":100,"expected_available":0,"expected_status":"EXPIRED","egg_date":"2026-10-29","expected_inbound_id":405},{"batch_no":"EGG-20261104-00001","company_code":"COMP-LAO-XINGCHI","warehouse_code":"LPH_DP_EGG_FARM","expected_qty":50,"expected_available":50,"expected_status":"AVAILABLE","egg_date":"2026-11-04","expected_inbound_id":423},{"batch_no":"EGG-20261104-00002","company_code":"COMP-LAO-XINGCHI","warehouse_code":"LPH_DP_EGG_FARM","expected_qty":50,"expected_available":50,"expected_status":"AVAILABLE","egg_date":"2026-11-04","expected_inbound_id":424},{"batch_no":"EGG-20261105-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":50,"expected_available":50,"expected_status":"AVAILABLE","egg_date":"2026-11-05","expected_inbound_id":419},{"batch_no":"EGG-20261105-00002","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":0,"expected_available":0,"expected_status":"AVAILABLE","egg_date":"2026-11-05","expected_inbound_id":420},{"batch_no":"EGG-20261107-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":15,"expected_available":15,"expected_status":"AVAILABLE","egg_date":"2026-11-07","expected_inbound_id":425},{"batch_no":"EGG-20261107-00002","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":15,"expected_available":15,"expected_status":"AVAILABLE","egg_date":"2026-11-07","expected_inbound_id":426},{"batch_no":"EGG-20261110-00001","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":10,"expected_available":10,"expected_status":"AVAILABLE","egg_date":"2026-11-10","expected_inbound_id":479},{"batch_no":"EGG-20261110-00002","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":10,"expected_available":10,"expected_status":"AVAILABLE","egg_date":"2026-11-10","expected_inbound_id":480},{"batch_no":"EGG-20261110-00003","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":20,"expected_available":20,"expected_status":"AVAILABLE","egg_date":"2026-11-10","expected_inbound_id":481},{"batch_no":"EGG-20261110-00004","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":30,"expected_available":30,"expected_status":"AVAILABLE","egg_date":"2026-11-10","expected_inbound_id":482},{"batch_no":"EGG-20261110-00005","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":40,"expected_available":40,"expected_status":"AVAILABLE","egg_date":"2026-11-10","expected_inbound_id":483},{"batch_no":"EGG-20261110-00006","company_code":"COMP-LAO-AGRI","warehouse_code":"LPH_MS_EGG_FARM","expected_qty":50,"expected_available":50,"expected_status":"AVAILABLE","egg_date":"2026-11-10","expected_inbound_id":484}]'
+
+WITH expected AS (
+  SELECT * FROM jsonb_to_recordset(:'egg_cleanup_case'::jsonb) AS x(
+    batch_no text,company_code text,warehouse_code text,expected_qty numeric,expected_available numeric,
+    expected_status text,egg_date text,expected_inbound_id bigint)
+), facts AS (
+  SELECT x.*, b.batch_no AS found,b.qty,b.qty_available,b.status,b.unit,b.source_no,
+         b.source_type,b.egg_date::text AS actual_egg_date,b.material_code,
+         b.collection_batch_ref,b.source_profile_snapshot->0->>'houseCode' AS receipt_house,
+         b.unit_cost
+  FROM expected x
+  LEFT JOIN public.inv_batches b USING(batch_no,company_code,warehouse_code)
+), movements AS (
+  SELECT f.batch_no,
+    count(l.id) FILTER(WHERE l.change_type='TEMP_PRODUCTION_INBOUND') AS receipt_count,
+    count(l.id) FILTER(WHERE l.id=f.expected_inbound_id AND l.change_type='TEMP_PRODUCTION_INBOUND' AND l.ref_no=f.source_no AND l.qty_change>0) AS pinned_receipt_count,
+    count(l.id) FILTER(WHERE l.change_type NOT IN ('TEMP_PRODUCTION_INBOUND','TEMP_PRODUCTION_REVERSAL','EXPIRE_WRITEOFF')) AS other,
+    coalesce(sum(l.qty_change) FILTER(WHERE l.change_type IN ('TEMP_PRODUCTION_INBOUND','TEMP_PRODUCTION_REVERSAL')),0) AS net_before_expiry,
+    coalesce(-sum(l.qty_change) FILTER(WHERE l.change_type='EXPIRE_WRITEOFF'),0) AS expired_writeoff,
+    count(l.id) FILTER(WHERE l.cost_change IS NOT NULL AND l.cost_change<>0) AS valued_movements
+  FROM facts f LEFT JOIN public.inv_ledger l ON btrim(l.batch_no)=f.batch_no AND l.company_code=f.company_code AND l.warehouse_code=f.warehouse_code
+  GROUP BY f.batch_no
+)
+SELECT f.batch_no,f.warehouse_code,f.qty,f.qty_available,f.status, f.unit IS NULL AS unit_missing,
+ CASE WHEN f.found IS NOT NULL AND f.qty=f.expected_qty AND f.qty_available=f.expected_available
+  AND f.status=f.expected_status AND f.unit IS NULL AND f.actual_egg_date=f.egg_date
+  AND f.material_code IS NULL AND f.source_type='TEMP_PRODUCTION' AND m.receipt_count=1
+  AND (f.expected_inbound_id IS NULL AND f.qty=0 OR m.pinned_receipt_count=1)
+  AND (f.collection_batch_ref='HOUSE-'||CASE f.company_code WHEN 'COMP-LAO-AGRI' THEN 'CSJS-001' ELSE 'HOUSE_DP_06' END
+    OR f.receipt_house=CASE f.company_code WHEN 'COMP-LAO-AGRI' THEN 'CSJS-001' ELSE 'HOUSE_DP_06' END)
+  AND m.other=0 AND m.net_before_expiry=f.qty
+  THEN 'MATCH' ELSE 'HOLD_IDENTITY_OR_MOVEMENT' END AS batch_check,
+ m.receipt_count,m.other,m.expired_writeoff,m.valued_movements,
+ f.unit_cost IS NOT NULL AND f.unit_cost<>0 AS has_nonzero_cost
+FROM facts f JOIN movements m USING(batch_no) ORDER BY f.warehouse_code,f.batch_no;
+
+SELECT array_agg(item->>'batch_no' ORDER BY item->>'batch_no')::text AS batches
+FROM jsonb_array_elements(:'egg_cleanup_case'::jsonb) item
+\gset egg_cleanup_
+
+-- Fixed metadata-derived checks. Identifiers come only from this reviewed list and public catalog.
+-- A missing active path is UNKNOWN, not a zero reference result.
+WITH predicates(relation_name,column_name,mode) AS (
+  VALUES
+    ('sal_order_item_batch_allocations','batch_no','batch'),
+    ('store_sale_allocations','batch_no','batch'),
+    ('sal_order_items','allocated_batch_no','comma_list'),
+    ('pos_sale_items','batch_no','batch'),
+    ('sal_store_sale_items','batch_no','batch'),
+    ('wms_inbound_items','batch_no','batch'),
+    ('wms_outbound','batch_no','batch'),
+    ('wms_outbound_items','batch_no','batch'),
+    ('wms_transfer','batch_no','batch'),
+    ('wms_stocktake','batch_no','batch'),
+    ('wms_stocktake','item','batch'),
+    ('wms_transfer_items','source_batch_no','batch'),
+    ('wms_transfer_items','target_batch_no','batch'),
+    ('wms_transfer_items','damaged_batch_no','batch'),
+    ('wms_defect_dispositions','batch_no','batch'),
+    ('wms_defect_dispositions','target_batch_no','batch'),
+    ('production_batch_qualifications','batch_no','qualification'),
+    ('production_batch_roots','batch_no','batch'),
+    ('production_batch_roots','root_batch_no','batch'),
+    ('production_batch_derivation_parents','batch_no','batch'),
+    ('production_batch_derivation_parents','parent_batch_no','batch'),
+    ('production_batch_raw_roots','batch_no','batch'),
+    ('production_conversion_inventory_debits','parent_batch_no','batch'),
+    ('production_conversion_inputs','parent_batch_no','batch'),
+    ('production_conversion_outputs','batch_no','batch'),
+    ('production_conversion_return_receipts','source_batch_no','batch'),
+    ('production_conversion_return_receipts','batch_no','batch'),
+    ('production_inbound_lines','batch_no','formal_receipt'),
+    ('inv_flock_source_links','origin_batch_no','descendant'),
+    ('qa_non_conformance','batch_no','batch'),
+    ('qa_product_inspections','batch_no','batch'),
+    ('qa_inspections','items_json','json'),
+    ('qa_inspections','fail_items_json','json'),
+    ('qa_inspections','items_json','json_validity'),
+    ('qa_inspections','fail_items_json','json_validity'),
+    ('lbl_records','batch_no','batch'),
+    ('pkg_tasks','batch_no','batch'),
+    ('pkg_exceptions','batch_no','batch'),
+    ('pkg_source_batches','batch_code','source'),
+    ('pkg_source_batches','source_inbound_no','source'),
+    ('brd_medication_issue_lines','inventory_batch_no','batch'),
+    ('brd_vaccination_issue_lines','inventory_batch_no','batch'),
+    ('chanjet_voucher_drafts','source_biz_id','source'),
+    ('chanjet_voucher_drafts','source_biz_id','numeric_ledger'),
+    ('chanjet_voucher_drafts','voucher_lines','json_source'),
+    ('chanjet_voucher_drafts','raw_data','json_source'),
+    ('chanjet_writeback_outbox','draft_id','outbox')
+), verified AS (
+  SELECT p.*, c.oid IS NOT NULL AND a.attnum IS NOT NULL AS present
+  FROM predicates p
+  LEFT JOIN pg_namespace n ON n.nspname='public'
+  LEFT JOIN pg_class c ON c.relnamespace=n.oid AND c.relname=p.relation_name AND c.relkind IN ('r','p')
+  LEFT JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname=p.column_name AND a.attnum>0 AND NOT a.attisdropped
+), scope AS (
+  SELECT :'egg_cleanup_batches'::text[] AS batches
+), sources AS (
+  SELECT array_agg(DISTINCT token ORDER BY token) AS keys
+  FROM (
+    SELECT unnest(s.batches) AS token FROM scope s
+    UNION SELECT b.source_no FROM public.inv_batches b,scope s WHERE b.batch_no=ANY(s.batches)
+    UNION SELECT l.ref_no FROM public.inv_ledger l,scope s WHERE l.batch_no=ANY(s.batches) AND l.change_type='TEMP_PRODUCTION_INBOUND'
+  ) keys WHERE nullif(btrim(token),'') IS NOT NULL
+), numeric_sources AS (
+  SELECT array_agg(l.id::text ORDER BY l.id) AS ids
+  FROM public.inv_ledger l,scope s WHERE btrim(l.batch_no)=ANY(s.batches)
+), queries AS (
+  SELECT v.relation_name,v.column_name,v.mode,
+    CASE WHEN NOT v.present THEN format('SELECT %L AS reference, NULL::bigint AS matches, %L AS check_status',v.relation_name||'.'||v.column_name||CASE WHEN v.mode IN ('json_validity','numeric_ledger') THEN ':'||v.mode ELSE '' END,'UNKNOWN_SCHEMA')
+    ELSE format('SELECT %L AS reference, count(*) AS matches, CASE WHEN count(*)=0 THEN %L ELSE %L END AS check_status FROM public.%I AS r WHERE %s',
+      v.relation_name||'.'||v.column_name||CASE WHEN v.mode IN ('json_validity','numeric_ledger') THEN ':'||v.mode ELSE '' END,
+      'CLEAR',CASE v.mode
+        WHEN 'qualification' THEN 'HOLD_QUALIFICATION'
+        WHEN 'formal_receipt' THEN 'HOLD_FORMAL_RECEIPT'
+        WHEN 'json_validity' THEN 'UNKNOWN_PAYLOAD'
+        WHEN 'numeric_ledger' THEN 'HOLD_AMBIGUOUS_ID'
+        ELSE 'HOLD_REFERENCE'
+      END,v.relation_name,
+      CASE v.mode
+        WHEN 'qualification' THEN format('btrim(r.%I::text)=ANY(%L::text[])',v.column_name,s.batches)
+        WHEN 'formal_receipt' THEN format('btrim(r.%I::text)=ANY(%L::text[])',v.column_name,s.batches)
+        WHEN 'batch' THEN format('btrim(r.%I::text)=ANY(%L::text[])',v.column_name,s.batches)
+        WHEN 'numeric_ledger' THEN format('btrim(r.%I::text)=ANY(%L::text[])',v.column_name,k.ids)
+        WHEN 'source' THEN format('btrim(r.%I::text)=ANY(%L::text[])',v.column_name,z.keys)
+        WHEN 'json' THEN format('EXISTS(SELECT 1 FROM unnest(%L::text[]) t WHERE position(t IN r.%I::text)>0 OR position(t IN (CASE WHEN jsonb_typeof(to_jsonb(r.%I))=%L AND pg_input_is_valid(r.%I::text,%L) THEN (r.%I::text)::jsonb END)::text)>0)',s.batches,v.column_name,v.column_name,'string',v.column_name,'jsonb',v.column_name)
+        WHEN 'json_validity' THEN format('jsonb_typeof(to_jsonb(r.%I))=%L AND NOT pg_input_is_valid(r.%I::text,%L)',v.column_name,'string',v.column_name,'jsonb')
+        WHEN 'json_source' THEN format('EXISTS(SELECT 1 FROM unnest(%L::text[]) t WHERE position(t IN r.%I::text)>0)',z.keys,v.column_name)
+        WHEN 'comma_list' THEN format('EXISTS(SELECT 1 FROM unnest(string_to_array(r.%I,%L)) t WHERE btrim(t)=ANY(%L::text[]))',v.column_name,',',s.batches)
+        WHEN 'descendant' THEN format('btrim(r.%I::text)=ANY(%L::text[]) AND r.batch_no IS DISTINCT FROM r.origin_batch_no',v.column_name,s.batches)
+        WHEN 'outbox' THEN format('EXISTS(SELECT 1 FROM public.chanjet_voucher_drafts d WHERE d.id=r.draft_id AND EXISTS(SELECT 1 FROM unnest(%L::text[]) t WHERE position(t IN to_jsonb(d)::text)>0))',z.keys)
+      END)
+    END AS statement
+  FROM verified v CROSS JOIN scope s CROSS JOIN sources z CROSS JOIN numeric_sources k
+)
+SELECT string_agg(statement,' UNION ALL ' ORDER BY relation_name,column_name,mode) AS statement
+FROM queries
+\gexec
+
+SELECT b.batch_no,b.warehouse_code,b.status,b.qty_available,
+       coalesce(sum(a.reserved_qty-a.outbound_qty-a.released_qty) FILTER (WHERE a.reserved_qty>a.outbound_qty+a.released_qty),0) AS open_reservations,
+       public.vet_egg_batch_held(b.batch_no) AS held
+FROM public.inv_batches b LEFT JOIN public.sal_order_item_batch_allocations a USING(batch_no)
+WHERE b.batch_no=ANY(:'egg_cleanup_batches'::text[])
+GROUP BY b.batch_no,b.warehouse_code,b.status,b.qty_available ORDER BY b.warehouse_code,b.batch_no;
