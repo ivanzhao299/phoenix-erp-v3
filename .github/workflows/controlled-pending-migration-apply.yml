@@ -88,6 +88,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           AUDIT_SCOPE: ${{ inputs.audit_scope }}
           RECOVERY_APPLY_RUN: ${{ inputs.recovery_apply_run }}
+          RECOVERY_INSPECTION_RUN: ${{ inputs.inspection_run }}
+          EXPECTED_BEFORE_LEDGER_SHA256: ${{ inputs.expected_before_ledger_sha256 }}
+          EXPECTED_VET_INSPECTION_SHA256: ${{ inputs.expected_vet_inspection_sha256 }}
         run: |
           set -euo pipefail
           if [ "$AUDIT_SCOPE" = egg-source-1125 ]; then
@@ -111,7 +114,15 @@ jobs:
             node scripts/ops/egg-inventory-daily-schema-release.mjs source
             node --test scripts/ops/egg-inventory-daily-schema-release.test.mjs
           elif [ "$AUDIT_SCOPE" = egg-test-case-1203 ]; then
-            node scripts/ops/egg-test-case-schema-release.mjs source
+            if [ -n "$RECOVERY_APPLY_RUN" ]; then
+              test "$RECOVERY_APPLY_RUN" = '47057670054-1'
+              test "$RECOVERY_INSPECTION_RUN" = '47057476694-1'
+              test "$EXPECTED_BEFORE_LEDGER_SHA256" = 'a397a80da7572bfec4c06dccdb84d34a095448811d617c91b27a9a1976a7cdb2'
+              test "$EXPECTED_VET_INSPECTION_SHA256" = '06ad7d99adc660bdebbed74f6be4ccb8fa580d05b20dc2638be7e820c5c62a8d'
+              RECOVERY_SOURCE_SHA='db24111eb176319f061382859fcd0c9115f3e861' node scripts/ops/egg-test-case-schema-release.mjs source
+            else
+              node scripts/ops/egg-test-case-schema-release.mjs source
+            fi
             node --test scripts/ops/egg-test-case-schema-release.test.mjs
           elif [ "$AUDIT_SCOPE" = packaging-shift-close-1128 ]; then
             node scripts/ops/packaging-shift-schema-release.mjs source
@@ -155,6 +166,27 @@ jobs:
           docker pull -q "$VET_API_IMAGE" >/dev/null
           export TARGET_SHA="${INVENTORY_RECOVERY_SOURCE:-$TARGET_SHA}"
           VET_IMAGE_ID="$(docker image inspect "$VET_API_IMAGE" --format '{{.Id}}')" node scripts/ops/vet-1124-ci.mjs inventory
+      - name: Verify original egg test case candidate for receipt recovery
+        if: inputs.phase == 'apply' && inputs.audit_scope == 'egg-test-case-1203' && inputs.recovery_apply_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          readonly RECOVERY_SOURCE_SHA='db24111eb176319f061382859fcd0c9115f3e861'
+          ci_json="$(GITHUB_ENV=/dev/null TARGET_SHA="$RECOVERY_SOURCE_SHA" node scripts/ops/vet-1124-ci.mjs hosted-log-reader)"
+          recovery_ci_sha="$(CI_JSON="$ci_json" node --input-type=module -e "import {canonicalDigest} from './scripts/ops/production-maintenance-receipts.mjs'; console.log(canonicalDigest(JSON.parse(process.env.CI_JSON)))")"
+          recovery_api_image="$(CI_JSON="$ci_json" node -e "console.log(JSON.parse(process.env.CI_JSON).images.api)")"
+          [[ "$recovery_ci_sha" =~ ^[a-f0-9]{64}$ && "$recovery_api_image" =~ ^ghcr\.io/ivanzhao299/phoenix-erp-v3/api@sha256:[a-f0-9]{64}$ ]]
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          docker pull -q "$recovery_api_image" >/dev/null
+          test "$(docker image inspect "$recovery_api_image" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$RECOVERY_SOURCE_SHA"
+          RECOVERY_SOURCE_SHA="$RECOVERY_SOURCE_SHA" TARGET_SHA="$RECOVERY_SOURCE_SHA" \
+            VET_IMAGE_ID="$(docker image inspect "$recovery_api_image" --format '{{.Id}}')" node scripts/ops/vet-1124-ci.mjs inventory
+          {
+            echo "RECOVERY_VET_API_IMAGE=$recovery_api_image"
+            echo "RECOVERY_VET_CI_SHA256=$recovery_ci_sha"
+            echo "RECOVERY_SOURCE_SHA=$RECOVERY_SOURCE_SHA"
+          } >> "$GITHUB_ENV"
       - name: Validate the reviewed scoped inspection artifact
         if: inputs.phase == 'apply' && (inputs.audit_scope == 'egg-source-house-1126' || inputs.audit_scope == 'egg-source-legacy-creation-1126' || inputs.audit_scope == 'inventory-1127' || inputs.audit_scope == 'egg-source-standard-1127' || inputs.audit_scope == 'egg-source-retirement-1127' || inputs.audit_scope == 'egg-source-operations-1127' || inputs.audit_scope == 'procurement-ap-1128' || inputs.audit_scope == 'packaging-shift-close-1128' || inputs.audit_scope == 'egg-inventory-daily-1202' || inputs.audit_scope == 'egg-test-case-1203' || inputs.audit_scope == 'feed-ledger-1202')
         env:
@@ -163,13 +195,42 @@ jobs:
           INSPECTION_RUN: ${{ inputs.inspection_run }}
           EXPECTED_BEFORE_LEDGER_SHA256: ${{ inputs.expected_before_ledger_sha256 }}
           EXPECTED_VET_INSPECTION_SHA256: ${{ inputs.expected_vet_inspection_sha256 }}
+          RECOVERY_APPLY_RUN: ${{ inputs.recovery_apply_run }}
         run: |
           set -euo pipefail
           [[ "$INSPECTION_RUN" =~ ^[1-9][0-9]*-[1-9][0-9]*$ ]]
           run_id="${INSPECTION_RUN%-*}"
           attempt="${INSPECTION_RUN#*-}"
+          if [ "$AUDIT_SCOPE" = egg-test-case-1203 ] && [ -n "$RECOVERY_APPLY_RUN" ]; then
+            readonly RECOVERY_SOURCE_SHA='db24111eb176319f061382859fcd0c9115f3e861'
+            test "$RECOVERY_APPLY_RUN" = '47057670054-1'
+            test "$INSPECTION_RUN" = '47057476694-1'
+            test "$EXPECTED_BEFORE_LEDGER_SHA256" = 'a397a80da7572bfec4c06dccdb84d34a095448811d617c91b27a9a1976a7cdb2'
+            test "$EXPECTED_VET_INSPECTION_SHA256" = '06ad7d99adc660bdebbed74f6be4ccb8fa580d05b20dc2638be7e820c5c62a8d'
+            apply_id="${RECOVERY_APPLY_RUN%-*}"
+            apply_attempt="${RECOVERY_APPLY_RUN#*-}"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$apply_id/attempts/$apply_attempt" |
+              jq -e --arg sha "$RECOVERY_SOURCE_SHA" --arg attempt "$apply_attempt" '
+                .head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and
+                .path==".github/workflows/controlled-pending-migration-apply.yml" and
+                .run_attempt==($attempt|tonumber) and .status=="completed" and .conclusion=="failure"' >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$apply_id/attempts/$apply_attempt/jobs?per_page=100" |
+              jq -e '[.jobs[] | select(.id==144085023086 and .name=="execute" and .conclusion=="failure" and
+                any(.steps[]; .name=="Run apply over controlled SSH" and .conclusion=="failure"))] | length==1' >/dev/null
+            umask 077
+            apply_log="$RUNNER_TEMP/egg-test-case-original-apply.log"
+            trap 'rm -f "$apply_log"' EXIT
+            gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/144085023086/logs" > "$apply_log"
+            grep -E 'EGG_TEST_CASE_SCHEMA_HOLD=CASE_TABLE_DEFINITION$' "$apply_log" >/dev/null
+            grep -E 'MIGRATION_BACKUP=VERIFIED_CUSTOM_ARCHIVE_FULL_PARSE$' "$apply_log" >/dev/null
+            rm -f "$apply_log"
+            trap - EXIT
+            inspection_sha="$RECOVERY_SOURCE_SHA"
+          else
+            inspection_sha="${INVENTORY_RECOVERY_SOURCE:-$GITHUB_SHA}"
+          fi
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$attempt" |
-            jq -e --arg sha "${INVENTORY_RECOVERY_SOURCE:-$GITHUB_SHA}" --arg attempt "$attempt" '
+            jq -e --arg sha "$inspection_sha" --arg attempt "$attempt" '
               .head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and
               .path==".github/workflows/controlled-pending-migration-apply.yml" and
               .run_attempt==($attempt|tonumber) and .status=="completed" and .conclusion=="success"' >/dev/null
@@ -191,7 +252,7 @@ jobs:
           gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
             --name "$artifact-$INSPECTION_RUN" --dir "$evidence"
           [[ "$EXPECTED_BEFORE_LEDGER_SHA256" =~ ^[a-f0-9]{64}$ && "$EXPECTED_VET_INSPECTION_SHA256" =~ ^[a-f0-9]{64}$ ]]
-          jq -e --arg sha "${INVENTORY_RECOVERY_SOURCE:-$GITHUB_SHA}" --arg run "$INSPECTION_RUN" \
+          jq -e --arg sha "$inspection_sha" --arg run "$INSPECTION_RUN" \
             --arg ledger "$EXPECTED_BEFORE_LEDGER_SHA256" --arg inspection "$EXPECTED_VET_INSPECTION_SHA256" '
               .=={target:$sha,run:$run,ledgerSha256:$ledger,scopedInspectionSha256:$inspection}' \
             "$evidence/egg-source-permissions-inspection.json" >/dev/null
@@ -215,6 +276,10 @@ jobs:
           VET_CI_SHA256: ${{ env.VET_CI_SHA256 }}
           EXPECTED_BEFORE_LEDGER_SHA256: ${{ inputs.expected_before_ledger_sha256 }}
           RECOVERY_APPLY_RUN: ${{ inputs.recovery_apply_run }}
+          RECOVERY_INSPECTION_RUN: ${{ inputs.inspection_run }}
+          RECOVERY_SOURCE_SHA: ${{ env.RECOVERY_SOURCE_SHA }}
+          RECOVERY_VET_API_IMAGE: ${{ env.RECOVERY_VET_API_IMAGE }}
+          RECOVERY_VET_CI_SHA256: ${{ env.RECOVERY_VET_CI_SHA256 }}
           INVENTORY_RECOVERY_SOURCE: ${{ env.INVENTORY_RECOVERY_SOURCE }}
           MIGRATION_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           GHCR_LOGIN_USER: ${{ github.repository_owner }}
@@ -231,7 +296,7 @@ jobs:
           proxy_username: ${{ secrets.DEPLOY_PROXY_USER || secrets.DEPLOY_USER }}
           proxy_key: ${{ secrets.DEPLOY_PROXY_SSH_KEY || secrets.DEPLOY_SSH_KEY }}
           proxy_port: 22
-          envs: TARGET_SHA,PHASE,AUDIT_SCOPE,EXPECTED_VET_INSPECTION_SHA256,VET_API_IMAGE,VET_CI_SHA256,EXPECTED_BEFORE_LEDGER_SHA256,RECOVERY_APPLY_RUN,INVENTORY_RECOVERY_SOURCE,MIGRATION_RUN_ID,GHCR_LOGIN_USER,GHCR_LOGIN_TOKEN,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
+          envs: TARGET_SHA,PHASE,AUDIT_SCOPE,EXPECTED_VET_INSPECTION_SHA256,VET_API_IMAGE,VET_CI_SHA256,EXPECTED_BEFORE_LEDGER_SHA256,RECOVERY_APPLY_RUN,RECOVERY_INSPECTION_RUN,RECOVERY_SOURCE_SHA,RECOVERY_VET_API_IMAGE,RECOVERY_VET_CI_SHA256,INVENTORY_RECOVERY_SOURCE,MIGRATION_RUN_ID,GHCR_LOGIN_USER,GHCR_LOGIN_TOKEN,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
           capture_stdout: ${{ inputs.phase == 'inspect' && (inputs.audit_scope == 'egg-source-permissions-1126' || inputs.audit_scope == 'egg-source-house-1126' || inputs.audit_scope == 'egg-source-legacy-creation-1126' || inputs.audit_scope == 'inventory-1127' || inputs.audit_scope == 'egg-source-standard-1127' || inputs.audit_scope == 'egg-source-retirement-1127' || inputs.audit_scope == 'egg-source-operations-1127' || inputs.audit_scope == 'procurement-ap-1128' || inputs.audit_scope == 'packaging-shift-close-1128' || inputs.audit_scope == 'egg-inventory-daily-1202' || inputs.audit_scope == 'egg-test-case-1203' || inputs.audit_scope == 'feed-ledger-1202') }}
           command_timeout: 20m
           script: |
@@ -241,8 +306,16 @@ jobs:
             case "$AUDIT_SCOPE" in ordinary|vet-1124|egg-source-1125|production-ui-1125|egg-source-permissions-1126|egg-source-house-1126|egg-source-legacy-creation-1126|inventory-1127|egg-source-standard-1127|egg-source-retirement-1127|egg-source-operations-1127|procurement-ap-1128|packaging-shift-close-1128|egg-inventory-daily-1202|egg-test-case-1203|feed-ledger-1202) ;; *) exit 22 ;; esac
             if [ -n "$RECOVERY_APPLY_RUN" ]; then
               test "$PHASE" = apply
-              [[ "$AUDIT_SCOPE" = egg-source-house-1126 || "$AUDIT_SCOPE" = egg-source-legacy-creation-1126 || "$AUDIT_SCOPE" = inventory-1127 || "$AUDIT_SCOPE" = egg-source-standard-1127 || "$AUDIT_SCOPE" = egg-source-retirement-1127 || "$AUDIT_SCOPE" = egg-source-operations-1127 || "$AUDIT_SCOPE" = procurement-ap-1128 || "$AUDIT_SCOPE" = feed-ledger-1202 ]]
+              [[ "$AUDIT_SCOPE" = egg-source-house-1126 || "$AUDIT_SCOPE" = egg-source-legacy-creation-1126 || "$AUDIT_SCOPE" = inventory-1127 || "$AUDIT_SCOPE" = egg-source-standard-1127 || "$AUDIT_SCOPE" = egg-source-retirement-1127 || "$AUDIT_SCOPE" = egg-source-operations-1127 || "$AUDIT_SCOPE" = procurement-ap-1128 || "$AUDIT_SCOPE" = egg-test-case-1203 || "$AUDIT_SCOPE" = feed-ledger-1202 ]]
               [[ "$RECOVERY_APPLY_RUN" =~ ^[1-9][0-9]*-[1-9][0-9]*$ ]]
+              if [ "$AUDIT_SCOPE" = egg-test-case-1203 ]; then
+                test "$RECOVERY_APPLY_RUN" = '47057670054-1'
+                test "$RECOVERY_INSPECTION_RUN" = '47057476694-1'
+                test "$RECOVERY_SOURCE_SHA" = 'db24111eb176319f061382859fcd0c9115f3e861'
+                test "$EXPECTED_BEFORE_LEDGER_SHA256" = 'a397a80da7572bfec4c06dccdb84d34a095448811d617c91b27a9a1976a7cdb2'
+                test "$EXPECTED_VET_INSPECTION_SHA256" = '06ad7d99adc660bdebbed74f6be4ccb8fa580d05b20dc2638be7e820c5c62a8d'
+                [[ "$RECOVERY_VET_API_IMAGE" =~ ^ghcr\.io/ivanzhao299/phoenix-erp-v3/api@sha256:[a-f0-9]{64}$ && "$RECOVERY_VET_CI_SHA256" =~ ^[a-f0-9]{64}$ ]]
+              fi
             fi
             cd /data/phoenix-erp
             export DEPLOY_REPO_ROOT=/data/phoenix-erp
@@ -380,9 +453,14 @@ jobs:
               test "$AUDIT_SCOPE" = egg-test-case-1203 || { echo 'MIGRATION_APPLY=HOLD_EGG_TEST_CASE_SCOPE_REQUIRED'; exit 1; }
             fi
             if [ "$AUDIT_SCOPE" = egg-test-case-1203 ]; then
-              test "$MIGRATION_PATHS" = 'apps/api/src/database/migrations/1796302800000-EggTestCaseCorrection.ts ' &&
-                test "$PENDING_CLASSES" = ' 1796302800000-EggTestCaseCorrection' ||
+              test "$MIGRATION_PATHS" = 'apps/api/src/database/migrations/1796302800000-EggTestCaseCorrection.ts ' ||
                 { echo 'MIGRATION_APPLY=HOLD_EGG_TEST_CASE_MIGRATION_SET'; exit 1; }
+              if [ -n "$RECOVERY_APPLY_RUN" ]; then
+                test -z "$PENDING_CLASSES" || { echo 'MIGRATION_APPLY=HOLD_EGG_TEST_CASE_RECOVERY_PENDING'; exit 1; }
+              else
+                test "$PENDING_CLASSES" = ' 1796302800000-EggTestCaseCorrection' ||
+                  { echo 'MIGRATION_APPLY=HOLD_EGG_TEST_CASE_MIGRATION_SET'; exit 1; }
+              fi
             fi
             if [[ "$PENDING_CLASSES $MIGRATION_PATHS" == *1795800000000-PackagingShiftCloseSnapshot* ]]; then
               test "$AUDIT_SCOPE" = packaging-shift-close-1128 || { echo 'MIGRATION_APPLY=HOLD_PACKAGING_SHIFT_CLOSE_SCOPE_REQUIRED'; exit 1; }
@@ -436,15 +514,28 @@ jobs:
             verify_vet_backup_volume() {
               node --input-type=module -e "import {physicalParent,physicalPins} from '$STAGE/vet-1124-backup-volume.mjs'; physicalPins(physicalParent); console.log('VET_BACKUP_VOLUME=VERIFIED')"
             }
-            if [[ "$AUDIT_SCOPE" = egg-source-house-1126 || "$AUDIT_SCOPE" = egg-source-legacy-creation-1126 || "$AUDIT_SCOPE" = inventory-1127 || "$AUDIT_SCOPE" = egg-source-standard-1127 || "$AUDIT_SCOPE" = egg-source-retirement-1127 || "$AUDIT_SCOPE" = egg-source-operations-1127 || "$AUDIT_SCOPE" = procurement-ap-1128 || "$AUDIT_SCOPE" = feed-ledger-1202 ]]; then
+            if [[ "$AUDIT_SCOPE" = egg-source-house-1126 || "$AUDIT_SCOPE" = egg-source-legacy-creation-1126 || "$AUDIT_SCOPE" = inventory-1127 || "$AUDIT_SCOPE" = egg-source-standard-1127 || "$AUDIT_SCOPE" = egg-source-retirement-1127 || "$AUDIT_SCOPE" = egg-source-operations-1127 || "$AUDIT_SCOPE" = procurement-ap-1128 || "$AUDIT_SCOPE" = egg-test-case-1203 || "$AUDIT_SCOPE" = feed-ledger-1202 ]]; then
               if [ -n "$RECOVERY_APPLY_RUN" ]; then
                 for service in phoenix-v3-api phoenix-v3-web; do
                   test "$(docker inspect "$service" --format '{{.State.Running}}')" = true
                 done
                 test -z "$PENDING_CLASSES" || { echo 'MIGRATION_APPLY=HOLD_RECOVERY_WITH_PENDING'; exit 1; }
-                TARGET_SHA="${INVENTORY_RECOVERY_SOURCE:-$TARGET_SHA}" node "$STAGE/pending-migration-backup-paths.mjs" recover "$RECOVERY_APPLY_RUN"
-                RUNNING_CHECKOUT="$(git_safe rev-parse HEAD)" AFTER_LEDGER="$LEDGER_JSON_LINE" \
-                  node "$STAGE/$SCOPED_REVIEW_HELPER" recover
+                if [ "$AUDIT_SCOPE" = egg-test-case-1203 ]; then
+                  AUDIT_SCOPE="$AUDIT_SCOPE" TARGET_SHA="$RECOVERY_SOURCE_SHA" \
+                    EXPECTED_BEFORE_LEDGER_SHA256="$EXPECTED_BEFORE_LEDGER_SHA256" \
+                    EXPECTED_VET_INSPECTION_SHA256="$EXPECTED_VET_INSPECTION_SHA256" \
+                    node "$STAGE/pending-migration-backup-paths.mjs" recover "$RECOVERY_APPLY_RUN"
+                  RUNNING_CHECKOUT="$(git_safe rev-parse HEAD)" \
+                    RECOVERY_SOURCE_SHA="$RECOVERY_SOURCE_SHA" RECOVERY_APPLY_RUN="$RECOVERY_APPLY_RUN" \
+                    RECOVERY_INSPECTION_RUN="$RECOVERY_INSPECTION_RUN" EXPECTED_BEFORE_LEDGER_SHA256="$EXPECTED_BEFORE_LEDGER_SHA256" \
+                    EXPECTED_VET_INSPECTION_SHA256="$EXPECTED_VET_INSPECTION_SHA256" \
+                    RECOVERY_VET_API_IMAGE="$RECOVERY_VET_API_IMAGE" RECOVERY_VET_CI_SHA256="$RECOVERY_VET_CI_SHA256" \
+                    TARGET_SHA="$TARGET_SHA" node "$STAGE/$SCOPED_REVIEW_HELPER" recover
+                else
+                  TARGET_SHA="${INVENTORY_RECOVERY_SOURCE:-$TARGET_SHA}" node "$STAGE/pending-migration-backup-paths.mjs" recover "$RECOVERY_APPLY_RUN"
+                  RUNNING_CHECKOUT="$(git_safe rev-parse HEAD)" AFTER_LEDGER="$LEDGER_JSON_LINE" \
+                    node "$STAGE/$SCOPED_REVIEW_HELPER" recover
+                fi
               else
                 test -n "$PENDING_CLASSES" || { echo 'MIGRATION_APPLY=HOLD_RECOVERY_PROOF_REQUIRED'; exit 1; }
               fi
@@ -566,10 +657,19 @@ jobs:
             # migration to be present in the production ledger and refuses
             # to overwrite an existing receipt.
             receipt_run="$MIGRATION_RUN_ID"
-            if [[ "$AUDIT_SCOPE" = inventory-1127 || "$AUDIT_SCOPE" = egg-source-standard-1127 || "$AUDIT_SCOPE" = egg-source-retirement-1127 || "$AUDIT_SCOPE" = egg-source-operations-1127 || "$AUDIT_SCOPE" = procurement-ap-1128 || "$AUDIT_SCOPE" = feed-ledger-1202 ]] && [ -n "$RECOVERY_APPLY_RUN" ]; then
+            if [[ "$AUDIT_SCOPE" = inventory-1127 || "$AUDIT_SCOPE" = egg-source-standard-1127 || "$AUDIT_SCOPE" = egg-source-retirement-1127 || "$AUDIT_SCOPE" = egg-source-operations-1127 || "$AUDIT_SCOPE" = procurement-ap-1128 || "$AUDIT_SCOPE" = egg-test-case-1203 || "$AUDIT_SCOPE" = feed-ledger-1202 ]] && [ -n "$RECOVERY_APPLY_RUN" ]; then
               receipt_run="$RECOVERY_APPLY_RUN"
             fi
-            TARGET_SHA="${INVENTORY_RECOVERY_SOURCE:-$TARGET_SHA}" MIGRATION_RUN_ID="$receipt_run" BEFORE_LEDGER_SHA256="$EXPECTED_BEFORE_LEDGER_SHA256" \
+            receipt_target="${INVENTORY_RECOVERY_SOURCE:-$TARGET_SHA}"
+            if [ "$AUDIT_SCOPE" = egg-test-case-1203 ] && [ -n "$RECOVERY_APPLY_RUN" ]; then
+              git_safe fetch --no-tags origin main
+              test "$(git_safe rev-parse FETCH_HEAD)" = "$TARGET_SHA" || { echo 'MIGRATION_APPLY=HOLD_RECOVERY_MAIN_MOVED'; exit 1; }
+              test -z "$(git_safe status --porcelain --untracked-files=all)" || { echo 'MIGRATION_APPLY=HOLD_RECOVERY_WORKTREE_MOVED'; exit 1; }
+              receipt_target="$RECOVERY_SOURCE_SHA"
+              RECOVERY_LEDGER_NOW="$(node --input-type=module -e "import {readProductionLedger} from '$STAGE/chanjet-admission-schema-receipt.mjs'; console.log(JSON.stringify(readProductionLedger()))")"
+              test "$RECOVERY_LEDGER_NOW" = "$LEDGER_JSON_LINE" || { echo 'MIGRATION_APPLY=HOLD_RECOVERY_LEDGER_MOVED'; exit 1; }
+            fi
+            TARGET_SHA="$receipt_target" MIGRATION_RUN_ID="$receipt_run" BEFORE_LEDGER_SHA256="$EXPECTED_BEFORE_LEDGER_SHA256" \
               node "$STAGE/record-migration-apply-receipt.mjs" $MIGRATION_PATHS
             echo "MIGRATION_APPLY=COMMITTED"
 
