@@ -228,6 +228,33 @@ SELECT 'EXACT_OUTBOUND_EVIDENCE' AS finding,m.outbound_no,m.batch_no,m.status,m.
            OR m.ref_no IS NOT NULL AND position(m.ref_no IN to_jsonb(d)::text)>0) AS local_financial_rows
 FROM markers m;
 
+-- ERP is the default source value. Check whether this row has a linked source document.
+WITH source_keys AS (
+  SELECT o.outbound_no, to_jsonb(o) AS fact
+  FROM public.wms_outbound o WHERE o.outbound_no='WO-86968808'
+), source_refs AS (
+  SELECT k.*,
+    ARRAY(SELECT DISTINCT btrim(k.fact->>f)
+      FROM unnest(ARRAY['id','source_order_id','source_order_no','external_document_id',
+        'external_document_no','order_no','ref_no']) AS f
+      WHERE nullif(btrim(k.fact->>f),'') IS NOT NULL) AS refs
+  FROM source_keys k
+)
+SELECT 'EXACT_OUTBOUND_SOURCE_LINKS' AS finding,s.outbound_no,
+       CASE WHEN s.fact->>'source_system' IN ('ERP','CHANJET') THEN s.fact->>'source_system'
+            WHEN nullif(btrim(s.fact->>'source_system'),'') IS NULL THEN 'EMPTY'
+            ELSE 'OTHER' END AS source_system,
+       nullif(btrim(s.fact->>'source_order_id'),'') IS NOT NULL AS has_source_order_id,
+       nullif(btrim(s.fact->>'source_order_no'),'') IS NOT NULL AS has_source_order_no,
+       nullif(btrim(s.fact->>'external_document_id'),'') IS NOT NULL AS has_external_document_id,
+       nullif(btrim(s.fact->>'external_document_no'),'') IS NOT NULL AS has_external_document_no,
+       s.fact->>'sync_status'='ERP_ONLY' AS erp_only_sync_status,
+       (SELECT count(*) FROM public.inv_ledger l WHERE l.ref_no=ANY(s.refs)) AS alternate_inventory_refs,
+       (SELECT count(*) FROM public.chanjet_voucher_drafts d
+        WHERE EXISTS (SELECT 1 FROM unnest(s.refs) r
+          WHERE length(r)>=8 AND position(r IN to_jsonb(d)::text)>0)) AS alternate_local_financial_refs
+FROM source_refs s;
+
 -- Count actual source evidence by quality of linkage, without publishing flock identities.
 WITH targets AS (
   SELECT b.batch_no,b.company_code,b.warehouse_code,b.egg_date,
