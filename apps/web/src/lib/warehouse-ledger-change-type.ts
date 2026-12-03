@@ -52,13 +52,20 @@ const CHANGE_TYPE_TONES: Record<string, WarehouseLedgerChangeTone> = {
   SCRAP: "default",
   TEMP_PRODUCTION_INBOUND: "success",
   TEMP_PRODUCTION_REVERSAL: "warning",
+  TEST_INVENTORY_CORRECTION: "warning",
   TRANSFER_IN: "info",
   TRANSFER_OUT: "warning",
 };
 
-export function formatWarehouseLedgerChangeType(value: unknown): string {
+export function formatWarehouseLedgerChangeType(
+  value: unknown,
+  t?: (key: string, fallback: string) => string,
+): string {
   const code = String(value ?? "").trim();
   if (!code) return "—";
+  if (code === "TEST_INVENTORY_CORRECTION" && t) {
+    return t("warehouse.change_type.test_inventory_correction", code);
+  }
   return CHANGE_TYPE_LABELS[code] ?? code;
 }
 
@@ -77,6 +84,7 @@ export function formatWarehouseLedgerNote(
   changeType: unknown,
   t: (key: string, fallback: string) => string,
 ): string {
+  if (changeType === "TEST_INVENTORY_CORRECTION") return String(value ?? "—");
   if (changeType !== "TEMP_PRODUCTION_REVERSAL") return String(value ?? "—");
   let trace: unknown;
   try {

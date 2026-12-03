@@ -153,4 +153,20 @@ describe('鸡蛋日报业务口径', () => {
     });
     expect(report.issues).toEqual([]);
   });
+  it('测试库存专项更正计入更正调整并保留原始流水数量', () => {
+    const report = buildEggDay(day, [], [fact({
+      opening: '20',
+      physical: '-20',
+      movements: [{ type: 'TEST_INVENTORY_CORRECTION', qty: -20, ref: 'TEST-CLEANUP' }],
+    })]);
+    expect(report.total).toMatchObject({
+      opening: 20,
+      production: 0,
+      otherIn: 0,
+      out: 0,
+      adjustment: -20,
+      closing: 0,
+    });
+    expect(report.issues).toEqual([]);
+  });
 });

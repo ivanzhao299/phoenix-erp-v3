@@ -338,6 +338,12 @@ export const featureMigrations = Object.freeze([
     effective_name: 'RetireLegacyFarmFeedLedger1796131200000',
     timestamp: 1796131200000,
   }),
+  Object.freeze({
+    source_file: 'apps/api/dist/database/migrations/1796302800000-EggTestCaseCorrection.js',
+    class_name: 'EggTestCaseCorrection1796302800000',
+    effective_name: 'EggTestCaseCorrection1796302800000',
+    timestamp: 1796302800000,
+  }),
 ]);
 const pinned = JSON.parse(fs.readFileSync(new URL('./typeorm-ledger-rehearsal-historical-inventory.json', import.meta.url), 'utf8'));
 const sorted = entries => [...entries].sort((a,b) => a.timestamp-b.timestamp);

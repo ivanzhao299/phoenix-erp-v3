@@ -21,6 +21,14 @@ describe("warehouse ledger change type display", () => {
     expect(formatWarehouseLedgerChangeType("")).toBe("—");
   });
 
+  it("uses the shared locale dictionary for test inventory corrections", () => {
+    const translate = (key: string, fallback: string) => key === "warehouse.change_type.test_inventory_correction"
+      ? "Test inventory case correction"
+      : fallback;
+    expect(formatWarehouseLedgerChangeType("TEST_INVENTORY_CORRECTION", translate))
+      .toBe("Test inventory case correction");
+  });
+
   it("assigns movement tones for known and directional fallback codes", () => {
     expect(getWarehouseLedgerChangeTone("MED_INBOUND")).toBe("success");
     expect(getWarehouseLedgerChangeTone("FARM_OUT_MEDICATION")).toBe("danger");

@@ -20,7 +20,7 @@ export function physicalPins(directory, {
   mountedVolume = () => execFileSync('/usr/bin/findmnt', ['--noheadings', '--raw', '--output', 'UUID,MAJ:MIN', '--mountpoint', '/data'],
     { encoding: 'utf8', timeout: 5000 }).trim(),
 } = {}) {
-  if (directory !== physicalParent && !/^pending-migration-[0-9]+-[0-9]+$/.test(path.basename(directory))) hold('NAMESPACE');
+  if (directory !== physicalParent && !/^(?:pending-migration|egg-test-case-correction)-[0-9]+-[0-9]+$/.test(path.basename(directory))) hold('NAMESPACE');
   if (directory !== physicalParent && path.dirname(directory) !== physicalParent) hold('NAMESPACE');
   const opt = optPins();
   const link = io.lstatSync(alias);

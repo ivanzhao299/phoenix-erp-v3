@@ -35,6 +35,8 @@ export const INV_LEDGER_CHANGE_TYPE = {
   TEMP_PRODUCTION_REVERSAL: 'TEMP_PRODUCTION_REVERSAL',
   /** Approved formal installment correction, always bound to original allocations. */
   PRODUCTION_INBOUND_REVERSAL: 'PRODUCTION_INBOUND_REVERSAL',
+  /** Approved correction of explicitly authorized test inventory data. */
+  TEST_INVENTORY_CORRECTION: 'TEST_INVENTORY_CORRECTION',
   /** 包装入库（packaging-inventory-integration） */
   PACKAGING_INBOUND: 'PACKAGING_INBOUND',
   /** Actual input consumption and physical output of one approved conversion. */

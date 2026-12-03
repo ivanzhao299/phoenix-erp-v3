@@ -1,0 +1,149 @@
+name: Egg test case correction
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Reviewed operation
+        required: true
+        type: choice
+        options: [inspect, apply, verify]
+      expected_main_sha:
+        description: Exact reviewed main and deployed API image revision
+        required: true
+        type: string
+      approved_snapshot_sha256:
+        description: Snapshot SHA-256 printed by inspect, required for apply
+        required: false
+        type: string
+      case_confirmation:
+        description: Type the fixed case reference
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: egg-test-case-correction
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      host_sha256: ${{ steps.bundle.outputs.host_sha256 }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate immutable case and execution binding
+        env:
+          OPERATION: ${{ inputs.operation }}
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          APPROVED_SNAPSHOT: ${{ inputs.approved_snapshot_sha256 }}
+          CASE_CONFIRMATION: ${{ inputs.case_confirmation }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA"
+          test "$CASE_CONFIRMATION" = EGG-UAT-20261203-25
+          case "$OPERATION" in inspect|apply|verify) ;; *) exit 2 ;; esac
+          if [ "$OPERATION" = apply ]; then
+            [[ "$APPROVED_SNAPSHOT" =~ ^[a-f0-9]{64}$ ]]
+          else
+            test -z "$APPROVED_SNAPSHOT"
+          fi
+      - name: Bind host helper
+        id: bundle
+        run: |
+          set -euo pipefail
+          echo "host_sha256=$(sha256sum scripts/ops/egg-test-case-correction-host.sh | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  execute:
+    needs: validate
+    if: inputs.case_confirmation == 'EGG-UAT-20261203-25'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prepare reviewed production control payload
+        run: |
+          set -euo pipefail
+          {
+            echo "PRODUCTION_CONTRACT_B64=$(base64 -w0 scripts/ops/production-config-contract.json)"
+            echo "PRODUCTION_PATH_HELPER_B64=$(base64 -w0 scripts/ops/production-trusted-paths.mjs)"
+            echo "PRODUCTION_CONTROL_BOOTSTRAP_B64=$(base64 -w0 scripts/ops/production-control-bootstrap.sh)"
+          } >> "$GITHUB_ENV"
+      - name: Stage the case-bound host helper
+        uses: appleboy/scp-action@v1
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_PORT || 22 }}
+          proxy_host: ${{ secrets.DEPLOY_PROXY_HOST }}
+          proxy_username: ${{ secrets.DEPLOY_PROXY_USER || secrets.DEPLOY_USER }}
+          proxy_key: ${{ secrets.DEPLOY_PROXY_SSH_KEY || secrets.DEPLOY_SSH_KEY }}
+          proxy_port: 22
+          source: scripts/ops/egg-test-case-correction-host.sh
+          target: /tmp/phoenix-egg-test-case-correction-${{ github.run_id }}-${{ github.run_attempt }}/
+          strip_components: 2
+      - name: Execute the fixed case through production controls
+        id: execute
+        uses: appleboy/ssh-action@v1
+        env:
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/data/phoenix-erp' }}
+          OPERATION: ${{ inputs.operation }}
+          TARGET_SHA: ${{ github.sha }}
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          APPROVED_SNAPSHOT: ${{ inputs.approved_snapshot_sha256 }}
+          CASE_CONFIRMATION: ${{ inputs.case_confirmation }}
+          CASE_ACTOR: github:${{ github.actor }}
+          CASE_ACTION_REF: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HOST_HELPER_SHA256: ${{ needs.validate.outputs.host_sha256 }}
+          HOST_STAGE: /tmp/phoenix-egg-test-case-correction-${{ github.run_id }}-${{ github.run_attempt }}
+          PRODUCTION_CONTRACT_B64: ${{ env.PRODUCTION_CONTRACT_B64 }}
+          PRODUCTION_PATH_HELPER_B64: ${{ env.PRODUCTION_PATH_HELPER_B64 }}
+          PRODUCTION_CONTROL_BOOTSTRAP_B64: ${{ env.PRODUCTION_CONTROL_BOOTSTRAP_B64 }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_PORT || 22 }}
+          proxy_host: ${{ secrets.DEPLOY_PROXY_HOST }}
+          proxy_username: ${{ secrets.DEPLOY_PROXY_USER || secrets.DEPLOY_USER }}
+          proxy_key: ${{ secrets.DEPLOY_PROXY_SSH_KEY || secrets.DEPLOY_SSH_KEY }}
+          proxy_port: 22
+          capture_stdout: true
+          command_timeout: 40m
+          envs: DEPLOY_PATH,OPERATION,TARGET_SHA,EXPECTED_MAIN_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,APPROVED_SNAPSHOT,CASE_CONFIRMATION,CASE_ACTOR,CASE_ACTION_REF,HOST_HELPER_SHA256,HOST_STAGE,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
+          script: |
+            set -Eeuo pipefail
+            umask 077
+            test -d "$HOST_STAGE" && test ! -L "$HOST_STAGE"
+            HELPER="$HOST_STAGE/egg-test-case-correction-host.sh"
+            test -f "$HELPER" && test ! -L "$HELPER"
+            test "$(sha256sum "$HELPER" | cut -d' ' -f1)" = "$HOST_HELPER_SHA256"
+            chmod 700 "$HELPER"
+            export DEPLOY_REPO_ROOT="$DEPLOY_PATH"
+            cd "$DEPLOY_REPO_ROOT"
+            bash "$HELPER"
+      - name: Retain sanitized execution receipt
+        if: always()
+        env:
+          RESULT: ${{ steps.execute.outputs.stdout }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 docs/ops/runs
+          printf '%s\n' "$RESULT" > "docs/ops/runs/egg-test-case-correction-${GITHUB_RUN_ID}.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: egg-test-case-correction-${{ github.run_id }}
+          path: docs/ops/runs/egg-test-case-correction-${{ github.run_id }}.log
+          if-no-files-found: warn
+          retention-days: 90
