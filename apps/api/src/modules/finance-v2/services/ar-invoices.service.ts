@@ -3,9 +3,10 @@ import {
   ForbiddenException, BadRequestException, ConflictException,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource }       from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { ClsService }       from 'nestjs-cls';
 import { flockArNumber, isFlockArNumber } from './flock-ar-receipts';
+import { findFlockArCompanyPolicy, flockArCompanyPolicies } from './flock-ar-company-policy';
 import type { DataScopeContext } from '../../org/services/data-scope.service';
 import {
   CreateArInvoiceDto,
@@ -249,40 +250,87 @@ export class ArInvoicesService {
     return { ...row[0], id: Number(row[0].id) };
   }
 
-  async flockSettlement(documentId: string, create = false) {
+  async flockSettlement(documentId: string, create = false, workbench = false) {
+    documentId = documentId.trim().toLowerCase();
     if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(documentId)) {
       throw new BadRequestException('请输入完整交付单编号');
     }
     const user = this.currentUser();
-    if (!user.scopeAll && user.scopeLevel==='PROJECT') throw new ForbiddenException('鸡群交付应收须由相应公司范围财务办理');
-    const [settlement] = await this.ds.query(`SELECT s.*, d.business_date, c.customer_name
-      FROM brd_flock_sales_settlements s
-      JOIN brd_flock_documents d ON d.id=s.document_id AND d.company_code=s.company_code AND d.kind='SELL_HELD' AND d.status='POSTED'
-      LEFT JOIN sal_customers c ON c.customer_no=s.customer_code AND c.company_code=s.company_code
-      WHERE s.document_id=$1 AND ($2::boolean OR s.company_code=ANY($3::text[]))`,
-      [documentId,user.scopeAll,user.companyCodes]);
-    if (!settlement) throw new NotFoundException('鸡群交付结算凭据不存在或不可见');
-    const arNo = flockArNumber(documentId);
-    const params = [arNo,documentId,settlement.company_code,settlement.customer_code,settlement.currency_code,settlement.amount];
-    if (create) {
-      this.assertWritableOwnership(settlement.company_code);
-      await this.ds.transaction(async manager => {
-        const [alreadyLinked]=await manager.query('SELECT id FROM fin_ar_invoices WHERE ar_no=$1',[arNo]);
-        if (alreadyLinked) return;
-        const [existing] = await manager.query(`SELECT 1 FROM fin_ar_invoices
+    if (!user.scopeAll && user.scopeLevel === 'PROJECT') {
+      throw new ForbiddenException('鸡群交付应收须由相应公司范围财务办理');
+    }
+    const run = async (manager: EntityManager) => {
+      const [settlement] = await manager.query(`SELECT s.*, d.business_date::text, c.customer_name
+        FROM brd_flock_sales_settlements s
+        JOIN brd_flock_documents d ON d.id=s.document_id AND d.company_code=s.company_code
+          AND d.kind='SELL_HELD' AND d.status='POSTED'
+        LEFT JOIN sal_customers c ON c.customer_no=s.customer_code AND c.company_code=s.company_code
+        WHERE s.document_id=$1 AND ($2::boolean OR s.company_code=ANY($3::text[]))${create ? ' FOR UPDATE OF d' : ''}`,
+        [documentId, user.scopeAll, user.companyCodes]);
+      if (!settlement) throw new NotFoundException('鸡群交付结算凭据不存在或不可见');
+      if (create) this.assertWritableOwnership(settlement.company_code);
+      const arNo = flockArNumber(documentId);
+      const params = [arNo, documentId, settlement.company_code, settlement.customer_code, settlement.currency_code, settlement.amount];
+      const legacyWrite = create && !workbench && flockArCompanyPolicies === null;
+      const [occupied] = await manager.query('SELECT id FROM fin_ar_invoices WHERE ar_no=$1', [arNo]);
+      let summary = occupied ? await this.flockReceivableSummary(manager, params) : undefined;
+      let reason: string | undefined;
+      if (occupied && !summary) reason = 'AR_IDENTITY_CONFLICT';
+      if (!reason) {
+        const [conflict] = await manager.query(`SELECT 1 FROM fin_ar_invoices
           WHERE company_code=$3 AND ar_no<>$1 AND status<>'CANCELLED'
             AND (source_no=$2 OR ($4::text IS NOT NULL AND (source_no=$4 OR invoice_no=$4))) LIMIT 1`,
-          [arNo,documentId,settlement.company_code,settlement.receipt_reference || null]);
-        if (existing) throw new ConflictException('已有应收使用同一交付编号或签收凭据，请财务核对');
+          [arNo, documentId, settlement.company_code, settlement.receipt_reference || null]);
+        if (conflict) reason = 'OTHER_AR_REFERENCE';
+      }
+      let creationStatus = reason ? 'REVIEW_REQUIRED' : summary ? 'EXISTING' : 'READY';
+      if (creationStatus === 'READY' && !legacyWrite) {
+        const decision = findFlockArCompanyPolicy(flockArCompanyPolicies,
+          settlement.company_code, settlement.business_date, settlement.currency_code);
+        reason = decision.reason;
+        if (decision.policy) {
+          const [active] = await manager.query(`SELECT 1 FROM sys_organizations
+            WHERE org_code=$1 AND org_type='COMPANY' AND status='ACTIVE'
+              AND EXISTS (SELECT 1 FROM sys_dict WHERE dict_type='SYS_CURRENCY' AND dict_code=$2 AND status='ACTIVE')`,
+            [settlement.company_code, settlement.currency_code]);
+          if (!active) reason = 'POLICY_MISSING';
+        }
+        if (reason) creationStatus = 'OUT_OF_SCOPE';
+      }
+      if (create && reason) {
+        const message = creationStatus === 'REVIEW_REQUIRED'
+          ? '既有应收与交付凭据须先核对'
+          : '本笔交付暂不开放新建应收';
+        throw new ConflictException({ message, reason_code: reason });
+      }
+      if (create && !summary) {
         await manager.query(`INSERT INTO fin_ar_invoices (ar_no,source_type,source_no,company_code,customer_code,customer_name,
           invoice_date,currency_code,base_currency,amount_original,amount_base,exchange_rate,balance_amount_original,balance_amount_base,
           status,collection_status,created_by,updated_by)
           VALUES($1,'MANUAL',$2,$3,$4,$7,$8,$5,$5,$6,$6,1,$6,$6,'OPEN','UNRECEIVED',$9,$9)
-          ON CONFLICT (ar_no) DO NOTHING`,[...params,settlement.customer_name || settlement.customer_code,settlement.business_date,user.userId]);
-      });
-    }
+          ON CONFLICT (ar_no) DO NOTHING`,
+          [...params, settlement.customer_name || settlement.customer_code, settlement.business_date, user.userId]);
+        summary = await this.flockReceivableSummary(manager, params);
+        if (!summary) {
+          throw new ConflictException({ message: '既有应收与交付凭据须先核对', reason_code: 'AR_IDENTITY_CONFLICT' });
+        }
+        creationStatus = 'EXISTING';
+      }
+      return {
+        document_id: documentId, company_code: settlement.company_code, business_date: settlement.business_date,
+        customer_code: settlement.customer_code, customer_name: settlement.customer_name,
+        held_id: settlement.held_id, quantity: settlement.quantity, unit_price: settlement.unit_price,
+        receipt_reference: settlement.receipt_reference, currency_code: settlement.currency_code,
+        settlement_amount: settlement.amount, collection_status: 'PENDING_FINANCE',
+        creation_status: creationStatus, reason_code: reason ?? null,
+        ...(creationStatus === 'EXISTING' ? summary : undefined),
+      };
+    };
+    return create ? this.ds.transaction(run) : run(this.ds.manager);
+  }
 
-    const [summary] = await this.ds.query(`SELECT i.id::text AS invoice_id,i.ar_no,
+  private async flockReceivableSummary(manager: EntityManager, params: unknown[]) {
+    const [summary] = await manager.query(`SELECT i.id::text AS invoice_id,i.ar_no,
       i.amount_original::text AS amount,
       COALESCE(paid.total,0)::numeric(18,2)::text AS received_amount,
       (i.amount_original-COALESCE(paid.total,0))::numeric(18,2)::text AS outstanding_amount,
@@ -301,10 +349,9 @@ export class ArInvoicesService {
           AND NOT EXISTS (SELECT 1 FROM fin_cash_transactions t WHERE t.source_type='AR_RECEIPT' AND t.source_id=r.id AND t.direction='OUT')
       ) paid
       WHERE i.ar_no=$1 AND i.source_no=$2 AND i.company_code=$3 AND i.customer_code=$4 AND i.currency_code=$5
-        AND i.amount_original=$6 AND i.source_type='MANUAL' AND i.status<>'CANCELLED'`,params);
-    if (!summary && create) throw new ConflictException('既有应收与交付凭据不一致，须先核对');
-    return {document_id:documentId,currency_code:settlement.currency_code,settlement_amount:settlement.amount,
-      collection_status:'PENDING_FINANCE',...summary};
+        AND i.amount_original=$6 AND i.source_type='MANUAL' AND i.status<>'CANCELLED'
+        AND i.base_currency=i.currency_code AND i.exchange_rate=1 AND i.amount_base=i.amount_original`, params);
+    return summary;
   }
 
   // ── 4. 更新（仅 OPEN / PARTIALLY_RECEIVED 可编辑）─────────────────────────

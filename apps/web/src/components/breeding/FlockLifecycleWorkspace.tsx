@@ -151,20 +151,42 @@ function Workspace({ actor, section, mobile }: { actor: string; section: Lifecyc
   }
 
   function closeForm() {
+    const source = current.get('returnCull');
+    if (formKind === 'SELL_HELD' && source && documentIdPattern.test(source)) {
+      router.replace(`${base}/losses?view=CULL&doc=${encodeURIComponent(source)}`, { scroll: false });
+      return;
+    }
     update(formChanges(), 'replace');
   }
 
   function openForm(target: LifecycleKind, payload: FormContext = {}) {
-    update({
+    const changes = {
       ...formChanges(), kind: target,
       formHouseCode: payload.houseCode ?? null,
       formFlockNo: payload.flockNo ?? null,
       heldId: payload.heldId ?? null,
-      documentId: payload.documentId ?? null,
+      documentId: target === 'SELL_HELD' ? null : payload.documentId ?? null,
       occupancyId: payload.occupancyId ?? null,
       finalProductionStatus: payload.finalProductionStatus ?? null,
       date: payload.date ?? pickerDay,
-    });
+    };
+    if (target === 'SELL_HELD' && section !== 'held-deliveries') {
+      const next = new URLSearchParams({ kind: target });
+      if (payload.heldId) next.set('heldId', payload.heldId);
+      if (payload.documentId) next.set('returnCull', payload.documentId);
+      router.push(`${base}/held-deliveries?${next}`, { scroll: false });
+      return;
+    }
+    update(changes);
+  }
+
+  function openBatchHistory(id: string) {
+    if (!documentIdPattern.test(id)) return;
+    if (section === 'held-deliveries') {
+      update({ view: 'records', listHeldId: id, cursor: null, page: null, doc: null, full: null, saved: null });
+    } else {
+      router.push(`${base}/held-deliveries?view=records&listHeldId=${encodeURIComponent(id)}`, { scroll: false });
+    }
   }
 
   function openDocument(id: string, index = -1) {
@@ -220,7 +242,8 @@ function Workspace({ actor, section, mobile }: { actor: string; section: Lifecyc
   const shownResources = resourceRows.slice((resourcePage - 1) * pageLimit, resourcePage * pageLimit);
   const heading = review ? label('review') : picker ? label('pickHouse') : label(section);
   const primaryKind = getPrimaryKind(section, view);
-  const listEmpty = listFilterKeys.some(key => current.has(key)) || review || pickerDay ? label('emptyFiltered') : label('empty');
+  const listEmpty = section === 'held-deliveries' && view === 'records' && current.has('listHeldId')
+    ? label('noPostedBatchDeliveries') : listFilterKeys.some(key => current.has(key)) || review || pickerDay ? label('emptyFiltered') : label('empty');
   const resourceAvailable = Boolean(resource.data || occupancy.data);
   const listError = pickerDay ? occupancy.error : resourceView ? resource.error : docs.error;
   const listLoading = pickerDay ? occupancy.loading : resourceView ? resource.loading : docs.loading;
@@ -258,7 +281,7 @@ function Workspace({ actor, section, mobile }: { actor: string; section: Lifecyc
         </div>
         {!review && !picker && views.length > 0 && <nav className={css.views} aria-label={label('view')}>
           {views.map(item => <button key={item.value} type="button" aria-pressed={item.value === view} onClick={() =>
-            update({ view: item.value === defaultView ? null : item.value, cursor: null, page: null, doc: null, full: null })}>{label(item.title)}</button>)}
+            update({ view: item.value === defaultView ? null : item.value, cursor: null, page: null, doc: null, full: null, listHeldId: null })}>{label(item.title)}</button>)}
         </nav>}
       </div>
 
@@ -271,6 +294,10 @@ function Workspace({ actor, section, mobile }: { actor: string; section: Lifecyc
           resourceView={resourceView} onApply={values => update({ ...values, cursor: null, page: null })} />}
         {!review && !picker && section === 'corrections' && (view === 'REVERSE' || view === 'HISTORY_AUTH') &&
           <DocumentLookup help={view === 'REVERSE' ? 'chooseOriginal' : 'chooseHistory'} open={openDocument} />}
+        {!resourceView && section === 'held-deliveries' && current.has('listHeldId') && <p>
+          {label('batch')} <code>{current.get('listHeldId')}</code>{' '}
+          <button type="button" onClick={() => update({ listHeldId: null, cursor: null })}>{label('deliveryRecords')}</button>
+        </p>}
         {listError && <div role="alert">
           <ErrorState title={label(errorTitle(listError.status))} compact onRetry={reload} />
           {cursor && <button type="button" onClick={() => update({ cursor: null })}>{label('firstPage')}</button>}
@@ -284,7 +311,7 @@ function Workspace({ actor, section, mobile }: { actor: string; section: Lifecyc
         </>}
         {resourceView && (listLoading || resourceAvailable) && <ResourceTable
           mobile={mobile} day={datePattern.test(reviewDay) ? reviewDay : businessToday()} held={heldView} picker={picker} rows={shownResources} loading={listLoading} emptyText={listEmpty}
-          canCreate={canCreate} onForm={openForm} onDocument={openDocument} onBlockers={setBlockerSelection}
+          canCreate={canCreate} onForm={openForm} onDocument={openDocument} onBatchHistory={openBatchHistory} onBlockers={setBlockerSelection}
         />}
         {pickerDay && validPickerDay && cursorPagination}
         {resourceView && !pickerDay && resourcePageCount > 1 && <nav className={css.pagination} aria-label={label('pagination')}>
@@ -299,7 +326,7 @@ function Workspace({ actor, section, mobile }: { actor: string; section: Lifecyc
       ? <FlockLifecycle key={JSON.stringify(context)} context={context} mobile={mobile} onClose={closeForm}
         onSaved={(saved, sourceDocumentId?: string) => {
           reload();
-          update({ ...formChanges(), doc: saved.id, full: null, saved: '1', sourceDoc: sourceDocumentId ?? context.documentId ?? null }, 'replace');
+          update({ ...formChanges(), doc: saved.id, full: null, saved: '1', returnCull: null, sourceDoc: sourceDocumentId ?? context.documentId ?? current.get('returnCull') }, 'replace');
         }} />
       : <LifecycleDetailDialog title={label(formKind)} onClose={closeForm} expanded={hasFormPage}>
         <p role="alert">{label('accessDenied')}</p>
@@ -307,7 +334,7 @@ function Workspace({ actor, section, mobile }: { actor: string; section: Lifecyc
     {docId && !formKind && <FlockLifecycleDocument key={docId} actor={actor} id={docId} expanded={expanded}
       created={current.get('saved') === '1'} sourceId={current.get('sourceDoc') ?? undefined}
       onClose={closeDocument} onExpand={() => update({ full: '1' })} onChanged={reload}
-      onOpen={openDocument} onForm={openForm} canCreate={canCreate} />}
+      onOpen={openDocument} onBatchHistory={openBatchHistory} onForm={openForm} canCreate={canCreate} />}
     {houseView && blockerSelection && !formKind && !docId && <TurnaroundBlockers row={blockerSelection} mobile={mobile} initialDate={datePattern.test(reviewDay) ? reviewDay : businessToday()}
       canCreate={canCreate} openForm={(target, payload) => { setBlockerSelection(undefined); openForm(target, payload); }}
       close={() => setBlockerSelection(undefined)} />}
@@ -447,8 +474,8 @@ function documentColumns(
         return amount == null ? stringify(currency) : `${stringify(currency)} ${new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(amount))}`;
       } },
       { key: 'finance', title: label('settlement'), render: row => {
-        const finance = asRow(row.settlement).finance_status ?? row.finance_status;
-        return typeof finance === 'string' ? label('receipt') : missing;
+        return row.kind === 'SELL_HELD' && row.status === 'POSTED' && Boolean(asRow(row.settlement).quantity)
+          ? label('signedDelivery') : missing;
       } },
     ],
     corrections: [
@@ -479,7 +506,7 @@ function documentColumns(
   ];
 }
 
-function ResourceTable({ day, mobile, held, picker, rows, loading, emptyText, canCreate, onForm, onDocument, onBlockers }: {
+function ResourceTable({ day, mobile, held, picker, rows, loading, emptyText, canCreate, onForm, onDocument, onBatchHistory, onBlockers }: {
   day: string;
   mobile: boolean;
   held: boolean;
@@ -490,6 +517,7 @@ function ResourceTable({ day, mobile, held, picker, rows, loading, emptyText, ca
   canCreate: (kind: LifecycleKind) => boolean;
   onForm: (kind: LifecycleKind, context: FormContext) => void;
   onDocument: (id: string) => void;
+  onBatchHistory: (id: string) => void;
   onBlockers: (row: LifecycleRow) => void;
 }) {
   const { label, locale } = useLifecycleLabels();
@@ -504,6 +532,24 @@ function ResourceTable({ day, mobile, held, picker, rows, loading, emptyText, ca
       <strong>{String(row.house_name || row.house_code)}</strong>
       <p>{stringify(row.flock_no)}{row.quantity != null && ' · ' + quantity(row.quantity)}</p>
       <div className={css.actions}>{cell('MORTALITY', 'createMortality', row)}{cell('CULL', 'createCull', row)}</div>
+    </li>)}
+  </ul> : <EmptyState title={emptyText} />;
+  function batchActions(row: LifecycleRow) {
+    return <div className={css.actions}>
+      {Number(row.quantity) > 0 ? (canCreate('SELL_HELD')
+        ? cell('SELL_HELD', 'createSell', row, { heldId: String(row.id) })
+        : <span>{label('deliveryHandoff')}</span>) : <span>{label('zeroBalance')}</span>}
+      <button type="button" onClick={() => onBatchHistory(String(row.id))}>{label('viewBatchDeliveries')}</button>
+    </div>;
+  }
+  if (held && mobile && !loading) return rows.length ? <ul className={css.picker}>
+    {rows.map(row => <li key={String(row.id)}>
+      <strong>{stringify(row.position_code)} · {stringify(row.house_name ?? row.house_code)}</strong>
+      <p>{stringify(row.flock_no)} · {label('balance')} {quantity(row.quantity)}</p>
+      {batchActions(row)}
+      <p>{label('batch')} <code className={css.documentId}>{String(row.id)}</code></p>
+      {typeof row.document_id === 'string' &&
+        <button type="button" onClick={() => onDocument(String(row.document_id))}>{label('openOriginal')}</button>}
     </li>)}
   </ul> : <EmptyState title={emptyText} />;
   function turnaroundActions(row: LifecycleRow) {
@@ -541,15 +587,15 @@ function ResourceTable({ day, mobile, held, picker, rows, loading, emptyText, ca
     { key: 'lastAcceptance', title: label('lastAcceptance'), render: row => tableDate(row.last_acceptance_on ?? row.last_accepted_on, locale) },
   ];
   const columns: ColumnV3<LifecycleRow>[] = [
-    ...leading,
     { key: 'house_code', title: label('houseCode'), render: row => stringify(row.house_name ?? row.house_code) },
     { key: 'flock_no', title: label('flockNo'), render: row => stringify(row.flock_no) },
     ...facts,
     { key: 'quantity', title: label('balance'), align: 'right', render: row => quantity(row.quantity) },
     { key: 'actions', title: label('actions'), render: row => held
-      ? Number(row.quantity) > 0 && cell('SELL_HELD', 'createSell', row, { heldId: String(row.id) })
+      ? batchActions(row)
       : <div className={css.actions}>{turnaroundActions(row)}</div>,
     },
+    ...leading,
   ];
   return <PresentationalTable columns={columns} rowKey={row => String(row.id ?? row.house_code)}
     rows={rows} loading={loading} pageSize={pageLimit} emptyText={emptyText} />;

@@ -143,6 +143,7 @@ function documentFilters(input: FlockSearchInput) {
   }
   return {
     review, date, dateFrom, dateTo, houseCode, id: uuid(input, 'id'),
+    heldId: uuid(input, 'heldId'),
     kinds: selected(input, 'kind', 'kinds', FLOCK_DOCUMENT_KINDS),
     statuses: selected(input, 'status', 'statuses', documentStatuses),
     companyCode: value(input, 'companyCode'), farmCode: value(input, 'farmCode'), siteCode: value(input, 'siteCode'),
@@ -317,6 +318,12 @@ function applyDocumentFilters(page: FlockPage, filters: ReturnType<typeof docume
   page.match('d.house_code', filters.sourceHouseCode);
   page.match("d.payload->>'targetHouseCode'", filters.targetHouseCode);
   page.match("d.payload->>'customerCode'", filters.customerCode);
+  if (filters.heldId) {
+    page.where(`d.kind='SELL_HELD' AND d.status='POSTED' AND EXISTS(
+      SELECT 1 FROM brd_flock_sales_settlements settlement
+      WHERE settlement.document_id=d.id AND settlement.company_code=d.company_code AND settlement.held_id=${page.param(filters.heldId)}
+    )`);
+  }
   page.oneOf('d.kind', filters.kinds);
   page.oneOf('d.status', filters.statuses);
   page.match('d.business_date', filters.date);

@@ -27,6 +27,7 @@ import {
 import u from "@/styles/uix-utils.module.css";
 import { currencySymbol } from '@/lib/currency';
 import { companyDisplayName } from '@/lib/company-display';
+import FlockDeliveryLookup from './FlockDeliveryLookup';
 interface ArInvoice {
   id: string;
   ar_no: string;
@@ -1131,6 +1132,8 @@ export default function Finance2ArPage() {
               </button>
             </div>
           </div>
+
+          <FlockDeliveryLookup onOpenInvoice={setSelectedInvId} />
 
           {invError && <div className="bg-danger/10 border border-danger/20 rounded-xl px-4 py-3 mb-4 text-sm text-danger flex items-center gap-2">
               <AlertTriangle size={14} /> {invError}

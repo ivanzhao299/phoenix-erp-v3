@@ -104,12 +104,16 @@ function ScopedSelect({
 }
 
 // ── 客户（仅 ACTIVE，G5-B 切 /api/lookup）─────────────────────────────────────
-export function CustomerSelector(p: BaseProps) {
+export function CustomerSelector({ companyCode, ...p }: BaseProps & { companyCode?: string }) {
   const { t } = useLanguage();
-  return <ScopedSelect {...p} placeholder={p.placeholder ?? t('ui.请选择客户','请选择客户')}
+  return <ScopedSelect {...p} reloadDeps={[companyCode]} placeholder={p.placeholder ?? t('ui.请选择客户','请选择客户')}
     emptyMessage={t('ui.当前账号无可用客户，请联系管理员检查数据范围', '当前账号无可用客户，请联系管理员检查数据范围')}
     errorMessage={t('ui.客户数据加载失败，请重试', '客户数据加载失败，请重试')}
-    loader={async () => (await lookupArr('/lookup/customers')).map((r: any) => ({ value: r.code, label: `${r.name}（${r.code}）`, raw: r }))} />;
+    loader={async () => {
+      const query = companyCode ? `?companyCode=${encodeURIComponent(companyCode)}` : '';
+      const rows = await lookupArr(`/lookup/customers${query}`);
+      return rows.map((r: any) => ({ value: r.code, label: `${r.name}（${r.code}）`, raw: r }));
+    }} />;
 }
 
 // ── 供应商（仅 ACTIVE，G5-B 切 /api/lookup）───────────────────────────────────

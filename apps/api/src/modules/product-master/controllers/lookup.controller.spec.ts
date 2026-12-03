@@ -53,7 +53,10 @@ describe('LookupController guard and DataScope HTTP integration', () => {
         return allowed ? companies.filter(row => allowed.includes(row.companyCode)) : companies;
       }
       if (sql.includes('FROM sal_customers')) {
-        return allowed ? customers.filter(row => allowed.includes(row.companyCode)) : customers;
+        const scope = Array.isArray(params[0]) ? params[0] : undefined;
+        const requested = params.find(param => typeof param === 'string');
+        return customers.filter(row => (!scope || scope.includes(row.companyCode))
+          && (requested === undefined || row.companyCode === requested));
       }
       return [];
     }),
@@ -115,6 +118,18 @@ describe('LookupController guard and DataScope HTTP integration', () => {
 
     expect(companyResponse.body.data.map((row: any) => row.companyCode)).toEqual(['COMP-A']);
     expect(customerResponse.body.data.map((row: any) => row.companyCode)).toEqual(['COMP-A']);
+  });
+
+  it('intersects the requested customer company with the JWT scope', async () => {
+    const admin = token({ sub: 'admin-1', username: 'admin', roles: ['ROLE_ADMIN'], permissions: [] });
+    const scoped = token({ sub: 'company-a', username: 'scoped', roles: ['ROLE_SALES'], permissions: [] });
+    const onlyB = await get('/api/lookup/customers?companyCode=COMP-B', admin).expect(200);
+    const onlyA = await get('/api/lookup/customers?companyCode=COMP-A', scoped).expect(200);
+    const foreign = await get('/api/lookup/customers?companyCode=COMP-B', scoped).expect(200);
+    expect(onlyB.body.data.map((row: { code: string }) => row.code)).toEqual(['CUS-B']);
+    expect(onlyA.body.data.map((row: { code: string }) => row.code)).toEqual(['CUS-A']);
+    expect(foreign.body.data).toEqual([]);
+    expect(em.query).toHaveBeenCalledWith(expect.stringContaining('company_code = $2'), [['COMP-A'], 'COMP-A']);
   });
 
   it('does not require an extra menu permission when no @RequireMenu is declared', async () => {

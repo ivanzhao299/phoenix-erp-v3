@@ -654,7 +654,8 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
           {!missingIdentity && (kind !== "REPORT_CORRECTION" || reportBound) && (kind !== "CLOSE" || closeChecks.canDraft) && <>
             <FlockLifecycleFields kind={kind} value={input} edit={edit}
               setSourceKind={value => setEdited({ ...input, sourceKind: value, sourceCode: "", sourceFarmCode: "", sourceReceipt: "" })}
-              originalReport={chosenReport} transferTargets={targets} originalHeldId={str(originalEvent?.held_id)} />
+              originalReport={chosenReport} transferTargets={targets} originalHeldId={str(originalEvent?.held_id)}
+              companyCode={str(heldRow?.company_code ?? house?.company_code ?? '')} />
             {house && <fieldset className={css.fieldset} disabled={locked}>
               <legend>{t("flockForm.evidence")}{requireEvidence ? " *" : ""}</legend>
               <AttachmentUploader key={[houseCode, day, flockNo, str(chosenReport?.id), selection.heldId, selection.documentId].join("|")}

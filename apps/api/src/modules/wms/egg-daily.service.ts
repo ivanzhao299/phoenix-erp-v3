@@ -9,6 +9,7 @@ import { Interval } from '@nestjs/schedule';
 import { ClsService } from 'nestjs-cls';
 import { DataSource, EntityManager } from 'typeorm';
 import { createHash } from 'node:crypto';
+import { BackgroundTaskService } from '../background-control/background-task.service';
 import { OrgOwnershipService } from '../org/services/org-ownership.service';
 import type { DataScopeContext } from '../org/services/data-scope.service';
 import {
@@ -34,9 +35,14 @@ export class EggDailyService {
   constructor(
     private readonly db: DataSource,
     private readonly cls: ClsService,
+    private readonly backgroundTasks: BackgroundTaskService,
   ) {}
   @Interval('egg-daily-commit-times', 60_000)
   async persistCommitTimes() {
+    await this.backgroundTasks.runScheduled('wms.egg-daily-commit-times', 'LOCAL', () => this.persistAdmittedCommitTimes());
+  }
+
+  private async persistAdmittedCommitTimes() {
     try {
       const [status] = await this.db.query(
         "SELECT to_regprocedure('egg_daily_resolve_commits()') IS NOT NULL AS ready",

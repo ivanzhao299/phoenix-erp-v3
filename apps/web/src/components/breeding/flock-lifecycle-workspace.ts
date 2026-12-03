@@ -46,7 +46,7 @@ export function lifecycleBase(mobile: boolean) {
 export const formQueryKeys = ['kind', 'formHouseCode', 'date', 'dailyLogId', 'shift', 'flockId', 'formFlockNo', 'heldId', 'documentId', 'occupancyId', 'finalProductionStatus'] as const;
 export const listFilterKeys = [
   'companyCode', 'farmCode', 'siteCode', 'houseCode', 'sourceHouseCode', 'targetHouseCode',
-  'flockNo', 'customerCode', 'dateFrom', 'dateTo', 'status', 'id', 'mine',
+  'flockNo', 'customerCode', 'dateFrom', 'dateTo', 'status', 'id', 'mine', 'listHeldId',
 ] as const;
 export type ListFilter = typeof listFilterKeys[number];
 export const pageLimit = 25;
@@ -121,7 +121,9 @@ export function buildDocumentQuery(section: LifecycleSection, view: string, sear
   } else {
     for (const key of listFilterKeys) {
       const value = search.get(key);
-      if (value && (key !== 'mine' || section === 'inbox')) query.set(key, value);
+      if (value && (key !== 'mine' || section === 'inbox')) {
+        query.set(key === 'listHeldId' ? 'heldId' : key, value);
+      }
     }
     if (section === 'inbox') query.set('action', view);
     else query.set('kinds', isLifecycleKind(view) && sectionKinds[section].some(kind => kind === view) ? view : sectionKinds[section].join(','));

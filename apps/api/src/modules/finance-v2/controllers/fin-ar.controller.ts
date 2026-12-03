@@ -64,8 +64,8 @@ export class FinArController {
 
   @Post('flock-settlements/:id')
   @RequireMenu('MENU_FIN2_AR', 'E')
-  createFlockInvoice(@Param('id') id: string) {
-    return this.arInvoicesSvc.flockSettlement(id,true);
+  createFlockInvoice(@Param('id') id: string, @Query('workbench') workbench?: string) {
+    return this.arInvoicesSvc.flockSettlement(id, true, workbench === 'true');
   }
 
   @Get('invoices')

@@ -128,7 +128,7 @@ run('鸡场日报 · 隔离 PostgreSQL', () => {
     await runner.release();
     // Simulate a full covered day for the sealing test; installation on a real system uses the actual DB clock.
     await db.query('UPDATE egg_daily_epoch SET installed_at=started_at');
-    api = new EggDailyService(db, { get: () => ctx } as never);
+    api = new EggDailyService(db, { get: () => ctx } as never, { runScheduled: jest.fn() } as never);
   }, 30000);
   afterAll(async () => {
     if (db?.isInitialized) await db.destroy();
