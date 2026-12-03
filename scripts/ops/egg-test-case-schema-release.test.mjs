@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { canonicalDigest } from './production-maintenance-receipts.mjs';
 import { originalLedger, recoveryFiles, snapshotQueries, validateCatalog, verifyRecoveryPins, verifyRecoverySource, verifySource } from './egg-test-case-schema-release.mjs';
@@ -79,18 +83,69 @@ test('recovery source is an exact follow-up to the original applied main source'
   assert.throws(() => verifyRecoveryPins({ ...env, RECOVERY_APPLY_RUN: '1-1' }), /RECOVERY_BINDING/);
   const target = 'a'.repeat(40), head = 'b'.repeat(40), tree = 'tree';
   const allowed = recoveryFiles;
-  const git = (...args) => {
-    if (args[0] === 'show' && args[3] === target) return 'db24111eb176319f061382859fcd0c9115f3e861 ' + head;
+  const git = (parent, ...args) => {
+    if (args[0] === 'show' && args[3] === target) return parent + ' ' + head;
     if (args[0] === 'rev-parse' && args[1] === head + '^{tree}') return tree;
     if (args[0] === 'rev-parse' && args[1] === target + '^{tree}') return tree;
-    if (args[0] === 'diff' && args[1] === '--no-renames' && args[2] === '--name-only' && args[3] === 'db24111eb176319f061382859fcd0c9115f3e861') return allowed.join('\n');
+    if (args[0] === 'diff' && args[1] === '--no-renames' && args[2] === '--name-only' &&
+        [env.RECOVERY_SOURCE_SHA, parent].includes(args[3])) return allowed.join('\n');
     if (args[0] === 'diff' && args[1] === '--no-renames' && args[2] === '--name-only') return '';
     if (args[0] === 'diff' && args[1] === '--no-renames' && args[2] === '--name-status') return 'A\tapps/api/src/database/migrations/1796302800000-EggTestCaseCorrection.ts';
     if (args[0] === 'rev-parse' && args[1] === target + ':apps/api/src/database/migrations/1796302800000-EggTestCaseCorrection.ts') return '7d816873aec2c8a3881477deeccf426b83d9d7ab';
     if (args[0] === 'rev-parse' && args[1] === target + ':apps/api/src/modules/wms/egg-test-case-manifest.ts') return '4c8f5caed57d50667e8dc7362055ef76daa47eb9';
     assert.fail('Unexpected git query: ' + args.join(' '));
   };
-  assert.equal(verifyRecoverySource(target, git).recoveryOf, 'db24111eb176319f061382859fcd0c9115f3e861');
+  for (const parent of [env.RECOVERY_SOURCE_SHA, '621f0bbbf24fdf1ed0e6e11b31dd20370f4eefcb']) {
+    assert.equal(verifyRecoverySource(target, git.bind(null, parent)).recoveryOf, env.RECOVERY_SOURCE_SHA);
+  }
+  assert.throws(() => verifyRecoverySource(target, git.bind(null, 'c'.repeat(40))), /RECOVERY_EXACT_MAIN_MERGE/);
+});
+
+test('the hosted recovery shell exports old OCI proof without reassigning its readonly source', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/controlled-pending-migration-apply.yml', import.meta.url), 'utf8');
+  const step = workflow.split('      - name: Verify original egg test case candidate for receipt recovery\n')[1]
+    .split('      - name: ')[0].split('        run: |\n')[1].trimEnd().split('\n').map(line => line.slice(10)).join('\n');
+  const directory = mkdtempSync(join(tmpdir(), 'egg-case-recovery-shell-'));
+  try {
+    const gitHubEnv = join(directory, 'github-env');
+    const candidate = { target: 'db24111eb176319f061382859fcd0c9115f3e861', images: {
+      api: 'ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:' + 'a'.repeat(64),
+    } };
+    const standIns = `
+      node() {
+        if [ "$1" = scripts/ops/vet-1124-ci.mjs ]; then
+          test "$TARGET_SHA" = "$CANDIDATE_SHA" || return 2
+          case "$2" in
+            hosted-log-reader) printf '%s\\n' "$CANDIDATE_JSON" ;;
+            inventory) test "$VET_IMAGE_ID" = sha256:local-image ;;
+            *) return 3 ;;
+          esac
+          return
+        fi
+        command node "$@"
+      }
+      docker() {
+        case "$1" in
+          login|pull) return 0 ;;
+          image) if [[ "$5" == *revision* ]]; then printf '%s\\n' "$CANDIDATE_SHA"; else printf '%s\\n' sha256:local-image; fi ;;
+          *) return 4 ;;
+        esac
+      }
+    `;
+    const result = spawnSync('bash', ['-c', standIns + '\n' + step], {
+      cwd: new URL('../../', import.meta.url), encoding: 'utf8',
+      env: { PATH: process.env.PATH, GH_TOKEN: 'local-test', GITHUB_ACTOR: 'local-test', GITHUB_ENV: gitHubEnv,
+        CANDIDATE_SHA: candidate.target, CANDIDATE_JSON: JSON.stringify(candidate) },
+    });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    assert.deepEqual(readFileSync(gitHubEnv, 'utf8').trimEnd().split('\n'), [
+      'RECOVERY_VET_API_IMAGE=' + candidate.images.api,
+      'RECOVERY_VET_CI_SHA256=' + canonicalDigest(candidate),
+      'RECOVERY_SOURCE_SHA=' + candidate.target,
+    ]);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
 });
 
 test('inspection receipt accepts only the single test-case migration scope', () => {

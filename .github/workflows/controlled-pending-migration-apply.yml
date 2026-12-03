@@ -180,7 +180,7 @@ jobs:
           docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
           docker pull -q "$recovery_api_image" >/dev/null
           test "$(docker image inspect "$recovery_api_image" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$RECOVERY_SOURCE_SHA"
-          RECOVERY_SOURCE_SHA="$RECOVERY_SOURCE_SHA" TARGET_SHA="$RECOVERY_SOURCE_SHA" \
+          TARGET_SHA="$RECOVERY_SOURCE_SHA" \
             VET_IMAGE_ID="$(docker image inspect "$recovery_api_image" --format '{{.Id}}')" node scripts/ops/vet-1124-ci.mjs inventory
           {
             echo "RECOVERY_VET_API_IMAGE=$recovery_api_image"

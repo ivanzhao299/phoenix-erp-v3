@@ -10,6 +10,7 @@ import { losslessJsonFacts } from './production-lossless-json.mjs';
 const baseline = '4e4212f6fa87836cfe0e246b0423974120286379';
 const feature = '7b6ea987efd141beb441e83e0b19e47cb55c17bb';
 const appliedSource = 'db24111eb176319f061382859fcd0c9115f3e861';
+const firstRecoverySource = '621f0bbbf24fdf1ed0e6e11b31dd20370f4eefcb';
 const recoveryApplyRun = '47057670054-1';
 const recoveryInspectionRun = '47057476694-1';
 const recoveryBeforeLedger = 'a397a80da7572bfec4c06dccdb84d34a095448811d617c91b27a9a1976a7cdb2';
@@ -52,10 +53,12 @@ export const recoveryFiles = ['.github/workflows/controlled-pending-migration-ap
 export function verifyRecoverySource(target, git) {
   if (!sha.test(target ?? '')) hold('RECOVERY_TARGET');
   const [parent, head, ...extra] = git('show', '-s', '--format=%P', target).split(' ');
-  if (parent !== appliedSource || !sha.test(head ?? '') || extra.length ||
+  if (![appliedSource, firstRecoverySource].includes(parent) || !sha.test(head ?? '') || extra.length ||
       git('rev-parse', head + '^{tree}') !== git('rev-parse', target + '^{tree}')) hold('RECOVERY_EXACT_MAIN_MERGE');
   const changed = git('diff', '--no-renames', '--name-only', appliedSource, target).split('\n').sort();
   if (canonicalDigest(changed) !== canonicalDigest(recoveryFiles)) hold('RECOVERY_RELEASE_SCOPE');
+  if (parent === firstRecoverySource && canonicalDigest(git('diff', '--no-renames', '--name-only', parent, target).split('\n').sort()) !==
+      canonicalDigest(recoveryFiles)) hold('RECOVERY_FOLLOW_UP_SCOPE');
   if (git('diff', '--no-renames', '--name-only', baseline, target, '--', ...CONTRACT.criticalFiles)) hold('PROTECTED_SOURCE');
   if (git('diff', '--no-renames', '--name-status', baseline, target, '--', ...MIGRATION_PATHS) !== 'A\t' + migration ||
       git('rev-parse', target + ':' + migration) !== migrationBlob || git('rev-parse', target + ':' + manifest) !== manifestBlob) hold('MIGRATION_SET');
