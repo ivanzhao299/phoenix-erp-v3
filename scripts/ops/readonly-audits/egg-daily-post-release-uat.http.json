@@ -1,0 +1,242 @@
+[
+  {
+    "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-AGRI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-AGRI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
+    "requiredTokenPermissions": [
+      "MENU_WMS_VIEW:V"
+    ],
+    "origin": "web",
+    "name": "mengsai-restricted-farms",
+    "path": "/api/inventory/egg-daily/options",
+    "scopeMenu": "MENU_WMS_VIEW",
+    "requiredArrayItems": [
+      {
+        "path": "farms",
+        "where": {
+          "code": "LPH_MENGSAI"
+        }
+      }
+    ]
+  },
+  {
+    "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-AGRI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-AGRI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
+    "requiredTokenPermissions": [
+      "MENU_WMS_VIEW:V"
+    ],
+    "origin": "web",
+    "name": "mengsai-own-report",
+    "path": "/api/inventory/egg-daily?farmCode=LPH_MENGSAI&date=2026-12-04",
+    "requiredFields": [
+      "total.closing",
+      "attribution.farmCount",
+      "attribution.companyCount",
+      "start",
+      "end"
+    ]
+  },
+  {
+    "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-AGRI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-AGRI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
+    "requiredTokenPermissions": [
+      "MENU_WMS_VIEW:V"
+    ],
+    "origin": "web",
+    "name": "mengsai-foreign-report-denied",
+    "path": "/api/inventory/egg-daily?farmCode=FARM-DP&date=2026-12-04",
+    "expectedStatus": 403
+  },
+  {
+    "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-AGRI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-AGRI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
+    "requiredTokenPermissions": [
+      "MENU_WMS_VIEW:V"
+    ],
+    "origin": "web",
+    "name": "mengsai-foreign-attribution-denied",
+    "path": "/api/inventory/egg-daily/attribution?farmCode=FARM-DP&date=2026-12-04&asOf=2026-12-04T03%3A00%3A00.000Z&version=0000000000000000000000000000000000000000000000000000000000000000&scope=farm",
+    "expectedStatus": 403
+  },
+  {
+    "name": "mengsai-dirty-opening-closing-parity",
+    "origin": "web",
+    "path": "/api/inventory/egg-daily?farmCode=LPH_MENGSAI&date=2026-12-03",
+    "requiredFields": [
+      "asOf",
+      "total.closing"
+    ],
+    "sqlRowMatch": {
+      "sql": "WITH bounds AS ( SELECT '2026-12-02 20:00:00+07'::timestamptz AS day_start, '2026-12-03 20:00:00+07'::timestamptz AS cutoff ), events AS ( SELECT e.batch_no,e.warehouse_code,e.kind,e.transaction_ref,e.quantity, COALESCE(c.committed_at,e.recorded_at) AS effective,bounds.day_start FROM public.egg_daily_events e JOIN public.egg_daily_batches b USING(batch_no) LEFT JOIN public.egg_daily_commits c ON c.transaction_ref=e.commit_ref LEFT JOIN public.egg_daily_farm_warehouses w ON w.company_code=e.company_code AND w.warehouse_code=e.warehouse_code CROSS JOIN bounds WHERE e.company_code='COMP-LAO-AGRI' AND COALESCE(e.farm_code,w.farm_code)='LPH_MENGSAI' AND b.grade='DIRTY' AND e.unit='枚' AND COALESCE(c.committed_at,e.recorded_at)<bounds.cutoff ), opening AS ( SELECT SUM(quantity) AS qty FROM events WHERE kind IN ('BASE','PHYSICAL') AND (kind='BASE' OR effective<day_start) GROUP BY warehouse_code,batch_no ), activity AS ( SELECT COALESCE(SUM(quantity) FILTER (WHERE kind='PHYSICAL'),0) AS qty, BOOL_AND(kind<>'LEDGER' OR (quantity=TRUNC(quantity) AND ABS(quantity)<=9007199254740991)) AS whole_unit FROM events WHERE kind<>'BASE' AND effective>=day_start GROUP BY warehouse_code,batch_no,transaction_ref ), admitted_opening AS ( SELECT COALESCE(SUM(qty),0) AS qty FROM opening WHERE qty=TRUNC(qty) AND ABS(qty)<=9007199254740991 ), admitted_activity AS ( SELECT COALESCE(SUM(qty),0) AS qty FROM activity WHERE whole_unit AND qty=TRUNC(qty) AND ABS(qty)<=9007199254740991 ) SELECT 'DIRTY/ALL' AS key, admitted_opening.qty AS opening, admitted_opening.qty+admitted_activity.qty AS closing FROM admitted_opening CROSS JOIN admitted_activity",
+      "responsePath": "columns",
+      "matcherKey": "key",
+      "exactFields": [
+        "key"
+      ],
+      "numericFields": [
+        "opening",
+        "closing"
+      ]
+    },
+    "requiredArrayItems": [
+      {
+        "path": "columns",
+        "where": {
+          "key": "DIRTY/ALL"
+        },
+        "fields": [
+          "opening",
+          "closing"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "mengsai-broken-opening-closing-parity",
+    "origin": "web",
+    "path": "/api/inventory/egg-daily?farmCode=LPH_MENGSAI&date=2026-12-03",
+    "requiredFields": [
+      "asOf",
+      "total.closing"
+    ],
+    "sqlRowMatch": {
+      "sql": "WITH bounds AS ( SELECT '2026-12-02 20:00:00+07'::timestamptz AS day_start, '2026-12-03 20:00:00+07'::timestamptz AS cutoff ), events AS ( SELECT e.batch_no,e.warehouse_code,e.kind,e.transaction_ref,e.quantity, COALESCE(c.committed_at,e.recorded_at) AS effective,bounds.day_start FROM public.egg_daily_events e JOIN public.egg_daily_batches b USING(batch_no) LEFT JOIN public.egg_daily_commits c ON c.transaction_ref=e.commit_ref LEFT JOIN public.egg_daily_farm_warehouses w ON w.company_code=e.company_code AND w.warehouse_code=e.warehouse_code CROSS JOIN bounds WHERE e.company_code='COMP-LAO-AGRI' AND COALESCE(e.farm_code,w.farm_code)='LPH_MENGSAI' AND b.grade='BROKEN' AND e.unit='枚' AND COALESCE(c.committed_at,e.recorded_at)<bounds.cutoff ), opening AS ( SELECT SUM(quantity) AS qty FROM events WHERE kind IN ('BASE','PHYSICAL') AND (kind='BASE' OR effective<day_start) GROUP BY warehouse_code,batch_no ), activity AS ( SELECT COALESCE(SUM(quantity) FILTER (WHERE kind='PHYSICAL'),0) AS qty, BOOL_AND(kind<>'LEDGER' OR (quantity=TRUNC(quantity) AND ABS(quantity)<=9007199254740991)) AS whole_unit FROM events WHERE kind<>'BASE' AND effective>=day_start GROUP BY warehouse_code,batch_no,transaction_ref ), admitted_opening AS ( SELECT COALESCE(SUM(qty),0) AS qty FROM opening WHERE qty=TRUNC(qty) AND ABS(qty)<=9007199254740991 ), admitted_activity AS ( SELECT COALESCE(SUM(qty),0) AS qty FROM activity WHERE whole_unit AND qty=TRUNC(qty) AND ABS(qty)<=9007199254740991 ) SELECT 'BROKEN/ALL' AS key, admitted_opening.qty AS opening, admitted_opening.qty+admitted_activity.qty AS closing FROM admitted_opening CROSS JOIN admitted_activity",
+      "responsePath": "columns",
+      "matcherKey": "key",
+      "exactFields": [
+        "key"
+      ],
+      "numericFields": [
+        "opening",
+        "closing"
+      ]
+    },
+    "requiredArrayItems": [
+      {
+        "path": "columns",
+        "where": {
+          "key": "BROKEN/ALL"
+        },
+        "fields": [
+          "opening",
+          "closing"
+        ]
+      }
+    ]
+  },
+  {
+    "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-XINGCHI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-XINGCHI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
+    "requiredTokenPermissions": [
+      "MENU_WMS_VIEW:V"
+    ],
+    "origin": "web",
+    "name": "dongpeng-restricted-farms",
+    "path": "/api/inventory/egg-daily/options",
+    "scopeMenu": "MENU_WMS_VIEW",
+    "requiredArrayItems": [
+      {
+        "path": "farms",
+        "where": {
+          "code": "FARM-DP"
+        }
+      }
+    ]
+  },
+  {
+    "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-XINGCHI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-XINGCHI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
+    "requiredTokenPermissions": [
+      "MENU_WMS_VIEW:V"
+    ],
+    "origin": "web",
+    "name": "dongpeng-own-report",
+    "path": "/api/inventory/egg-daily?farmCode=FARM-DP&date=2026-12-04",
+    "requiredFields": [
+      "total.closing",
+      "attribution.farmCount",
+      "attribution.companyCount",
+      "start",
+      "end"
+    ]
+  },
+  {
+    "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-XINGCHI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-XINGCHI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
+    "requiredTokenPermissions": [
+      "MENU_WMS_VIEW:V"
+    ],
+    "origin": "web",
+    "name": "dongpeng-foreign-report-denied",
+    "path": "/api/inventory/egg-daily?farmCode=LPH_MENGSAI&date=2026-12-04",
+    "expectedStatus": 403
+  },
+  {
+    "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-XINGCHI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-XINGCHI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
+    "requiredTokenPermissions": [
+      "MENU_WMS_VIEW:V"
+    ],
+    "origin": "web",
+    "name": "dongpeng-foreign-attribution-denied",
+    "path": "/api/inventory/egg-daily/attribution?farmCode=LPH_MENGSAI&date=2026-12-04&asOf=2026-12-04T03%3A00%3A00.000Z&version=0000000000000000000000000000000000000000000000000000000000000000&scope=farm",
+    "expectedStatus": 403
+  },
+  {
+    "name": "dongpeng-dirty-opening-closing-parity",
+    "origin": "web",
+    "path": "/api/inventory/egg-daily?farmCode=FARM-DP&date=2026-12-03",
+    "requiredFields": [
+      "asOf",
+      "total.closing"
+    ],
+    "sqlRowMatch": {
+      "sql": "WITH bounds AS ( SELECT '2026-12-02 20:00:00+07'::timestamptz AS day_start, '2026-12-03 20:00:00+07'::timestamptz AS cutoff ), events AS ( SELECT e.batch_no,e.warehouse_code,e.kind,e.transaction_ref,e.quantity, COALESCE(c.committed_at,e.recorded_at) AS effective,bounds.day_start FROM public.egg_daily_events e JOIN public.egg_daily_batches b USING(batch_no) LEFT JOIN public.egg_daily_commits c ON c.transaction_ref=e.commit_ref LEFT JOIN public.egg_daily_farm_warehouses w ON w.company_code=e.company_code AND w.warehouse_code=e.warehouse_code CROSS JOIN bounds WHERE e.company_code='COMP-LAO-XINGCHI' AND COALESCE(e.farm_code,w.farm_code)='FARM-DP' AND b.grade='DIRTY' AND e.unit='枚' AND COALESCE(c.committed_at,e.recorded_at)<bounds.cutoff ), opening AS ( SELECT SUM(quantity) AS qty FROM events WHERE kind IN ('BASE','PHYSICAL') AND (kind='BASE' OR effective<day_start) GROUP BY warehouse_code,batch_no ), activity AS ( SELECT COALESCE(SUM(quantity) FILTER (WHERE kind='PHYSICAL'),0) AS qty, BOOL_AND(kind<>'LEDGER' OR (quantity=TRUNC(quantity) AND ABS(quantity)<=9007199254740991)) AS whole_unit FROM events WHERE kind<>'BASE' AND effective>=day_start GROUP BY warehouse_code,batch_no,transaction_ref ), admitted_opening AS ( SELECT COALESCE(SUM(qty),0) AS qty FROM opening WHERE qty=TRUNC(qty) AND ABS(qty)<=9007199254740991 ), admitted_activity AS ( SELECT COALESCE(SUM(qty),0) AS qty FROM activity WHERE whole_unit AND qty=TRUNC(qty) AND ABS(qty)<=9007199254740991 ) SELECT 'DIRTY/ALL' AS key, admitted_opening.qty AS opening, admitted_opening.qty+admitted_activity.qty AS closing FROM admitted_opening CROSS JOIN admitted_activity",
+      "responsePath": "columns",
+      "matcherKey": "key",
+      "exactFields": [
+        "key"
+      ],
+      "numericFields": [
+        "opening",
+        "closing"
+      ]
+    },
+    "requiredArrayItems": [
+      {
+        "path": "columns",
+        "where": {
+          "key": "DIRTY/ALL"
+        },
+        "fields": [
+          "opening",
+          "closing"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "dongpeng-broken-opening-closing-parity",
+    "origin": "web",
+    "path": "/api/inventory/egg-daily?farmCode=FARM-DP&date=2026-12-03",
+    "requiredFields": [
+      "asOf",
+      "total.closing"
+    ],
+    "sqlRowMatch": {
+      "sql": "WITH bounds AS ( SELECT '2026-12-02 20:00:00+07'::timestamptz AS day_start, '2026-12-03 20:00:00+07'::timestamptz AS cutoff ), events AS ( SELECT e.batch_no,e.warehouse_code,e.kind,e.transaction_ref,e.quantity, COALESCE(c.committed_at,e.recorded_at) AS effective,bounds.day_start FROM public.egg_daily_events e JOIN public.egg_daily_batches b USING(batch_no) LEFT JOIN public.egg_daily_commits c ON c.transaction_ref=e.commit_ref LEFT JOIN public.egg_daily_farm_warehouses w ON w.company_code=e.company_code AND w.warehouse_code=e.warehouse_code CROSS JOIN bounds WHERE e.company_code='COMP-LAO-XINGCHI' AND COALESCE(e.farm_code,w.farm_code)='FARM-DP' AND b.grade='BROKEN' AND e.unit='枚' AND COALESCE(c.committed_at,e.recorded_at)<bounds.cutoff ), opening AS ( SELECT SUM(quantity) AS qty FROM events WHERE kind IN ('BASE','PHYSICAL') AND (kind='BASE' OR effective<day_start) GROUP BY warehouse_code,batch_no ), activity AS ( SELECT COALESCE(SUM(quantity) FILTER (WHERE kind='PHYSICAL'),0) AS qty, BOOL_AND(kind<>'LEDGER' OR (quantity=TRUNC(quantity) AND ABS(quantity)<=9007199254740991)) AS whole_unit FROM events WHERE kind<>'BASE' AND effective>=day_start GROUP BY warehouse_code,batch_no,transaction_ref ), admitted_opening AS ( SELECT COALESCE(SUM(qty),0) AS qty FROM opening WHERE qty=TRUNC(qty) AND ABS(qty)<=9007199254740991 ), admitted_activity AS ( SELECT COALESCE(SUM(qty),0) AS qty FROM activity WHERE whole_unit AND qty=TRUNC(qty) AND ABS(qty)<=9007199254740991 ) SELECT 'BROKEN/ALL' AS key, admitted_opening.qty AS opening, admitted_opening.qty+admitted_activity.qty AS closing FROM admitted_opening CROSS JOIN admitted_activity",
+      "responsePath": "columns",
+      "matcherKey": "key",
+      "exactFields": [
+        "key"
+      ],
+      "numericFields": [
+        "opening",
+        "closing"
+      ]
+    },
+    "requiredArrayItems": [
+      {
+        "path": "columns",
+        "where": {
+          "key": "BROKEN/ALL"
+        },
+        "fields": [
+          "opening",
+          "closing"
+        ]
+      }
+    ]
+  }
+]
