@@ -228,6 +228,10 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
       company_code: company, currency_code: 'CNY', base_currency: 'CNY', amount_original: '3000.00', amount_base: '3000.00',
     }]);
 
+    const endOfPilot = await invoices.flockSettlement(lastDay, true);
+    expect(endOfPilot).toMatchObject({ creation_status: 'EXISTING', document_id: lastDay });
+    expect(endOfPilot.invoice_id).not.toBe(created.invoice_id);
+
     jest.replaceProperty(companyPolicy, 'flockArCompanyPolicies', []);
     expect(await invoices.flockSettlement(firstDay, true)).toMatchObject({
       creation_status: 'EXISTING', invoice_id: created.invoice_id,

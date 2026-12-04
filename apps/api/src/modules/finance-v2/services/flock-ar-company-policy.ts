@@ -18,7 +18,7 @@ export const flockArCompanyPolicies: readonly FlockArCompanyPolicy[] | null = [
     through: '2027-12-31',
     directSale: true,
     enabled: true,
-    approvalReference: 'Issue #665 · 2026-12-04 孟赛财务书面确认（由发起人转述），批准岗位：公司总裁',
+    approvalReference: 'Issue #665 · 2026-12-04 本会话转述孟赛财务确认，批准岗位：公司总裁',
   },
 ];
 
