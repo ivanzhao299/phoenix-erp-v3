@@ -164,3 +164,42 @@ SELECT :mengsai_mismatches = 0 AND :dongpeng_mismatches = 0 AS ledger_links_ok \
   \echo FAIL EGG_DAILY_LEDGER_LINKS_MISMATCH
   SELECT 1/0;
 \endif
+
+-- Dongpeng's two retained legacy receipts have no linked whole-egg movement in the report sample.
+-- Check the original ledger and immutable correction in the exact authorized inventory scope.
+WITH expected(batch_no, receipt_id) AS (
+  VALUES ('EGG-20261104-00001',423),('EGG-20261104-00002',424)
+), observed AS (
+  SELECT p.batch_no, b.qty=0 AND b.qty_available=0 AS zero,
+    l.id IS NOT NULL AS original_receipt,
+    d.batch_no IS NOT NULL AND EXISTS (
+      SELECT 1 FROM public.inv_ledger x
+      WHERE x.batch_no=b.batch_no AND x.company_code=b.company_code AND x.warehouse_code=b.warehouse_code
+        AND x.change_type='TEST_INVENTORY_CORRECTION' AND x.business_type='TEST_INVENTORY_CORRECTION'
+        AND x.ref_no='EGG-UAT-20261203-25' AND x.qty_change=-d.prior_qty AND x.cost_change IS NULL
+        AND x.unit IS NULL AND x.operator=d.actor_username
+    ) AS correction_receipt,
+    (SELECT count(*) FROM public.inv_ledger x
+       WHERE x.batch_no=b.batch_no AND x.company_code=b.company_code AND x.warehouse_code=b.warehouse_code
+         AND x.change_type='TEST_INVENTORY_CORRECTION')=1 AS unique_correction
+  FROM expected p
+  LEFT JOIN public.inv_batches b ON b.batch_no=p.batch_no AND b.company_code='COMP-LAO-XINGCHI'
+    AND b.warehouse_code='LPH_DP_EGG_FARM' AND b.source_type='TEMP_PRODUCTION'
+  LEFT JOIN public.inv_ledger l ON l.id=p.receipt_id AND l.batch_no=b.batch_no AND l.company_code=b.company_code
+    AND l.ref_no=b.source_no AND l.change_type='TEMP_PRODUCTION_INBOUND' AND l.qty_change>0
+  LEFT JOIN public.wms_egg_test_case_debits d ON d.batch_no=b.batch_no AND d.company_code=b.company_code
+    AND d.warehouse_code=b.warehouse_code
+)
+SELECT count(*) FILTER (WHERE zero) AS dongpeng_legacy_stock_zero,
+  count(*) FILTER (WHERE original_receipt) AS dongpeng_legacy_original,
+  count(*) FILTER (WHERE correction_receipt AND unique_correction) AS dongpeng_legacy_corrections
+FROM observed
+\gset
+\echo EGG_DAILY_DONGPENG_LEGACY stock_zero=:dongpeng_legacy_stock_zero original_receipts=:dongpeng_legacy_original verified_corrections=:dongpeng_legacy_corrections
+SELECT :dongpeng_legacy_stock_zero=2 AND :dongpeng_legacy_original=2 AND :dongpeng_legacy_corrections=2 AS dongpeng_legacy_ok \gset
+\if :dongpeng_legacy_ok
+  \echo PASS EGG_DAILY_DONGPENG_LEGACY_LEDGER_MATCH
+\else
+  \echo FAIL EGG_DAILY_DONGPENG_LEGACY_LEDGER_MISMATCH
+  SELECT 1/0;
+\endif
