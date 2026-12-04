@@ -1,12 +1,12 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
 import { flockSettlementReasonLabel } from '@/components/breeding/flock-settlement-labels';
 import { documentIdPattern } from '@/components/breeding/flock-lifecycle-workspace';
 import { ConfirmDialogV2 } from '@/components/design-system';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { usePermission } from '@/hooks/usePermission';
-import request from '@/lib/api-client';
+import request, { type ApiError } from '@/lib/api-client';
 
 type Delivery = {
   document_id: string;
@@ -26,10 +26,16 @@ type Delivery = {
   outstanding_amount?: string;
   creation_status?: 'READY' | 'EXISTING' | 'REVIEW_REQUIRED' | 'OUT_OF_SCOPE';
   reason_code?: string;
+  collection_status?: 'UNRECEIVED' | 'PARTIAL' | 'RECEIVED' | 'REVIEW_REQUIRED' | 'PENDING_FINANCE';
 };
 
 const lookupPath = (id: string) => '/v2/finance/ar/flock-settlements/' + encodeURIComponent(id);
-type Props = { onOpenInvoice: (id: string) => void };
+type Props = {
+  onOpenInvoice: (id: string) => void;
+  onLinked: (invoice: { id: string; documentId: string }) => void;
+  refreshedInvoice?: { id: string; revision: number };
+  onClear?: () => void;
+};
 
 export default function FlockDeliveryLookup(props: Props) {
   const { canView, canEdit, user } = usePermission('MENU_FIN2_AR');
@@ -38,56 +44,100 @@ export default function FlockDeliveryLookup(props: Props) {
   return <DeliveryLookup key={identity} {...props} editable={canEdit} />;
 }
 
-function DeliveryLookup({ editable, onOpenInvoice }: Props & { editable: boolean }) {
+function DeliveryLookup({ editable, onOpenInvoice, onLinked, refreshedInvoice, onClear }: Props & { editable: boolean }) {
   const { t } = useLanguage();
   const [input, setInput] = useState('');
   const [result, setResult] = useState<Delivery>();
   const [confirmId, setConfirmId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
   const active = useRef<AbortController>(null);
+  const posting = useRef(false);
   useEffect(() => () => active.current?.abort(), []);
   const id = input.trim().toLowerCase();
 
   function clear() {
     active.current?.abort();
-    active.current = null;
     setResult(undefined);
     setConfirmId('');
     setBusy(false);
     setError('');
+    setPending(false);
+    onClear?.();
   }
 
-  async function load(documentId: string, create: boolean) {
+  async function load(documentId: string, action: 'read' | 'post' | 'recover' | 'refresh') {
+    if (posting.current) return;
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
+    const create = action === 'post';
+    posting.current = create;
     setBusy(true);
-    setResult(undefined);
+    if (action === 'read') {
+      onClear?.();
+      setResult(undefined);
+    }
     setConfirmId('');
     setError('');
+    let readAfterConflict = false;
     try {
       const data = await request<Delivery>(lookupPath(documentId) + (create ? '?workbench=true' : ''), {
-        method: create ? 'POST' : 'GET', signal: controller.signal, silent: true,
+        method: create ? 'POST' : 'GET', signal: controller.signal, silent: true, cache: 'no-store',
+        ...(create ? { bindSession: true, retry: false } : {}),
       });
       if (controller.signal.aborted) return;
-      if (data.document_id !== documentId) throw new Error(t('flockCash.loadError'));
+      const linked = typeof data.invoice_id === 'string' && /^[1-9]\d*$/.test(data.invoice_id)
+        && data.ar_no === 'AR-FLOCK-' + documentId;
+      if (data.document_id !== documentId || ((create || data.invoice_id || data.creation_status === 'EXISTING') && !linked)) {
+        throw new Error(t('flockCash.loadError'));
+      }
       setResult(data);
+      setPending(action === 'recover' && data.creation_status === 'READY');
+      if (linked && data.invoice_id && action !== 'refresh') onLinked({ id: data.invoice_id, documentId });
     } catch (failure) {
-      if (!controller.signal.aborted) {
-        setError(failure instanceof Error ? failure.message : t('flockCash.loadError'));
+      if (controller.signal.aborted) return;
+      const status = (failure as ApiError | undefined)?.status;
+      if (create && status === 409) {
+        readAfterConflict = true;
+        setResult(undefined);
+        setPending(true);
+      } else if (create && (!status || status >= 500)) {
+        setResult(undefined);
+        setPending(true);
+      } else {
+        if (status === 401 || status === 403 || status === 404) {
+          setResult(undefined);
+          setPending(false);
+          onClear?.();
+        }
+        setError(status === 403 ? t('flockCash.accessDenied')
+          : status === 404 ? t('flockCash.notFound') : t('flockCash.loadError'));
       }
     } finally {
-      if (!controller.signal.aborted) setBusy(false);
+      if (!controller.signal.aborted) {
+        posting.current = false;
+        setBusy(false);
+      }
     }
+    if (readAfterConflict) void load(documentId, 'recover');
   }
+
+  const refreshLinked = useEffectEvent((invoiceId: string) => {
+    if (result?.invoice_id === invoiceId) void load(result.document_id, 'refresh');
+  });
+
+  useEffect(() => {
+    if (refreshedInvoice) refreshLinked(refreshedInvoice.id);
+  }, [refreshedInvoice]);
 
   function search(event: FormEvent) {
     event.preventDefault();
-    if (documentIdPattern.test(id) && !busy) void load(id, false);
+    if (documentIdPattern.test(id) && !busy) void load(id, pending ? 'recover' : 'read');
   }
 
-  const canIssue = editable && result?.document_id === id && result.creation_status === 'READY';
+  const canIssue = editable && !busy && result?.document_id === id && result.creation_status === 'READY';
   const lookupLabel = t('flockCash.lookup');
   const fields = result && [
     [t('flockCash.deliveryId'), result.document_id],
@@ -104,12 +154,17 @@ function DeliveryLookup({ editable, onOpenInvoice }: Props & { editable: boolean
   return <section aria-label={lookupLabel} style={{ marginBottom: 16 }}>
     <h3>{lookupLabel}</h3>
     <form onSubmit={search}>
-      <label>{t('flockCash.deliveryId')} <input value={input} size={38} maxLength={100}
-        onChange={event => { setInput(event.target.value); clear(); }} /></label>{' '}
-      <button type="submit" disabled={busy || !documentIdPattern.test(id)}>{t('fin2.common.search', '查询')}</button>
+      <label>{t('flockCash.deliveryId')} <input value={input} size={38} maxLength={100} disabled={busy && posting.current}
+        onChange={event => { if (!posting.current) { clear(); setInput(event.target.value); } }} /></label>{' '}
+      <button type="submit" disabled={busy || !documentIdPattern.test(id)}>{pending ? t('flockCash.recover') : t('fin2.common.search', '查询')}</button>
     </form>
     {busy && <p role="status">{t('flockForm.loading')}</p>}
-    {error && <p role="alert">{error}</p>}
+    {pending && <p role="status">{t('flockCash.resultPending')}</p>}
+    {error && <p role="alert">{error}{' '}
+      {result?.invoice_id && <button type="button" onClick={() => void load(result.document_id, 'refresh')}>
+        {t('flockCash.retrySummary')}
+      </button>}
+    </p>}
     {result && fields && <div aria-live="polite">
       <dl>{fields.filter(([, value]) => value != null).map(([label, value]) =>
         <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
@@ -118,15 +173,18 @@ function DeliveryLookup({ editable, onOpenInvoice }: Props & { editable: boolean
         {t(flockSettlementReasonLabel(result.reason_code))}
       </p>}
       {!result.creation_status && !result.invoice_id && <p role="status">{t('flockCash.OUT_OF_SCOPE')}</p>}
-      {result.invoice_id && (!result.creation_status || result.creation_status === 'EXISTING') && <>
-        <button type="button" onClick={() => onOpenInvoice(result.invoice_id!)}>{result.ar_no ?? result.invoice_id}</button>
-        <p>{t('flockCash.received')} {result.received_amount} {result.currency_code} ·{' '}
+      {result.invoice_id && <>
+        <p role="status">{t('flockCash.linked')} · {result.ar_no ?? result.invoice_id}
+          {result.collection_status && <> · {t(`flockCash.${result.collection_status}`)}</>}
+        </p>
+        <button type="button" onClick={() => onOpenInvoice(result.invoice_id!)}>{t('flockCash.openInvoice', '查看应收')}</button>
+        <p>{error && <>{t('fin2.ar.last_read')} · </>}{t('flockCash.received')} {result.received_amount} {result.currency_code} ·{' '}
           {t('flockCash.outstanding')} {result.outstanding_amount} {result.currency_code}</p>
       </>}
-      {canIssue && <button type="button" onClick={() => setConfirmId(id)}>{t('flockCash.create')}</button>}
+      {canIssue && <button type="button" onClick={() => setConfirmId(id)}>{t(pending ? 'flockCash.retryCreate' : 'flockCash.create')}</button>}
     </div>}
     <ConfirmDialogV2 open={Boolean(confirmId) && canIssue} title={t('flockCash.create')}
-      message={t('flockCash.createExplanation')} onCancel={() => setConfirmId('')}
-      onConfirm={() => { if (canIssue && id === confirmId) void load(confirmId, true); }} />
+      message={t('flockCash.createExplanation')} loading={busy} onCancel={() => setConfirmId('')}
+      onConfirm={() => { if (canIssue && id === confirmId) void load(confirmId, 'post'); }} />
   </section>;
 }

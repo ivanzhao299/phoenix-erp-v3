@@ -28,6 +28,7 @@ import u from "@/styles/uix-utils.module.css";
 import { currencySymbol } from '@/lib/currency';
 import { companyDisplayName } from '@/lib/company-display';
 import FlockDeliveryLookup from './FlockDeliveryLookup';
+import { documentIdPattern } from '@/components/breeding/flock-lifecycle-workspace';
 interface ArInvoice {
   id: string;
   ar_no: string;
@@ -47,7 +48,7 @@ interface ArInvoice {
   balance_amount_original: string;
   status: string;
   collection_status: string;
-  aging_bucket: string;
+  aging_bucket?: string;
   remark: string | null;
   created_at: string;
 }
@@ -196,21 +197,25 @@ const SOURCE_MAP: Record<string, {
 function AgingBadge({
   bucket
 }: {
-  bucket: string;
+  bucket?: string;
 }) {
   const { t } = useLanguage();
-  const cfg = AGING_MAP[bucket];
-  if (!cfg || bucket === 'NOT_DUE') return null;
+  const cfg = bucket ? AGING_MAP[bucket] : undefined;
+  if (!bucket || !cfg || bucket === 'NOT_DUE') return null;
   return <span className={`text-[10px] font-bold ml-1 ${cfg.colorClass}`}>
       [{t(`fin2.ar.aging_${bucket.toLowerCase()}`, cfg.label)}]
     </span>;
 }
-function SourceBadge({
-  type
-}: {
-  type: string;
-}) {
+function flockDeliveryId(invoice: ArInvoice) {
+  const id = invoice.source_no;
+  return invoice.source_type === 'MANUAL' && id && documentIdPattern.test(id)
+    && invoice.ar_no === 'AR-FLOCK-' + id.toLowerCase() ? id : null;
+}
+
+function SourceBadge({ invoice }: { invoice: ArInvoice }) {
   const { t } = useLanguage();
+  const type = invoice.source_type;
+  if (flockDeliveryId(invoice)) return <span>{t('fin2.ar.source_flock_delivery')}</span>;
   const cfg = SOURCE_MAP[type] ?? {
     label: type,
     colorClass: 'text-text-muted'
@@ -704,6 +709,9 @@ function ArDetailDrawer({
   const { canApprove, canEdit, user } = usePermission("MENU_FIN2_AR");
   const [detail, setDetail] = useState<ArInvoiceDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [detailError, setDetailError] = useState(false);
+  const [detailRevision, setDetailRevision] = useState(0);
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>();
   const [cancelReason, setCancelReason] = useState('');
   const [cancelling, setCancelling] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
@@ -733,11 +741,24 @@ function ArDetailDrawer({
   const [cashRefreshKey, setCashRefreshKey] = useState(0);
   const load = () => {
     setLoading(true);
-    apiFetch<ArInvoiceDetail>(`/api/v2/finance/ar/invoices/${invoiceId}`).then(setDetail).catch(() => {}).finally(() => setLoading(false));
+    setDetail(null);
+    setDetailError(false);
+    setDetailRevision(value => value + 1);
   };
   useEffect(() => {
-    load();
-  }, [invoiceId]);
+    const controller = new AbortController();
+    apiFetch<ArInvoiceDetail>(`/api/v2/finance/ar/invoices/${encodeURIComponent(invoiceId)}`, {
+      signal: controller.signal, cache: 'no-store',
+    }).then(data => {
+      if (String(data.id) !== invoiceId) throw new Error('Invalid invoice response');
+      if (!controller.signal.aborted) setDetail(data);
+    }).catch(() => {
+      if (!controller.signal.aborted) setDetailError(true);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [invoiceId, detailRevision]);
   const handleCancel = async () => {
     setCancelling(true);
     setCancelErr('');
@@ -757,6 +778,7 @@ function ArDetailDrawer({
     }
   };
   const flockInvoice = detail?.ar_no.startsWith('AR-FLOCK-');
+  const deliveryId = detail && flockDeliveryId(detail);
   const pendingStorage = flockPaymentStorage(detail,String(user.userId ?? user.username ?? ''));
   const recoverable = Boolean(typeof window!=='undefined' && pendingStorage && sessionStorage.getItem(pendingStorage));
   const canCancel = detail && !flockInvoice && !['RECEIVED', 'CANCELLED', 'WRITTEN_OFF'].includes(detail.status) && Number(detail.received_amount_original) === 0;
@@ -772,13 +794,17 @@ function ArDetailDrawer({
       <div style={drawerPanel(480)} onClick={e => e.stopPropagation()}>
         <div style={drawerHeader}>
           <div style={drawerHeaderTitle}>{t('fin2.ar.detail_title', '应收发票详情')}</div>
-          <button onClick={onClose} style={drawerCloseButton}>
+          <button onClick={onClose} style={drawerCloseButton} aria-label={t('fin2.common.close', '关闭')}>
             <X size={18} />
           </button>
         </div>
 
         {loading && <div className="text-text-muted" style={{ textAlign: 'center', padding: 40 }}>{t('fin2.common.loading', '加载中…')}</div>}
 
+        {detailError && <div role="alert" style={inlineAlert('danger')}>
+          {t('fin2.ar.detail_load_failed')}{' '}
+          <button type="button" onClick={load}>{t('fin2.ar.retry_detail')}</button>
+        </div>}
         {!loading && detail && <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             {/* 基本信息块 — token detailInfoBox */}
             <div style={detailInfoBox}>
@@ -787,7 +813,7 @@ function ArDetailDrawer({
                   {detail.ar_no}
                 </span>
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <SourceBadge type={detail.source_type} />
+                  <SourceBadge invoice={detail} />
                   <StatusBadge status={detail.status} size="sm" />
                 </div>
               </div>
@@ -799,6 +825,19 @@ function ArDetailDrawer({
                   </div>
                 ))}
               </div>
+              {deliveryId && <p>
+                {t('flockCash.deliveryId')} · <code>{deliveryId}</code>{' '}
+                <button type="button" onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(deliveryId);
+                    setCopyStatus('copied');
+                  } catch {
+                    setCopyStatus('failed');
+                  }
+                }}>{t('breeding.lifecycleWorkspace.copyId')}</button>{' '}
+                {copyStatus && <span role="status">{t(copyStatus === 'copied'
+                  ? 'breeding.lifecycleWorkspace.copied' : 'breeding.lifecycleWorkspace.copyFailed')}</span>}
+              </p>}
             </div>
 
             {/* 3 金额卡 — moneyCell + tone,放大字号 */}
@@ -816,7 +855,7 @@ function ArDetailDrawer({
             </div>
 
             {/* 账龄告警 — token inlineAlert('danger') */}
-            {detail.aging_bucket !== 'NOT_DUE' && (
+            {detail.aging_bucket && detail.aging_bucket !== 'NOT_DUE' && AGING_MAP[detail.aging_bucket] && (
               <div style={inlineAlert('danger')}>
                 <AlertTriangle size={13} /> {t('fin2.common.aging', '账龄')}：{AGING_MAP[detail.aging_bucket] ? t(`fin2.ar.aging_${detail.aging_bucket.toLowerCase()}`, AGING_MAP[detail.aging_bucket].label) : detail.aging_bucket}
               </div>
@@ -916,6 +955,13 @@ type TabKey = 'invoices' | 'receipts' | 'aging';
 // ── 主页面 ────────────────────────────────────────────────────────────────────
 
 export default function Finance2ArPage() {
+  const { user } = usePermission('MENU_FIN2_AR');
+  const identity = JSON.stringify([user.userId ?? user.id ?? user.username, user.companyCode,
+    user.companyCodes, user.scopeLevel, user.projectCodes, user.permissions]);
+  return <ArWorkbench key={identity} />;
+}
+
+function ArWorkbench() {
   // 对齐后端守卫:fin-ar.controller 所有写操作守卫父码 MENU_FIN2_AR(发票/收款均父码),
   //   子码 _MASTER/_TXN 后端从不校验→FE 子码门控会与实际可达性不一致,故 gate 对齐到父码。
   //   注:确认收款(confirm)后端要 MENU_FIN2_AR:A,此处按钮仅控"录入"(:C),审批态由后端兜底。
@@ -929,7 +975,8 @@ export default function Finance2ArPage() {
   const [invTotal, setInvTotal] = useState(0);
   const [invPage, setInvPage] = useState(1);
   const [invLoading, setInvLoading] = useState(true);
-  const [invError, setInvError] = useState('');
+  const [invError, setInvError] = useState(false);
+  const [invoiceRevision, setInvoiceRevision] = useState(0);
 
   // AR 筛选
   const [status, setStatus] = useState('');
@@ -945,6 +992,8 @@ export default function Finance2ArPage() {
   // 汇总
   const [summary, setSummary] = useState<ArSummary | null>(null);
   const [sumLoading, setSumLoading] = useState(true);
+  const [sumError, setSumError] = useState(false);
+  const [summaryRevision, setSummaryRevision] = useState(0);
 
   // 账龄
   const [aging, setAging] = useState<any>(null);
@@ -955,34 +1004,38 @@ export default function Finance2ArPage() {
   const [showReceipt, setShowReceipt] = useState(false);
   const [selectedInvId, setSelectedInvId] = useState<string | null>(() => typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('invoiceId'));
   const [cashRefreshKey, setCashRefreshKey] = useState(0);
+  const [linkedInvoice, setLinkedInvoice] = useState<{ id: string; documentId: string }>();
+  const [refreshedInvoice, setRefreshedInvoice] = useState<{ id: string; revision: number }>();
   const PAGE_SIZE = 20;
 
   // ── 数据加载 ────────────────────────────────────────────────────────────────
 
-  const loadInvoices = useCallback(async (p = invPage) => {
+  function refreshInvoices(page = 1) {
+    setInvPage(page);
+    setInvoiceRevision(value => value + 1);
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const q = new URLSearchParams({ page: String(invPage), pageSize: String(PAGE_SIZE) });
+    if (status) q.set('status', status);
+    if (keyword) q.set('keyword', keyword);
     setInvLoading(true);
-    setInvError('');
-    try {
-      const q = new URLSearchParams({
-        page: String(p),
-        pageSize: String(PAGE_SIZE)
-      });
-      if (status) q.set('status', status);
-      if (keyword) q.set('keyword', keyword);
-      const res = await apiFetch<{
-        items: ArInvoice[];
-        total: number;
-        page: number;
-      }>(`/api/v2/finance/ar/invoices?${q}`);
-      setInvoices(res.items);
-      setInvTotal(res.total);
-      setInvPage(res.page);
-    } catch (e: any) {
-      setInvError(e.message ?? t('fin2.common.load_failed', '加载失败'));
-    } finally {
-      setInvLoading(false);
-    }
-  }, [invPage, status, keyword]);
+    setInvError(false);
+    apiFetch<{ items: ArInvoice[]; total: number }>(`/api/v2/finance/ar/invoices?${q}`, {
+      signal: controller.signal, cache: 'no-store',
+    }).then(result => {
+      if (!controller.signal.aborted) {
+        setInvoices(result.items);
+        setInvTotal(result.total);
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted) setInvError(true);
+    }).finally(() => {
+      if (!controller.signal.aborted) setInvLoading(false);
+    });
+    return () => controller.abort();
+  }, [invPage, status, keyword, invoiceRevision]);
   const loadReceipts = useCallback(async (p = recPage) => {
     setRecLoading(true);
     try {
@@ -1002,15 +1055,25 @@ export default function Finance2ArPage() {
       setRecLoading(false);
     }
   }, [recPage]);
-  const loadSummary = useCallback(async () => {
+  function refreshSummary() {
+    setSummaryRevision(value => value + 1);
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
     setSumLoading(true);
-    try {
-      const s = await apiFetch<ArSummary>('/api/v2/finance/ar/summary');
-      setSummary(s);
-    } catch {} finally {
-      setSumLoading(false);
-    }
-  }, []);
+    setSumError(false);
+    apiFetch<ArSummary>('/api/v2/finance/ar/summary', {
+      signal: controller.signal, cache: 'no-store',
+    }).then(result => {
+      if (!controller.signal.aborted) setSummary(result);
+    }).catch(() => {
+      if (!controller.signal.aborted) setSumError(true);
+    }).finally(() => {
+      if (!controller.signal.aborted) setSumLoading(false);
+    });
+    return () => controller.abort();
+  }, [summaryRevision]);
   const loadAging = useCallback(async () => {
     setAgingLoading(true);
     try {
@@ -1019,12 +1082,6 @@ export default function Finance2ArPage() {
     } catch {} finally {
       setAgingLoading(false);
     }
-  }, []);
-  useEffect(() => {
-    loadInvoices(1);
-  }, [status, keyword]);
-  useEffect(() => {
-    loadSummary();
   }, []);
   useEffect(() => {
     if (tab === 'receipts') loadReceipts(1);
@@ -1042,7 +1099,7 @@ export default function Finance2ArPage() {
       display: 'flex',
       gap: 8
     }}>
-            <button onClick={() => { loadInvoices(1); loadSummary(); }} disabled={invLoading} style={secondaryActionButton}>
+            <button onClick={() => { refreshInvoices(); refreshSummary(); }} disabled={invLoading} style={secondaryActionButton}>
               <RefreshCw size={13} style={{ animation: invLoading ? 'spin 1s linear infinite' : 'none' }} /> {t('fin2.common.refresh', '刷新')}
             </button>
             {canCreateArTxn && (
@@ -1057,6 +1114,10 @@ export default function Finance2ArPage() {
             )}
           </div>} />
 
+      {sumError && <div role="alert" style={inlineAlert('danger')}>
+        {t('fin2.ar.summary_refresh_failed')} · {t(summary ? 'fin2.ar.last_read' : 'fin2.ar.unavailable')}{' '}
+        <button type="button" onClick={refreshSummary}>{t('fin2.ar.retry_summary')}</button>
+      </div>}
       {/* KPI */}
       <div style={{
       display: 'grid',
@@ -1087,7 +1148,10 @@ export default function Finance2ArPage() {
         key: TabKey;
         label: string;
       }[]).map(t => (
-        <button key={t.key} onClick={() => setTab(t.key)} style={tabItem(tab === t.key)}>
+        <button key={t.key} onClick={() => {
+          if (t.key !== 'invoices') setLinkedInvoice(undefined);
+          setTab(t.key);
+        }} style={tabItem(tab === t.key)}>
           {t.label}
         </button>
       ))}
@@ -1133,11 +1197,28 @@ export default function Finance2ArPage() {
             </div>
           </div>
 
-          <FlockDeliveryLookup onOpenInvoice={setSelectedInvId} />
+          <FlockDeliveryLookup
+            onOpenInvoice={setSelectedInvId}
+            onClear={() => setLinkedInvoice(undefined)}
+            onLinked={invoice => {
+              setLinkedInvoice(invoice);
+              refreshInvoices();
+              refreshSummary();
+            }}
+            refreshedInvoice={refreshedInvoice}
+          />
 
-          {invError && <div className="bg-danger/10 border border-danger/20 rounded-xl px-4 py-3 mb-4 text-sm text-danger flex items-center gap-2">
-              <AlertTriangle size={14} /> {invError}
-            </div>}
+          {invError && <div role="alert" style={inlineAlert('danger')}>
+            {t('fin2.ar.list_refresh_failed')} · {t(invoices.length ? 'fin2.ar.last_read' : 'fin2.ar.unavailable')}{' '}
+            <button type="button" onClick={() => refreshInvoices(invPage)}>{t('fin2.ar.retry_list')}</button>
+          </div>}
+          {linkedInvoice && !invLoading && !invError && !invoices.some(row => String(row.id) === linkedInvoice.id) &&
+            <p role="status">{t('fin2.ar.linked_outside_list')}{' '}{(status || keyword) && <button type="button" onClick={() => {
+              setStatus('');
+              setKeyword('');
+              setSearchInput('');
+              setInvPage(1);
+            }}>{t('fin2.ar.clear_filters')}</button>}</p>}
 
           {/* 表格 */}
           <div style={tableContainer}>
@@ -1151,16 +1232,16 @@ export default function Finance2ArPage() {
                 <tbody>
                   {invLoading && invoices.length === 0 ? <tr><td colSpan={9} style={{
                   padding: 16
-                }}><LoadingSkeleton variant="table" rows={10} cols={9} /></td></tr> : invoices.length === 0 ? <tr><td colSpan={9} className="text-text-muted" style={{
+                }}><LoadingSkeleton variant="table" rows={10} cols={9} /></td></tr> : invError && invoices.length === 0 ? null : invoices.length === 0 ? <tr><td colSpan={9} className="text-text-muted" style={{
                   textAlign: 'center',
                   padding: 40
                 }}>
-                      {t('fin2.ar.empty_1', '暂无应收记录。可点击')} <strong>{t('fin2.ar.create_title', '新建应收发票')}</strong> {t('fin2.ar.empty_2', '手工录入。')}
+                      {t(status || keyword ? 'fin2.ar.no_matches' : 'fin2.ar.no_invoices')}
                     </td></tr> : invoices.map((r, i) => <tr key={r.id} onClick={() => setSelectedInvId(r.id)} className={`border-b border-border/30 cursor-pointer hover:bg-emerald-50 hover:bg-bg-muted/50 transition-colors ${i % 2 === 0 ? '' : 'bg-bg-muted/20'}`}>
                       <td className={`font-mono text-emerald-600 dark:text-emerald-400 ${u.nowrap}`}>
                         {r.ar_no}
                       </td>
-                      <td><SourceBadge type={r.source_type} /></td>
+                      <td><SourceBadge invoice={r} /></td>
                       <td style={{
                   maxWidth: 150
                 }}>
@@ -1187,15 +1268,13 @@ export default function Finance2ArPage() {
               </table>
             </div>
             <div style={tablePagination}>
-              <span>{t('fin2.common.total', '共')} {invTotal} {t('fin2.common.rows_unit', '条')}（{t('fin2.common.page_no', '第')} {invPage} / {invTotalPages} {t('fin2.common.page_unit', '页')}）</span>
+              <span>{t('fin2.common.total', '共')} {invError && invoices.length === 0 ? '—' : invTotal} {t('fin2.common.rows_unit', '条')}（{t('fin2.common.page_no', '第')} {invPage} / {invTotalPages} {t('fin2.common.page_unit', '页')}）</span>
               <div style={{
             display: 'flex',
             gap: 6
           }}>
                 <button onClick={() => {
-              const p = invPage - 1;
-              setInvPage(p);
-              loadInvoices(p);
+              setInvPage(invPage - 1);
             }} disabled={invPage <= 1 || invLoading} className="p-1.5 rounded-lg border border-border bg-bg-page text-text-muted hover:bg-bg-muted disabled:opacity-40 disabled:cursor-not-allowed flex items-center cursor-pointer">
                   <ChevronLeft size={14} />
                 </button>
@@ -1203,9 +1282,7 @@ export default function Finance2ArPage() {
               padding: '0 8px'
             }}>{invPage} / {invTotalPages}</span>
                 <button onClick={() => {
-              const p = invPage + 1;
-              setInvPage(p);
-              loadInvoices(p);
+              setInvPage(invPage + 1);
             }} disabled={invPage >= invTotalPages || invLoading} className="p-1.5 rounded-lg border border-border bg-bg-page text-text-muted hover:bg-bg-muted disabled:opacity-40 disabled:cursor-not-allowed flex items-center cursor-pointer">
                   <ChevronRight size={14} />
                 </button>
@@ -1381,18 +1458,19 @@ export default function Finance2ArPage() {
 
       {/* 模态框 */}
       {showCreate && <CreateArModal onClose={() => setShowCreate(false)} onCreated={() => {
-      loadInvoices(1);
-      loadSummary();
+      refreshInvoices();
+      refreshSummary();
     }} />}
       {showReceipt && <CreateReceiptModal refreshKey={cashRefreshKey} onClose={() => setShowReceipt(false)} onCreated={() => {
       setCashRefreshKey(k => k + 1);
       loadReceipts(1);
-      loadSummary();
+      refreshSummary();
       setTab('receipts');
     }} />}
-      {selectedInvId && <ArDetailDrawer invoiceId={selectedInvId} onClose={() => setSelectedInvId(null)} onChanged={() => {
-      loadInvoices(invPage);
-      loadSummary();
+      {selectedInvId && <ArDetailDrawer key={selectedInvId} invoiceId={selectedInvId} onClose={() => setSelectedInvId(null)} onChanged={() => {
+      refreshInvoices(invPage);
+      refreshSummary();
+      setRefreshedInvoice(previous => ({ id: selectedInvId, revision: (previous?.revision ?? 0) + 1 }));
     }} />}
     </div>;
 }

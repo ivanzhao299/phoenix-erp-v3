@@ -529,7 +529,7 @@ test('opens the precise held batch from a posted cull on a 390px mobile viewport
 });
 
 test('finance lookup shows signed facts and blocks creation during read-only rollout', async ({ page }) => {
-  const financeUser = { username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'], permissions: ['MENU_FIN2_AR:V', 'MENU_FIN2_AR:E'] };
+  const financeUser = { username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'], permissions: ['MENU_FIN2_AR:V,E'] };
   const seen = await workspaceFixture(page, financeUser);
   await page.route('**/api/v2/finance/ar/invoices?*', route => route.fulfill({ json: { items: [], total: 0, page: 1 } }));
   await page.route('**/api/v2/finance/ar/summary', route => route.fulfill({ json: { byCurrency: [] } }));
@@ -547,3 +547,143 @@ test('finance lookup shows signed facts and blocks creation during read-only rol
   await expect(lookup.getByRole('button', { name: '生成交付应收' })).toHaveCount(0);
   expect(seen.some(request => request.method === 'POST' && request.pathname.includes('/flock-settlements/'))).toBe(false);
 });
+
+for (const scenario of ['created', 'late read', 'lost response', 'filtered', 'failed reads', 'conflict readback'] as const) {
+  test(`finance workbench reads the linked receivable after ${scenario}`, async ({ page }) => {
+    const financeUser = { username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'], permissions: ['MENU_FIN2_AR:V,E'] };
+    await workspaceFixture(page, financeUser);
+    const invoiceId = '677';
+    const invoiceNo = 'AR-FLOCK-' + id;
+    const invoice = {
+      id: invoiceId, ar_no: invoiceNo, source_type: 'MANUAL', source_no: id,
+      company_code: 'COMP-LAO-AGRI', customer_code: 'CUSTOMER', customer_name: 'Fixture customer',
+      currency_code: 'CNY', amount_original: '5000.00', received_amount_original: '0.00',
+      balance_amount_original: '5000.00', status: 'OPEN', collection_status: 'UNRECEIVED',
+    };
+    const delivery = {
+      document_id: id, company_code: invoice.company_code, business_date: date, customer_code: invoice.customer_code,
+      customer_name: invoice.customer_name, quantity: 500, unit_price: '10.000000', receipt_reference: 'SIGNED-677',
+      settlement_amount: invoice.amount_original, currency_code: invoice.currency_code,
+    };
+    let created = false;
+    let posts = 0;
+    let reads = 0;
+    let listReads = 0;
+    let failList = scenario === 'failed reads';
+    let failSummary = failList;
+    let failDetail = failList;
+    let releaseInitial!: () => void;
+    let settleInitial!: () => void;
+    const initialHeld = new Promise<void>(resolve => { releaseInitial = resolve; });
+    const initialSettled = new Promise<void>(resolve => { settleInitial = resolve; });
+    await page.route('**/api/v2/finance/ar/invoices?*', async route => {
+      const status = new URL(route.request().url()).searchParams.get('status');
+      const items = created && status !== 'RECEIVED' ? [invoice] : [];
+      if (++listReads === 1 && scenario === 'late read') {
+        await initialHeld;
+        try {
+          await route.fulfill({ json: { items, total: items.length, page: 1 } });
+        } catch {
+          // The browser can abort the superseded request before the old response is sent.
+        } finally {
+          settleInitial();
+        }
+        return;
+      }
+      if (created && failList) {
+        failList = false;
+        return route.fulfill({ status: 503, json: {} });
+      }
+      await route.fulfill({ json: { items, total: items.length, page: 1 } });
+    });
+    await page.route('**/api/v2/finance/ar/summary', route => {
+      if (created && failSummary) {
+        failSummary = false;
+        return route.fulfill({ status: 503, json: {} });
+      }
+      return route.fulfill({ json: {
+        total_invoices: Number(created), open_invoices: Number(created),
+        balance_amount_original: created ? '5000.00' : '0.00', byCurrency: created ? [{ currency_code: 'CNY' }] : [],
+      } });
+    });
+    await page.route(url => url.pathname.endsWith('/ar/flock-settlements/' + id), route => {
+      if (route.request().method() === 'POST') {
+        posts++;
+        if (scenario === 'conflict readback') return route.fulfill({ status: 409, json: { message: 'Confirm existing receivable' } });
+        created = true;
+        if (scenario === 'lost response') return route.abort('connectionreset');
+      } else {
+        reads++;
+        if (scenario === 'conflict readback' && posts) return route.fulfill({ status: 503, json: {} });
+      }
+      return route.fulfill({ json: {
+        ...delivery, creation_status: created ? 'EXISTING' : 'READY',
+        ...(created ? { invoice_id: invoiceId, ar_no: invoiceNo, collection_status: 'UNRECEIVED',
+          received_amount: '0.00', outstanding_amount: '5000.00' } : {}),
+      } });
+    });
+    await page.route('**/api/v2/finance/ar/invoices/' + invoiceId, route => {
+      if (failDetail) {
+        failDetail = false;
+        return route.fulfill({ status: 503, json: {} });
+      }
+      return route.fulfill({ json: { ...invoice, invoice_date: date, due_date: null, allocations: [] } });
+    });
+
+    try {
+      await page.goto('/finance2/ar');
+      await expect.poll(() => listReads).toBeGreaterThan(0);
+      if (scenario === 'filtered') await page.getByRole('button', { name: '已收清', exact: true }).click();
+      const lookup = page.getByRole('region', { name: '按交付单号办理' });
+      const input = lookup.getByRole('textbox', { name: '交付单号' });
+      await input.fill(id.toUpperCase());
+      await input.press('Enter');
+      await expect(lookup.getByText('SIGNED-677')).toBeVisible();
+      await lookup.getByRole('button', { name: '生成交付应收' }).click();
+      await page.getByRole('dialog').getByRole('button', { name: '确认', exact: true }).click();
+      if (scenario === 'conflict readback') {
+        await expect(lookup.getByRole('alert')).toContainText('读取');
+        await expect(lookup.getByRole('button', { name: '查询原单结果' })).toBeEnabled();
+        await expect(lookup.getByRole('button', { name: /生成交付应收/ })).toHaveCount(0);
+        expect(posts).toBe(1);
+        return;
+      }
+      if (scenario === 'lost response') {
+        await expect(lookup.getByRole('status').filter({ hasText: '提交结果待核' })).toBeVisible();
+        expect(reads).toBe(1);
+        await lookup.getByRole('button', { name: '查询原单结果' }).click();
+      }
+      await expect(lookup.getByText(invoiceNo, { exact: false })).toBeVisible();
+      if (scenario === 'failed reads') {
+        await page.getByRole('button', { name: '重试刷新列表' }).click();
+        await page.getByRole('button', { name: '重试刷新汇总' }).click();
+        await lookup.getByRole('button', { name: '查看应收' }).click();
+        await page.getByRole('button', { name: '重试读取详情' }).click();
+        await expect(page.getByRole('button', { name: '复制单据号' })).toBeVisible();
+        await page.getByRole('button', { name: '关闭', exact: true }).click();
+      }
+      await expect(page.getByText('应收账单总数', { exact: true }).locator('../..')).toContainText('1');
+      if (scenario === 'filtered') {
+        await expect(page.getByText('此应收未显示在当前列表。')).toBeVisible();
+        await expect(page.getByRole('cell', { name: invoiceNo })).toHaveCount(0);
+        await lookup.getByRole('button', { name: '查看应收' }).click();
+        await expect(page.getByText('应收发票详情')).toBeVisible();
+        await expect(page.getByRole('button', { name: '关闭', exact: true })).toBeVisible();
+        await page.getByRole('button', { name: '关闭', exact: true }).click();
+        await page.getByRole('button', { name: '清除筛选' }).click();
+      }
+
+      const row = page.getByRole('row').filter({ hasText: invoiceNo });
+      await expect(row).toContainText('5,000.00');
+      await expect(row).toContainText('待售鸡交付');
+      if (scenario === 'late read') {
+        releaseInitial();
+        await initialSettled;
+        await expect(row).toContainText(invoiceNo);
+      }
+      expect(posts).toBe(1);
+    } finally {
+      releaseInitial();
+    }
+  });
+}
