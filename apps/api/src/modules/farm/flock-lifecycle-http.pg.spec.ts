@@ -104,7 +104,7 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
   try { await new RestoreFinanceSourceTypeChecks1787304000000().up(financeRunner); } finally { await financeRunner.release(); }
   await db.query(`CREATE TABLE IF NOT EXISTS sal_customers(customer_no text PRIMARY KEY,company_code text,customer_name text,status text);
     INSERT INTO sal_customers VALUES('HTTP-665','CA','Fixture 665 customer','ACTIVE') ON CONFLICT DO NOTHING;
-    INSERT INTO sys_dict(dict_type,dict_code,dict_label_zh,status) VALUES('SYS_CURRENCY','LAK','LAK','ACTIVE') ON CONFLICT DO NOTHING;
+    INSERT INTO sys_dict(dict_type,dict_code,dict_label_zh,status) VALUES('SYS_CURRENCY','LAK','LAK','ACTIVE'),('SYS_CURRENCY','CNY','CNY','ACTIVE') ON CONFLICT DO NOTHING;
     INSERT INTO sys_menu(menu_code,menu_name_zh,domain) VALUES('MENU_FIN2_AR','Receivables','FIN') ON CONFLICT DO NOTHING;
     INSERT INTO sys_role VALUES('ROLE_FIN_665','ACTIVE'),('ROLE_FIN_VIEW_665','ACTIVE') ON CONFLICT DO NOTHING;
     INSERT INTO fixture_users VALUES(9,'finance665','ROLE_FIN_665'),(10,'finance665viewer','ROLE_FIN_VIEW_665'),
@@ -114,7 +114,7 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
     INSERT INTO sys_user_orgs(user_id,org_id,data_scope_level,is_primary)
       VALUES(9,1,'COMPANY',true),(10,1,'COMPANY',true),(11,2,'COMPANY',true) ON CONFLICT DO NOTHING;
     INSERT INTO fin_cash_accounts(account_code,account_name,company_code,currency_code)
-      VALUES('HTTP-665-CASH','Fixture account','CA','LAK') ON CONFLICT DO NOTHING;`);
+      VALUES('HTTP-665-CASH','Fixture account','CA','CNY') ON CONFLICT DO NOTHING;`);
   class FixtureJwt extends PassportStrategy(Strategy){
    constructor(){super({jwtFromRequest:ExtractJwt.fromAuthHeaderAsBearerToken(),secretOrKey:secret});}
    async validate(p:{sub:number;impersonatedBy?:{id:number;username:string}}){const [u]=await db.query('SELECT * FROM fixture_users WHERE id=$1',[p.sub]);if(!u)return null;
@@ -151,7 +151,7 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
  },process.env.FLOCK_HTTP_HOLD==='1'?21600000:30000);
  it('hands two partial deliveries to finance and reconciles two payments and a reversal over authenticated HTTP',async()=>{
   const activation=jest.replaceProperty(companyPolicy,'flockArCompanyPolicies',[{
-    companyCode:'CA',functionalCurrency:'LAK',from:'2026-11-10',through:'2026-11-30',
+    companyCode:'CA',functionalCurrency:'CNY',from:'2026-11-10',through:'2026-11-30',
     directSale:true,enabled:true,approvalReference:'synthetic-known-functional-currency',
   }]);
   const file=(await upload().expect(201)).body.fileId;
@@ -166,11 +166,11 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
     await db.query("UPDATE brd_houses SET max_capacity=6000 WHERE house_code='HA'; UPDATE brd_flocks SET initial_qty=5000,current_qty=5000 WHERE flock_no='FA'");
     await make({quantity:5000,expectedLegacyQty:5000});
     const previous=await make({kind:'CULL',quantity:500,positionCode:'STORE',expectedVersion:0,businessDate:'2026-11-11'});
-    const cull=await make({kind:'CULL',quantity:500,positionCode:'PEN',expectedVersion:1,businessDate:'2026-11-11'});
+    const cull=await make({kind:'CULL',quantity:700,positionCode:'PEN',expectedVersion:1,businessDate:'2026-11-11'});
     const held=(await api(1,'get','/documents/'+cull.id).expect(200)).body.data.held_batch;
-    const sale={kind:'SELL_HELD',heldId:held.id,customerCode:'HTTP-665',currencyCode:'LAK',unitPrice:10,
+    const sale={kind:'SELL_HELD',heldId:held.id,customerCode:'HTTP-665',currencyCode:'CNY',unitPrice:10,
       receiver:'signed customer',businessDate:'2026-11-12'};
-    const first=await make({...sale,quantity:300,salesRef:'HTTP-SIGNED-1',expectedVersion:2,expectedHeldVersion:0});
+    const first=await make({...sale,quantity:500,salesRef:'HTTP-SIGNED-1',expectedVersion:2,expectedHeldVersion:0});
     expect((await api(1,'get','/documents/'+cull.id).expect(200)).body.data.held_batch.quantity).toBe(200);
     const second=await make({...sale,quantity:200,salesRef:'HTTP-SIGNED-2',expectedVersion:3,expectedHeldVersion:1});
     const deliveries=(await api(1,'get','/documents/search').query({heldId:held.id}).expect(200)).body.data.items;
@@ -182,24 +182,38 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
     await finance(11,'get',settlement).expect(404);
     await finance(10,'post',settlement+'?workbench=true').expect(403);
     expect((await finance(10,'get',settlement).expect(200)).body).toMatchObject({
-      creation_status:'READY',quantity:300,settlement_amount:'3000.00',receipt_reference:'HTTP-SIGNED-1',
+      creation_status:'READY',quantity:500,settlement_amount:'5000.00',receipt_reference:'HTTP-SIGNED-1',
     });
+    const summaryBefore=(await finance(9,'get','/summary').expect(200)).body;
     const invoice=(await finance(9,'post',settlement+'?workbench=true').send({}).expect(201)).body;
     expect((await finance(9,'post',settlement).send({}).expect(201)).body.invoice_id).toBe(invoice.invoice_id);
+    const listed=(await finance(9,'get','/invoices').query({keyword:first.id}).expect(200)).body;
+    expect(listed).toMatchObject({total:1});
+    expect(listed.items[0]).toMatchObject({id:invoice.invoice_id,ar_no:invoice.ar_no,amount_original:'5000.00',currency_code:'CNY'});
+    expect((await finance(9,'get',`/invoices/${invoice.invoice_id}`).expect(200)).body)
+      .toMatchObject({id:invoice.invoice_id,amount_original:'5000.00',currency_code:'CNY'});
+    const summaryAfter=(await finance(9,'get','/summary').expect(200)).body;
+    expect(Number(summaryAfter.total_invoices)-Number(summaryBefore.total_invoices)).toBe(1);
+    expect(Number(summaryAfter.balance_amount_original)-Number(summaryBefore.balance_amount_original)).toBe(5000);
+    expect((await finance(10,'get','/invoices').query({keyword:first.id}).expect(200)).body.total).toBe(1);
+    expect((await finance(11,'get','/invoices').query({keyword:first.id}).expect(200)).body.total).toBe(0);
     const payments:number[]=[];
-    for (const amount of [1000,2000]) {
+    for (const amount of [1000,4000]) {
       const receipt=(await finance(9,'post','/receipts').send({flockInvoiceId:invoice.invoice_id,paymentKey:randomUUID(),
-        companyCode:'CA',customerCode:'HTTP-665',customerName:'Fixture 665 customer',currencyCode:'LAK',baseCurrency:'LAK',
+        companyCode:'CA',customerCode:'HTTP-665',customerName:'Fixture 665 customer',currencyCode:'CNY',baseCurrency:'CNY',
         amountOriginal:amount,receiptDate:'2026-11-13',receivedAccountCode:'HTTP-665-CASH'}).expect(201)).body;
       payments.push(receipt.id);
       await finance(9,'post',`/receipts/${receipt.id}/confirm`).send({
         allocations:[{arInvoiceId:invoice.invoice_id,allocatedAmountOriginal:amount}],
       }).expect(201);
-      expect((await finance(10,'get',settlement).expect(200)).body.outstanding_amount).toBe(amount===1000?'2000.00':'0.00');
+      expect((await finance(10,'get',settlement).expect(200)).body.outstanding_amount).toBe(amount===1000?'4000.00':'0.00');
+      expect((await finance(9,'get',`/invoices/${invoice.invoice_id}`).expect(200)).body.balance_amount_original)
+        .toBe(amount===1000?'4000.00':'0.00');
     }
     await finance(9,'post',`/receipts/${payments[0]}/reverse-flock`).send({reason:'Owned fixture reversal'}).expect(201);
-    expect((await finance(10,'get',settlement).expect(200)).body).toMatchObject({received_amount:'2000.00',outstanding_amount:'1000.00'});
-    expect(await db.query('SELECT quantity FROM brd_flock_balances')).toEqual([{quantity:4000}]);
+    expect((await finance(10,'get',settlement).expect(200)).body).toMatchObject({received_amount:'4000.00',outstanding_amount:'1000.00'});
+    expect((await finance(9,'get',`/invoices/${invoice.invoice_id}`).expect(200)).body.balance_amount_original).toBe('1000.00');
+    expect(await db.query('SELECT quantity FROM brd_flock_balances')).toEqual([{quantity:3800}]);
     expect((await db.query(`SELECT direction FROM fin_cash_transactions WHERE source_type='AR_RECEIPT'
       AND source_id=ANY($1::bigint[]) ORDER BY id`,[payments])).map((row:{direction:string})=>row.direction)).toEqual(['IN','IN','OUT']);
   } finally {
