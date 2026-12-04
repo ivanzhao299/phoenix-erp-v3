@@ -187,7 +187,7 @@ export class EggDailyService {
         SELECT DISTINCT e.company_code,e.warehouse_code FROM ev e
       ), candidates AS (
         SELECT w.company_code,w.warehouse_code,f.farm_code FROM wms_warehouses w
-          JOIN brd_farms f ON f.company_code=w.company_code AND f.mapped_site_code=w.site_code
+          JOIN ${OrgOwnershipService.FARM_TABLE} f ON f.company_code=w.company_code AND ${OrgOwnershipService.FARM_SITE_SQL}=w.site_code
           JOIN eligible_warehouses ew ON ew.company_code=w.company_code AND ew.warehouse_code=w.warehouse_code
           WHERE w.company_code=$1 AND nullif(w.site_code,'') IS NOT NULL AND w.domain='OPERATIONAL'
         UNION
@@ -206,7 +206,7 @@ export class EggDailyService {
       ), candidate_counts AS (
         SELECT c.company_code,c.warehouse_code,count(DISTINCT c.farm_code)::int AS candidate_count,
           bool_or(c.farm_code=$2) AS selected_candidate
-        FROM candidates c JOIN brd_farms f ON f.company_code=c.company_code AND f.farm_code=c.farm_code
+        FROM candidates c JOIN ${OrgOwnershipService.FARM_TABLE} f ON f.company_code=c.company_code AND f.farm_code=c.farm_code
         GROUP BY c.company_code,c.warehouse_code
       ), grouped AS (
         SELECT e.warehouse_code,e.batch_no,e.unit,
