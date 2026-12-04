@@ -61,6 +61,11 @@ export async function verifyCsjsCustodyCorrection(
   if (!scope || approved.length !== approvedCount || date < firstDay) return null;
   if (!scope.isGlobal &&
     (!scope.allowedCompanyCodes?.includes(company) || !scope.allowedWarehouseCodes?.includes(warehouse))) return null;
+  // Older databases can still report ordinary inventory without the case-specific evidence table.
+  const [{ ready }]: Array<{ ready: boolean }> = await m.query(
+    "SELECT to_regclass('wms_egg_test_case_debits') IS NOT NULL AS ready",
+  );
+  if (!ready) return null;
 
   const [result]: [{ retired: string[]; farm: string | null }] = await m.query(
     `WITH eligible_warehouses AS (

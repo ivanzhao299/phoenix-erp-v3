@@ -690,6 +690,18 @@ run('鸡场日报 · 隔离 PostgreSQL', () => {
          ($1,$2,'OLD-IN','PHYSICAL','',5,'',$3,$4,NULL,'枚'),($1,$2,'OLD-OUT','PHYSICAL','',-5,'',$3,$4,NULL,'枚')`,
       [tested, before, company, warehouse],
     );
+    const batchNos = sources.map((batch) => batch.batchNo);
+    const captureRows = () => db.query(
+      'SELECT * FROM egg_daily_events WHERE batch_no=ANY($1::text[]) ORDER BY id',
+      [batchNos],
+    );
+    const ledgerRows = () => db.query(
+      'SELECT * FROM inv_ledger WHERE batch_no=ANY($1::text[]) ORDER BY id',
+      [batchNos],
+    );
+    const captured = await captureRows();
+    const ledger = await ledgerRows();
+    expect(ledger).toHaveLength(19);
     const beforeReport = (await api.report(farm, previousDate)).data;
     expect(beforeReport.attribution.farmCount).toBe(2);
     let result = (await api.report(farm, affected)).data;
@@ -738,9 +750,7 @@ run('鸡场日报 · 隔离 PostgreSQL', () => {
     result = (await api.report(farm, affected)).data;
     const pending = await api.attributionDetail(farm, affected, result.asOf, result.attribution.version, 'farm');
     expect(pending.data.rows).toEqual([expect.objectContaining({ batch: 'legitimate-ms', candidateCount: 2 })]);
-    expect(await db.query('SELECT quantity::int FROM egg_daily_events WHERE batch_no=$1 AND kind=\'PHYSICAL\' ORDER BY id', [tested]))
-      .toEqual([{ quantity: 5 }, { quantity: -5 }]);
-    expect(await db.query('SELECT id::int FROM inv_ledger WHERE batch_no=$1', [tested]))
-      .toEqual([{ id: sources[0].inboundLedgerId }]);
+    expect(await captureRows()).toEqual(captured);
+    expect(await ledgerRows()).toEqual(ledger);
   });
 });

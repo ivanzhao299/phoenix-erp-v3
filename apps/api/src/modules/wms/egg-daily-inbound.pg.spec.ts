@@ -56,7 +56,6 @@ run('日产蛋生产入库 → 库存日报', () => {
       CREATE TABLE IF NOT EXISTS sal_return_orders(id bigint,return_no text);
       CREATE TABLE IF NOT EXISTS sal_order_item_batch_allocations(batch_no text,sales_order_item_id bigint,outbound_qty numeric);
       CREATE TABLE IF NOT EXISTS md_egg_source_changes(new_profile_code text,company_code text,house_code text,state text,approval jsonb);
-      CREATE TABLE wms_egg_test_case_debits(batch_no text PRIMARY KEY, company_code text, warehouse_code text, recorded_at timestamptz);
     `);
     const runner = db.createQueryRunner();
     try {
