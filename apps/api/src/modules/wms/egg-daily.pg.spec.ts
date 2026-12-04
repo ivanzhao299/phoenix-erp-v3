@@ -4,6 +4,7 @@ import { WarehouseDailyCloseCapture1795658600000 } from '../../database/migratio
 import { EggInventoryDaily1796130000000 } from '../../database/migrations/1796130000000-EggInventoryDaily';
 import { EggDailyService } from './egg-daily.service';
 import { eggDayWindow, laoInventoryDay } from './egg-daily-report';
+import { EGG_TEST_CASE } from './egg-test-case-manifest';
 
 const run = process.env.EGG_DAILY_PG_PORT ? describe : describe.skip;
 run('鸡场日报 · 隔离 PostgreSQL', () => {
@@ -88,9 +89,10 @@ run('鸡场日报 · 隔离 PostgreSQL', () => {
       CREATE TABLE production_cutover_scopes(company_code text,warehouse_code text,house_code text,state text,first_production_date date);
       CREATE TABLE inv_batches(batch_no text primary key,company_code text,warehouse_code text,unit text,qty numeric,
         source_type text,source_no text,collection_batch_ref text,source_profile_snapshot jsonb,grade_code_std text,quality_grade text,
-        variety_code text,product_code text,sku_code text,material_code text,egg_date date);
-      CREATE TABLE inv_ledger(id bigint generated always as identity,batch_no text,change_type text,qty_change numeric,ref_no text,
+        variety_code text,product_code text,sku_code text,material_code text,egg_date date,qty_available numeric DEFAULT 0);
+      CREATE TABLE inv_ledger(id bigint generated always as identity (START WITH 1000),batch_no text,change_type text,qty_change numeric,ref_no text,
         company_code text,warehouse_code text,unit text,log_date date);
+      CREATE TABLE wms_egg_test_case_debits(batch_no text PRIMARY KEY, company_code text, warehouse_code text, recorded_at timestamptz);
       CREATE TABLE wms_stocktake(stocktake_no text);
       CREATE TABLE production_batch_roots(batch_no text,root_batch_no text);
       CREATE TABLE production_batch_raw_roots(batch_no text);
@@ -639,5 +641,106 @@ run('鸡场日报 · 隔离 PostgreSQL', () => {
     await migration.up(runner);
     await runner.release();
     expect((await api.report('F', day)).data.total.closing).toBe(360);
+  });
+  it('仅从 12 月 4 日日报起移除已归零的 19 笔归属证据，保留库存流水、其他冲突和已封存数据', async () => {
+    const farm = 'LPH_MENGSAI';
+    const company = 'COMP-LAO-AGRI';
+    const warehouse = 'LPH_MS_EGG_FARM';
+    const affected = '2026-12-04';
+    const edge = eggDayWindow(affected)!.start;
+    const previousDate = '2026-12-03';
+    const before = new Date(+edge - 5 * 60000);
+    const sources = EGG_TEST_CASE.batches.filter((batch) =>
+      batch.companyCode === company && batch.warehouseCode === warehouse && batch.inboundLedgerId !== null);
+    expect(sources).toHaveLength(19);
+    await db.query(`
+      INSERT INTO brd_farms VALUES('LPH_MENGSAI','COMP-LAO-AGRI','SITE-MS','孟赛','ACTIVE'),
+        ('FARM-CS','COMP-LAO-AGRI','SITE-CS','测试场','ACTIVE');
+      INSERT INTO brd_houses VALUES('CSJS-001','FARM-CS','ACTIVE');
+      INSERT INTO wms_warehouses VALUES('COMP-LAO-AGRI','LPH_MS_EGG_FARM','SITE-MS','OPERATIONAL','EGG_FARM');
+    `);
+    await db.transaction(async (m) => {
+      for (const batch of sources) {
+        const ref = `IN-${batch.batchNo}`;
+        await m.query(
+          `INSERT INTO inv_batches(batch_no,company_code,warehouse_code,unit,qty,source_type,source_no,collection_batch_ref,grade_code_std,variety_code,product_code,egg_date)
+           VALUES($1,$2,$3,'枚',0,'TEMP_PRODUCTION',$4,'HOUSE-CSJS-001','GRADE_1','EGG_RED','P',$5)`,
+          [batch.batchNo, company, warehouse, ref, batch.eggDate],
+        );
+        await m.query(
+          `INSERT INTO inv_ledger(id,batch_no,change_type,qty_change,ref_no,company_code,warehouse_code,unit)
+           OVERRIDING SYSTEM VALUE VALUES($1,$2,'TEMP_PRODUCTION_INBOUND',5,$3,$4,$5,'枚')`,
+          [batch.inboundLedgerId, batch.batchNo, ref, company, warehouse],
+        );
+        if (batch.quantity > 0) {
+          await m.query('INSERT INTO wms_egg_test_case_debits VALUES($1,$2,$3,$4)', [batch.batchNo, company, warehouse, before]);
+        }
+      }
+    });
+    const tested = sources[0].batchNo;
+    await db.query(
+      `INSERT INTO egg_daily_batches(batch_no,company_code,warehouse_code,farm_code,grade,shell,egg_date,unit,production_ref)
+       VALUES('legitimate-ms',$2,$3,NULL,'GRADE_1','RED','2026-12-03','枚','CURRENT'),
+         ($1,$2,$3,NULL,'GRADE_1','RED','2026-12-03','枚','LEGACY') ON CONFLICT DO NOTHING`,
+      [tested, company, warehouse],
+    );
+    await db.query(
+      `INSERT INTO egg_daily_events(batch_no,recorded_at,transaction_ref,kind,movement,quantity,reference,company_code,warehouse_code,farm_code,unit)
+       VALUES('legitimate-ms',$2,'LEGITIMATE','BASE','',13,'',$3,$4,NULL,'枚'),
+         ($1,$2,'OLD-IN','PHYSICAL','',5,'',$3,$4,NULL,'枚'),($1,$2,'OLD-OUT','PHYSICAL','',-5,'',$3,$4,NULL,'枚')`,
+      [tested, before, company, warehouse],
+    );
+    const beforeReport = (await api.report(farm, previousDate)).data;
+    expect(beforeReport.attribution.farmCount).toBe(2);
+    let result = (await api.report(farm, affected)).data;
+    expect(result.attribution).toMatchObject({ farmCount: 0, companyCount: 0 });
+    expect(result.total).toMatchObject({ opening: 13, closing: 13 });
+    expect((await api.details(farm, affected, result.version, 'GRADE_1/RED', 'closing')).data.rows)
+      .toEqual([expect.objectContaining({ batch: 'legitimate-ms', quantity: 13 })]);
+    expect(await db.query('SELECT farm_code FROM egg_daily_farm_warehouses WHERE warehouse_code=$1', [warehouse])).toEqual([]);
+
+    const previousScope = { ...ctx };
+    Object.assign(ctx, { isGlobal: false, allowedCompanyCodes: [company], allowedWarehouseCodes: [warehouse], allowedBreedingFarmCodes: [farm] });
+    try {
+      expect((await api.options()).data.farms.map((item) => item.code)).toEqual([farm]);
+      expect((await api.report(farm, affected)).data.total.closing).toBe(13);
+      await expect(api.report('FARM-CS', affected)).rejects.toThrow('无该鸡场');
+      ctx.allowedBreedingFarmCodes = ['FARM-CS'];
+      expect((await api.options()).data.farms).toEqual([]);
+      await expect(api.report(farm, affected)).rejects.toThrow('无该鸡场');
+    } finally {
+      Object.assign(ctx, previousScope);
+    }
+
+    const priorScope = createHash('sha256').update(JSON.stringify([company, true, []])).digest('hex');
+    const [{ now }] = await db.query('SELECT clock_timestamp() AS now');
+    const closedWindow = {
+      start: edge,
+      end: new Date(Math.min(+eggDayWindow(affected)!.end, +now - 1000)),
+    };
+    const sealed = { ...result, closed: true, total: { ...result.total, closing: 7 }, attribution: undefined };
+    await db.query('INSERT INTO egg_daily_sealed VALUES($1,$2,$3,$4::jsonb)', [farm, affected, priorScope, JSON.stringify(sealed)]);
+    const closed = await (api as unknown as {
+      readWithCustody: (code: string, date: string, window: typeof closedWindow) => Promise<{ data: { total: { closing: number } } }>;
+    }).readWithCustody(farm, affected, closedWindow);
+    expect(closed.data.total.closing).toBe(7);
+    await db.query('DELETE FROM egg_daily_sealed WHERE farm_code=$1 AND business_date=$2 AND scope_key=$3', [farm, affected, priorScope]);
+
+    // An unexpected nonzero availability makes the entire correction fail closed.
+    await db.query('UPDATE inv_batches SET qty_available=1 WHERE batch_no=$1', [tested]);
+    expect((await api.report(farm, affected)).data.attribution.farmCount).toBe(1);
+    await db.query('UPDATE inv_batches SET qty_available=0 WHERE batch_no=$1', [tested]);
+    // Another independent candidate is still surfaced, even after the approved evidence is removed.
+    await db.query(
+      "INSERT INTO production_cutover_scopes VALUES($1,$2,'CSJS-001','ACTIVE','2026-12-04')",
+      [company, warehouse],
+    );
+    result = (await api.report(farm, affected)).data;
+    const pending = await api.attributionDetail(farm, affected, result.asOf, result.attribution.version, 'farm');
+    expect(pending.data.rows).toEqual([expect.objectContaining({ batch: 'legitimate-ms', candidateCount: 2 })]);
+    expect(await db.query('SELECT quantity::int FROM egg_daily_events WHERE batch_no=$1 AND kind=\'PHYSICAL\' ORDER BY id', [tested]))
+      .toEqual([{ quantity: 5 }, { quantity: -5 }]);
+    expect(await db.query('SELECT id::int FROM inv_ledger WHERE batch_no=$1', [tested]))
+      .toEqual([{ id: sources[0].inboundLedgerId }]);
   });
 });

@@ -13,6 +13,11 @@ import { BackgroundTaskService } from '../background-control/background-task.ser
 import { OrgOwnershipService } from '../org/services/org-ownership.service';
 import type { DataScopeContext } from '../org/services/data-scope.service';
 import {
+  eggDailyWarehouseCandidates,
+  verifyCsjsCustodyCorrection,
+  type EggDailyCustodyCorrection,
+} from './egg-daily-custody';
+import {
   buildEggDay,
   EggDayColumn,
   EggDayFact,
@@ -21,6 +26,7 @@ import {
 } from './egg-daily-report';
 
 type ReportColumn = ReturnType<typeof buildEggDay>['columns'][number];
+const custodyChangedDuringRead = Symbol('custodyChangedDuringRead');
 
 interface Farm {
   code: string;
@@ -29,6 +35,13 @@ interface Farm {
   warehouses: string[];
   complete: boolean;
 }
+
+function sealScope(farm: Farm) {
+  return createHash('sha256')
+    .update(JSON.stringify([farm.company, farm.complete, farm.warehouses]))
+    .digest('hex');
+}
+
 @Injectable()
 export class EggDailyService {
   private readonly logger = new Logger(EggDailyService.name);
@@ -57,7 +70,7 @@ export class EggDailyService {
     }
   }
 
-  private async farms(m: EntityManager): Promise<Farm[]> {
+  private async farms(m: EntityManager, correction?: EggDailyCustodyCorrection | null): Promise<Farm[]> {
     const s = this.cls.get<DataScopeContext>('dataScope');
     if (!s) throw new ForbiddenException('缺少库存查看范围');
     const identities = await new OrgOwnershipService(
@@ -75,6 +88,7 @@ export class EggDailyService {
       WITH custody AS (
         SELECT * FROM egg_daily_farm_warehouses
         UNION SELECT DISTINCT company_code,warehouse_code,farm_code FROM egg_daily_events WHERE farm_code IS NOT NULL
+        UNION SELECT $4::text,$5::text,$6::text WHERE $6::text IS NOT NULL
       )
       SELECT f."farmCode" AS code,f."farmName" AS name,f."companyCode" AS company,
         coalesce(array_agg(DISTINCT w.warehouse_code ORDER BY w.warehouse_code)
@@ -83,19 +97,20 @@ export class EggDailyService {
       FROM jsonb_to_recordset($2::jsonb) AS f("farmCode" text,"farmName" text,"companyCode" text)
       LEFT JOIN custody w ON w.company_code=f."companyCode" AND w.farm_code=f."farmCode"
       GROUP BY f."farmCode",f."farmName",f."companyCode" ORDER BY f."farmCode"`,
-      [s.isGlobal, JSON.stringify(identities), s.allowedWarehouseCodes ?? []],
+      [s.isGlobal, JSON.stringify(identities), s.allowedWarehouseCodes ?? [],
+        correction?.company ?? null, correction?.warehouse ?? null, correction?.farm ?? null],
     );
     return rows.filter((f: Farm) => s.isGlobal || f.warehouses.length > 0);
   }
   async options() {
-    const farms = await this.farms(this.db.manager);
-    const [{ now }] = await this.db.query('SELECT clock_timestamp() AS now');
-    return {
-      data: {
-        today: laoInventoryDay(now),
-        farms: farms.map((f) => ({ code: f.code, name: f.name })),
-      },
-    };
+    return this.db.transaction('REPEATABLE READ', async (m) => {
+      await m.query('SET TRANSACTION READ ONLY');
+      const [{ now }] = await m.query('SELECT clock_timestamp() AS now');
+      const today = laoInventoryDay(now);
+      const correction = await verifyCsjsCustodyCorrection(m, this.cls.get('dataScope'), today);
+      const farms = await this.farms(m, correction);
+      return { data: { today, farms: farms.map((f) => ({ code: f.code, name: f.name })) } };
+    });
   }
   private async grades(m: EntityManager, f: Farm, date: string, asOf: Date) {
     const rows: Array<{
@@ -168,11 +183,14 @@ export class EggDailyService {
     farm: Farm,
     date: string,
     asOf: Date,
+    correction: EggDailyCustodyCorrection | null,
   ) {
     const window = eggDayWindow(date)!;
     const s = this.cls.get<DataScopeContext>('dataScope')!;
     return (await m.query(
-      `WITH event_times AS MATERIALIZED (
+      `WITH retired_intakes AS (
+        SELECT $1::text AS company_code,$8::text AS warehouse_code,unnest($10::text[]) AS batch_no
+      ), event_times AS MATERIALIZED (
         SELECT e.id,e.company_code,e.warehouse_code,e.batch_no,e.unit,e.kind,e.quantity,e.transaction_ref,e.reference,
           coalesce(c.committed_at,CASE WHEN e.commit_ref IS NOT NULL AND current_setting('track_commit_timestamp')='on'
             THEN pg_xact_commit_timestamp(e.commit_ref::xid) END,e.recorded_at) AS effective_at
@@ -180,29 +198,15 @@ export class EggDailyService {
         LEFT JOIN egg_daily_commits c ON c.transaction_ref=e.commit_ref
         LEFT JOIN egg_daily_farm_warehouses w ON w.company_code=e.company_code AND w.warehouse_code=e.warehouse_code
         WHERE e.company_code=$1 AND ($6 OR e.warehouse_code=ANY($3::text[]))
-          AND e.farm_code IS NULL AND w.farm_code IS NULL AND e.kind IN ('BASE','PHYSICAL') AND e.quantity<>0
+          AND e.farm_code IS NULL AND coalesce(CASE WHEN e.warehouse_code=$8 THEN $9::text END,w.farm_code) IS NULL
+          AND (e.warehouse_code IS DISTINCT FROM $8 OR NOT (e.batch_no=ANY($10::text[])))
+          AND e.kind IN ('BASE','PHYSICAL') AND e.quantity<>0
       ), ev AS (
         SELECT * FROM event_times WHERE effective_at<$4
       ), eligible_warehouses AS (
         SELECT DISTINCT e.company_code,e.warehouse_code FROM ev e
       ), candidates AS (
-        SELECT w.company_code,w.warehouse_code,f.farm_code FROM wms_warehouses w
-          JOIN ${OrgOwnershipService.FARM_TABLE} f ON f.company_code=w.company_code AND ${OrgOwnershipService.FARM_SITE_SQL}=w.site_code
-          JOIN eligible_warehouses ew ON ew.company_code=w.company_code AND ew.warehouse_code=w.warehouse_code
-          WHERE w.company_code=$1 AND nullif(w.site_code,'') IS NOT NULL AND w.domain='OPERATIONAL'
-        UNION
-        SELECT w.company_code,w.warehouse_code,h.farm_code FROM wms_warehouses w
-          JOIN production_cutover_scopes p ON p.company_code=w.company_code AND p.warehouse_code=w.warehouse_code AND p.state<>'DRAFT'
-          JOIN eligible_warehouses ew ON ew.company_code=w.company_code AND ew.warehouse_code=w.warehouse_code
-          JOIN brd_houses h ON h.house_code=p.house_code WHERE w.company_code=$1 AND w.domain='OPERATIONAL'
-        UNION
-        SELECT w.company_code,w.warehouse_code,h.farm_code FROM wms_warehouses w
-          JOIN inv_batches b ON b.company_code=w.company_code AND b.warehouse_code=w.warehouse_code AND b.source_type='TEMP_PRODUCTION'
-          JOIN eligible_warehouses ew ON ew.company_code=w.company_code AND ew.warehouse_code=w.warehouse_code
-          JOIN brd_houses h ON b.collection_batch_ref='HOUSE-'||h.house_code OR b.source_profile_snapshot->0->>'houseCode'=h.house_code
-          WHERE w.company_code=$1 AND w.domain='OPERATIONAL' AND w.type='EGG_FARM' AND EXISTS (
-            SELECT 1 FROM inv_ledger l WHERE l.batch_no=b.batch_no AND l.company_code=b.company_code
-              AND l.ref_no=b.source_no AND l.change_type='TEMP_PRODUCTION_INBOUND' AND l.qty_change>0)
+        ${eggDailyWarehouseCandidates}
       ), candidate_counts AS (
         SELECT c.company_code,c.warehouse_code,count(DISTINCT c.farm_code)::int AS candidate_count,
           bool_or(c.farm_code=$2) AS selected_candidate
@@ -248,7 +252,8 @@ export class EggDailyService {
       ) intake_ref ON true
       WHERE (c.balance::numeric<>0 OR c.activity)
       ORDER BY c.warehouse_code,c.batch_no,c.unit NULLS FIRST`,
-      [farm.company, farm.code, s.allowedWarehouseCodes ?? [], asOf, window.start, s.isGlobal, farm.warehouses],
+      [farm.company, farm.code, s.allowedWarehouseCodes ?? [], asOf, window.start, s.isGlobal, farm.warehouses,
+        correction?.warehouse ?? null, correction?.farm ?? null, correction?.retired ?? []],
     )) as Array<{
       warehouse: string | null; batch: string; unit: string | null; opening: string;
       change: string; balance: string; activity: boolean;
@@ -262,8 +267,9 @@ export class EggDailyService {
     farm: Farm,
     date: string,
     asOf: Date,
+    correction: EggDailyCustodyCorrection | null,
   ) {
-    const allRows = await this.attributionRows(m, farm, date, asOf);
+    const allRows = await this.attributionRows(m, farm, date, asOf, correction);
     const farmRows = allRows.filter((row) => row.selectedFarm).map(({ selectedFarm: _, ...row }) => row);
     const companyRows = allRows.filter((row) => !row.selectedFarm).map(({ selectedFarm: _, ...row }) => row);
     const version = createHash('sha256').update(JSON.stringify([
@@ -284,13 +290,14 @@ export class EggDailyService {
       !/^\d{1,8}$/.test(offsetText) || !/^[a-f0-9]{64}$/.test(version)) {
       throw new BadRequestException('明细参数无效');
     }
-    return this.db.transaction(async (m) => {
+    return this.db.transaction('REPEATABLE READ', async (m) => {
       await m.query('SET TRANSACTION READ ONLY');
-      const farm = (await this.farms(m)).find((f) => f.code === farmCode);
+      const correction = await verifyCsjsCustodyCorrection(m, this.cls.get('dataScope'), date);
+      const farm = (await this.farms(m, correction)).find((f) => f.code === farmCode);
       if (!farm) throw new ForbiddenException('无该鸡场库存查看范围');
       const [{ now }] = await m.query('SELECT clock_timestamp() AS now');
       if (asOf > now || date > laoInventoryDay(now)) throw new BadRequestException('不可查询未来时点');
-      const result = await this.attribution(m, farm, date, asOf);
+      const result = await this.attribution(m, farm, date, asOf, correction?.company === farm.company ? correction : null);
       if (result.version !== version) throw new ConflictException('日报数据已更新，请刷新日报');
       const rows = scope === 'farm' ? result.farmRows : result.companyRows;
       const offset = Number(offsetText);
@@ -349,12 +356,35 @@ export class EggDailyService {
     const window = eggDayWindow(date);
     if (!window || !farmCode || farmCode.length > 100)
       throw new BadRequestException('请选择有效鸡场和日期');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await this.readWithCustody(farmCode, date, window);
+      } catch (error) {
+        if (error !== custodyChangedDuringRead) throw error;
+      }
+    }
+    throw new ConflictException('日报数据已更新，请刷新日报');
+  }
+
+  private async readWithCustody(farmCode: string, date: string, window: NonNullable<ReturnType<typeof eggDayWindow>>) {
     return this.db.transaction(async (m) => {
-      const farm = (await this.farms(m)).find((f) => f.code === farmCode);
+      const dataScope = this.cls.get<DataScopeContext>('dataScope');
+      const verified = await verifyCsjsCustodyCorrection(m, dataScope, date);
+      const farm = (await this.farms(m, verified)).find((f) => f.code === farmCode);
       if (!farm) throw new ForbiddenException('无该鸡场库存查看范围');
-      const scope = createHash('sha256')
-        .update(JSON.stringify([farm.company, farm.complete, farm.warehouses]))
-        .digest('hex');
+      const correction = verified?.company === farm.company ? verified : null;
+      const scope = sealScope(farm);
+      // Preserve the cutoff lock's READ COMMITTED behavior for postings finishing during closure.
+      const verifySameCustody = async () => {
+        const current = await verifyCsjsCustodyCorrection(m, dataScope, date);
+        const currentCorrection = current?.company === farm.company ? current : null;
+        if (JSON.stringify(correction) !== JSON.stringify(currentCorrection))
+          throw custodyChangedDuringRead;
+        if (currentCorrection?.farm === farmCode) {
+          const currentFarm = (await this.farms(m, currentCorrection)).find((item) => item.code === farmCode);
+          if (!currentFarm || sealScope(currentFarm) !== scope) throw custodyChangedDuringRead;
+        }
+      };
       const [{ now }]: Array<{ now: Date }> = await m.query(
         'SELECT clock_timestamp() AS now',
       );
@@ -362,12 +392,19 @@ export class EggDailyService {
         throw new BadRequestException('不可查询未来营业日');
       const closed = now >= window.end;
       if (closed) {
+        // Preserve the sealed report for any previously authorized view, even if custody expands its scope.
+        const priorFarm = correction?.farm === farm.code
+          ? (await this.farms(m)).find((item) => item.code === farm.code)
+          : undefined;
+        const priorScope = priorFarm ? sealScope(priorFarm) : scope;
         const [saved] = await m.query(
-          'SELECT report FROM egg_daily_sealed WHERE farm_code=$1 AND business_date=$2 AND scope_key=$3',
-          [farm.code, date, scope],
+          `SELECT report FROM egg_daily_sealed WHERE farm_code=$1 AND business_date=$2 AND scope_key=ANY($3::text[])
+           ORDER BY array_position($3::text[],scope_key) LIMIT 1`,
+          [farm.code, date, [priorScope, scope]],
         );
         if (saved) {
-          const diagnostics = await this.attribution(m, farm, date, window.end);
+          const diagnostics = await this.attribution(m, farm, date, window.end, correction);
+          await verifySameCustody();
           return {
             data: {
               ...saved.report,
@@ -402,7 +439,9 @@ export class EggDailyService {
             THEN 'UNMATCHED_PRODUCTION_ENTRY' ELSE e.movement END AS report_type
           FROM egg_daily_events e JOIN egg_daily_batches b USING(batch_no)
           LEFT JOIN egg_daily_commits c ON c.transaction_ref=e.commit_ref LEFT JOIN egg_daily_farm_warehouses w ON w.company_code=e.company_code AND w.warehouse_code=e.warehouse_code
-          WHERE e.company_code=$1 AND coalesce(e.farm_code,w.farm_code)=$2 AND e.warehouse_code=ANY($3::text[]) AND coalesce(c.committed_at,e.recorded_at)<$5
+          WHERE e.company_code=$1 AND coalesce(e.farm_code,CASE WHEN e.warehouse_code=$6 THEN $7::text END,w.farm_code)=$2
+            AND e.warehouse_code=ANY($3::text[]) AND coalesce(c.committed_at,e.recorded_at)<$5
+            AND (e.warehouse_code IS DISTINCT FROM $6 OR NOT (e.batch_no=ANY($8::text[])))
         ), activity AS (
           SELECT e.batch_no,e.warehouse_code,e.unit,bool_or(e.uncertain) AS uncertain,'opening' AS tx,'' AS at,sum(e.quantity) AS opening,0::numeric AS physical,'[]'::jsonb AS movements
           FROM events e WHERE (e.recorded_at<$4 OR e.kind='BASE') AND e.kind IN ('BASE','PHYSICAL')
@@ -416,22 +455,27 @@ export class EggDailyService {
         ) SELECT b.grade,b.shell,b.batch_no AS batch,a.warehouse_code AS warehouse,b.egg_date::text AS "eggDate",
           a.unit,a.uncertain,a.tx AS transaction,a.at,a.opening::text,a.physical::text,a.movements
           FROM activity a JOIN egg_daily_batches b USING(batch_no) ORDER BY b.batch_no,a.warehouse_code,a.at,a.tx`,
-        [farm.company, farm.code, farm.warehouses, window.start, asOf],
+        [farm.company, farm.code, farm.warehouses, window.start, asOf,
+          correction?.warehouse ?? null, correction?.farm ?? null, correction?.retired ?? []],
       );
-      const diagnostics = await this.attribution(m, farm, date, asOf);
+      const diagnostics = await this.attribution(m, farm, date, asOf, correction);
       const [custody] = closed
         ? [{ changed: false }]
         : await m.query(
             `SELECT EXISTS(
               SELECT 1 FROM egg_daily_events e LEFT JOIN egg_daily_farm_warehouses w USING(company_code,warehouse_code)
               LEFT JOIN egg_daily_commits c ON c.transaction_ref=e.commit_ref
+              CROSS JOIN LATERAL (SELECT coalesce(CASE WHEN e.warehouse_code=$5 THEN $6::text END,w.farm_code) AS farm_code) mapped
               WHERE e.company_code=$1 AND e.warehouse_code=ANY($2::text[]) AND e.farm_code IS NOT NULL
-                AND (e.farm_code=$3 OR w.farm_code=$3) AND e.farm_code IS DISTINCT FROM w.farm_code
+                AND (e.farm_code=$3 OR mapped.farm_code=$3) AND e.farm_code IS DISTINCT FROM mapped.farm_code
+                AND (e.warehouse_code IS DISTINCT FROM $5 OR NOT (e.batch_no=ANY($7::text[])))
                 AND e.kind IN ('BASE','PHYSICAL') AND coalesce(c.committed_at,e.recorded_at)<$4
               GROUP BY e.warehouse_code,e.batch_no,e.farm_code HAVING sum(e.quantity)>0
             ) AS changed`,
-            [farm.company, farm.warehouses, farm.code, asOf],
+            [farm.company, farm.warehouses, farm.code, asOf,
+              correction?.warehouse ?? null, correction?.farm ?? null, correction?.retired ?? []],
           );
+      await verifySameCustody();
       const result = buildEggDay(date, config.columns, facts);
       if (config.uncertain || facts.some((f) => f.uncertain))
         result.issues.push(
