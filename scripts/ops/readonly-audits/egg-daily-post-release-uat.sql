@@ -27,9 +27,10 @@ WITH farms(company_code, farm_code) AS (
 )
 SELECT 'EGG_DAILY_CUTOFF_SAMPLE' AS evidence, f.farm_code, s.side,
   CASE WHEN n.committed_at IS NULL THEN 'NO_COMMIT_SAMPLE' ELSE 'ACTUAL_COMMIT' END AS status,
-  n.committed_at AT TIME ZONE 'Asia/Vientiane' AS committed_lao,
   (n.committed_at AT TIME ZONE 'Asia/Vientiane' + interval '4 hours')::date AS business_date,
-  n.warehouse_code, n.batch_no, n.quantity, n.unit, source.ref_no
+  ABS(EXTRACT(EPOCH FROM n.committed_at - n.cutoff_at)) < 60 AS within_one_minute,
+  n.committed_at = n.cutoff_at AS exactly_at_cutoff,
+  source.ref_no IS NOT NULL AS ledger_reference_present
 FROM farms f CROSS JOIN (VALUES ('BEFORE'), ('AFTER')) AS s(side)
 LEFT JOIN nearest n USING (farm_code, side)
 LEFT JOIN LATERAL (

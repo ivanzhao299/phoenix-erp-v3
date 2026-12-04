@@ -15,7 +15,8 @@
           "code": "LPH_MENGSAI"
         }
       }
-    ]
+    ],
+    "redactEvidence": true
   },
   {
     "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-AGRI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-AGRI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
@@ -31,7 +32,8 @@
       "attribution.companyCount",
       "start",
       "end"
-    ]
+    ],
+    "redactEvidence": true
   },
   {
     "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-AGRI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-AGRI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
@@ -41,7 +43,8 @@
     "origin": "web",
     "name": "mengsai-foreign-report-denied",
     "path": "/api/inventory/egg-daily?farmCode=FARM-DP&date=2026-12-04",
-    "expectedStatus": 403
+    "expectedStatus": 403,
+    "redactEvidence": true
   },
   {
     "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-AGRI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-AGRI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
@@ -51,7 +54,8 @@
     "origin": "web",
     "name": "mengsai-foreign-attribution-denied",
     "path": "/api/inventory/egg-daily/attribution?farmCode=FARM-DP&date=2026-12-04&asOf=2026-12-04T03%3A00%3A00.000Z&version=0000000000000000000000000000000000000000000000000000000000000000&scope=farm",
-    "expectedStatus": 403
+    "expectedStatus": 403,
+    "redactEvidence": true
   },
   {
     "name": "mengsai-dirty-opening-closing-parity",
@@ -84,7 +88,8 @@
           "closing"
         ]
       }
-    ]
+    ],
+    "redactEvidence": true
   },
   {
     "name": "mengsai-broken-opening-closing-parity",
@@ -117,7 +122,8 @@
           "closing"
         ]
       }
-    ]
+    ],
+    "redactEvidence": true
   },
   {
     "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-XINGCHI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-XINGCHI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
@@ -135,7 +141,8 @@
           "code": "FARM-DP"
         }
       }
-    ]
+    ],
+    "redactEvidence": true
   },
   {
     "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-XINGCHI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-XINGCHI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
@@ -151,7 +158,8 @@
       "attribution.companyCount",
       "start",
       "end"
-    ]
+    ],
+    "redactEvidence": true
   },
   {
     "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-XINGCHI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-XINGCHI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
@@ -161,7 +169,8 @@
     "origin": "web",
     "name": "dongpeng-foreign-report-denied",
     "path": "/api/inventory/egg-daily?farmCode=LPH_MENGSAI&date=2026-12-04",
-    "expectedStatus": 403
+    "expectedStatus": 403,
+    "redactEvidence": true
   },
   {
     "usernameSql": "WITH RECURSIVE active_orgs AS ( SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o WHERE o.status='ACTIVE' AND o.parent_id IS NULL UNION SELECT o.id,o.company_code,o.org_type,o.site_code,o.org_code FROM sys_organizations o JOIN active_orgs a ON a.id=o.parent_id WHERE o.status='ACTIVE' ) SELECT u.username FROM sys_user u WHERE u.status=1 AND u.username<>'admin' AND EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND o.company_code='COMP-LAO-XINGCHI' AND o.org_type='COMPANY' ) AND NOT EXISTS ( SELECT 1 FROM sys_user_orgs g JOIN active_orgs o ON o.id=g.org_id WHERE g.user_id=u.user_id AND (o.company_code IS DISTINCT FROM 'COMP-LAO-XINGCHI' OR o.org_type IN ('GROUP','BU','SITE') OR NULLIF(o.site_code,'') IS NOT NULL OR g.data_scope_level IN ('GROUP','REGION')) ) AND EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) JOIN sys_role_menu_permission p USING(role_id) JOIN sys_menu m USING(menu_id) WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND r.status='ACTIVE' AND m.menu_code='MENU_WMS_VIEW' AND (position('V' in p.perm_codes)>0 OR p.perm_codes='*') ) AND NOT EXISTS ( SELECT 1 FROM sys_user_role ur JOIN sys_role r USING(role_id) LEFT JOIN sys_data_scopes s ON s.role_code=r.role_code AND s.enabled AND s.module_code='MENU_WMS_VIEW' WHERE ur.user_id=u.user_id AND coalesce(ur.is_visible,true) AND (r.role_code='ROLE_ADMIN' OR s.scope_type IN ('GROUP','REGION')) ) ORDER BY u.user_id LIMIT 1",
@@ -171,7 +180,8 @@
     "origin": "web",
     "name": "dongpeng-foreign-attribution-denied",
     "path": "/api/inventory/egg-daily/attribution?farmCode=LPH_MENGSAI&date=2026-12-04&asOf=2026-12-04T03%3A00%3A00.000Z&version=0000000000000000000000000000000000000000000000000000000000000000&scope=farm",
-    "expectedStatus": 403
+    "expectedStatus": 403,
+    "redactEvidence": true
   },
   {
     "name": "dongpeng-dirty-opening-closing-parity",
@@ -204,7 +214,8 @@
           "closing"
         ]
       }
-    ]
+    ],
+    "redactEvidence": true
   },
   {
     "name": "dongpeng-broken-opening-closing-parity",
@@ -237,6 +248,7 @@
           "closing"
         ]
       }
-    ]
+    ],
+    "redactEvidence": true
   }
 ]

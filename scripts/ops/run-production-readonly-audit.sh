@@ -70,6 +70,7 @@ fi
 # SQL-only audits must not parse docker-compose.yml: compose requires JWT_SECRET even
 # though neither PostgreSQL nor the read-only SQL path needs the API container.
 if [ -n "$http_path" ]; then
+  test "$checkout_revision" = "${EXPECTED_DEPLOY_SHA:?exact deployed SHA required}"
   api_revision="$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' phoenix-v3-api)"
   web_revision="$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' phoenix-v3-web)"
   test "$checkout_revision" = "$api_revision"
@@ -172,8 +173,14 @@ const getPath = (body, path) => path ? path.split('.').reduce((v, k) => v == nul
       if (!['GET','HEAD'].includes(method)) throw new Error(`${a.name}: forbidden method ${method}`);
       const username = a.usernameSql ? await scalar(a.usernameSql) : (a.username || 'admin');
       if (!username) { console.log(`SKIP ${a.name} reason=no-auth-sample`); continue; }
+      const actorEvidence = a.redactEvidence ? 'redacted' : username;
       if (!tokens.has(username)) {
-        const longSession = await auth.login(username, '', '127.0.0.1', { bypassPassword: true });
+        let longSession;
+        try { longSession = await auth.login(username, '', '127.0.0.1', { bypassPassword: true }); }
+        catch (error) {
+          if (a.redactEvidence) throw new Error(`${a.name}: selected audit account could not authenticate`);
+          throw error;
+        }
         const payload = jwt.decode(longSession.token);
         delete payload.iat;
         delete payload.exp;
@@ -202,7 +209,7 @@ const getPath = (body, path) => path ? path.split('.').reduce((v, k) => v == nul
       if (a.scopeMenu) {
         const payload = jwt.decode(tokens.get(username));
         const scope = await scopes.resolve(String(payload.userId), payload.roles || [], a.scopeMenu, payload.perms_version);
-        console.log(`SCOPE name=${a.name} username=${username} isGlobal=${Boolean(scope.isGlobal)} companies=${(scope.allowedCompanyCodes || []).length}`);
+        console.log(`SCOPE name=${a.name} username=${actorEvidence} isGlobal=${Boolean(scope.isGlobal)} companies=${(scope.allowedCompanyCodes || []).length}`);
       }
       let path = a.pathSql ? await scalar(a.pathSql) : a.path;
       if (a.scopeForeignOrder) {
@@ -303,12 +310,13 @@ const getPath = (body, path) => path ? path.split('.').reduce((v, k) => v == nul
         }
         for (const field of (a.sqlRowMatch.numericFields || [])) {
           if (Math.abs(Number(getPath(actualRow, field)) - Number(expectedRow[field])) > 0.0001) {
+            if (a.redactEvidence) throw new Error(`${a.name}: ${field} differs from SQL`);
             throw new Error(`${a.name}: ${field}=${getPath(actualRow, field)} SQL=${expectedRow[field]}`);
           }
         }
         console.log(`PASS SQL_ROW_MATCH name=${a.name} ${matcherKey}=${expectedRow[matcherKey]}`);
       }
-      console.log(`PASS HTTP name=${a.name} username=${username} method=${method} status=${response.status}${a.requiredArrays?.length ? ` arrays=${a.requiredArrays.join(',')}` : ''}${a.reportDataLength ? ` data.length=${dataRows?.length ?? 'not-array'}` : ''}${a.requiredNonEmptyFields?.length ? ` nonempty=${a.requiredNonEmptyFields.join(',')}` : ''}`);
+      console.log(`PASS HTTP name=${a.name} username=${actorEvidence} method=${method} status=${response.status}${a.requiredArrays?.length ? ` arrays=${a.requiredArrays.join(',')}` : ''}${a.reportDataLength ? ` data.length=${dataRows?.length ?? 'not-array'}` : ''}${a.requiredNonEmptyFields?.length ? ` nonempty=${a.requiredNonEmptyFields.join(',')}` : ''}`);
     }
   } finally { await app.close(); }
 })().catch(e => { console.error(`FAIL HTTP ${e.message}`); process.exit(1); });
