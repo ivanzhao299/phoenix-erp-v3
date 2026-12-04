@@ -1,4 +1,5 @@
 import { DataSource } from 'typeorm';
+import { createHash } from 'crypto';
 import { WarehouseDailyCloseCapture1795658600000 } from '../../database/migrations/1795658600000-WarehouseDailyCloseCapture';
 import { EggInventoryDaily1796130000000 } from '../../database/migrations/1796130000000-EggInventoryDaily';
 import { EggDailyService } from './egg-daily.service';
@@ -35,6 +36,26 @@ run('鸡场日报 · 隔离 PostgreSQL', () => {
         ],
       );
     });
+  }
+  async function addAttributionBatch(
+    batch: string,
+    warehouse: string,
+    events: Array<{ kind: string; qty: number; at: Date }>,
+  ) {
+    await db.query(
+      "INSERT INTO inv_batches(batch_no,company_code,warehouse_code,unit,qty,source_type,grade_code_std,variety_code,product_code,egg_date) VALUES($1,'C',$2,'枚',0,'TEMP_PRODUCTION','GRADE_1','EGG_RED','P',$3)",
+      [batch, warehouse, day],
+    );
+    await db.query(
+      "INSERT INTO egg_daily_batches(batch_no,company_code,warehouse_code,farm_code,grade,shell,egg_date,unit,receipt_house,production_ref) VALUES($1,'C',$2,NULL,'GRADE_1','RED',$3,'枚',NULL,'TEST')",
+      [batch, warehouse, day],
+    );
+    for (const [index, event] of events.entries()) {
+      await db.query(
+        "INSERT INTO egg_daily_events(batch_no,recorded_at,transaction_ref,kind,movement,quantity,reference,company_code,warehouse_code,farm_code,unit) VALUES($1,$2,$3,$4,'TEST',$5,'TEST','C',$6,NULL,'枚')",
+        [batch, event.at, `${batch}-${index}`, event.kind, event.qty, warehouse],
+      );
+    }
   }
   beforeAll(async () => {
     db = await new DataSource({
@@ -258,13 +279,15 @@ run('鸡场日报 · 隔离 PostgreSQL', () => {
     );
     await post('orphan', 5, 'TEMP_PRODUCTION_INBOUND', 'WX');
     const today = laoInventoryDay(new Date());
-    expect((await api.report('F', today)).data.issues.join(' ')).toContain(
-      '无唯一鸡场归属',
-    );
+    expect((await api.report('F', today)).data.attribution.companyCount).toBeGreaterThan(0);
     await db.query(
       "UPDATE wms_warehouses SET site_code='S2' WHERE warehouse_code='WX'",
     );
     expect((await api.report('F2', today)).data.total.closing).toBe(17);
+    expect((await api.report('F2', today)).data.attribution).toMatchObject({
+      farmCount: 0,
+      companyCount: 0,
+    });
     await db.query(
       "UPDATE wms_warehouses SET site_code='S' WHERE warehouse_code='WX'",
     );
@@ -415,6 +438,200 @@ run('鸡场日报 · 隔离 PostgreSQL', () => {
         "SELECT DISTINCT farm_code FROM egg_daily_events WHERE batch_no='orphan' ORDER BY farm_code",
       ),
     ).toEqual([{ farm_code: 'F2' }]);
+  });
+  it('归属诊断按 BASE + PHYSICAL 净余量和当日活动识别，忽略单独 LEDGER', async () => {
+    const today = (await api.options()).data.today;
+    const { start: dayStart } = eggDayWindow(today)!;
+    const beforeDay = new Date(+dayStart - 86400000);
+    await db.query(
+      "INSERT INTO wms_warehouses VALUES('C','UX','NO-SITE','OPERATIONAL','EGG_FARM')",
+    );
+    await addAttributionBatch('attr-base-only', 'UX', [
+      { kind: 'BASE', qty: 11, at: beforeDay },
+    ]);
+    await addAttributionBatch('attr-cross-day-offset', 'UX', [
+      { kind: 'BASE', qty: 13, at: beforeDay },
+      { kind: 'PHYSICAL', qty: -13, at: new Date(+dayStart - 1000) },
+    ]);
+    await addAttributionBatch('attr-same-day-zero', 'UX', [
+      { kind: 'PHYSICAL', qty: 9, at: new Date(+dayStart + 1000) },
+      { kind: 'PHYSICAL', qty: -9, at: new Date(+dayStart + 2000) },
+    ]);
+    await addAttributionBatch('attr-ledger-only', 'UX', [
+      { kind: 'LEDGER', qty: 4, at: new Date(+dayStart + 3000) },
+    ]);
+
+    const { data: report } = await api.report('F', today);
+    expect(report.attribution).toEqual(
+      expect.objectContaining({
+        farmCount: expect.any(Number),
+        companyCount: expect.any(Number),
+        version: expect.any(String),
+      }),
+    );
+    const result = await api.attributionDetail(
+      'F', today, report.asOf, report.attribution.version, 'company', '0',
+    );
+    expect(result.data.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ batch: 'attr-base-only', balance: '11' }),
+        expect.objectContaining({ batch: 'attr-same-day-zero', balance: '0', activity: true }),
+      ]),
+    );
+    expect(result.data.rows.map((row: { batch: string }) => row.batch)).not.toContain(
+      'attr-cross-day-offset',
+    );
+    expect(result.data.rows.map((row: { batch: string }) => row.batch)).not.toContain(
+      'attr-ledger-only',
+    );
+    expect(result.data.rows.map((row: { batch: string }) => row.batch)).not.toContain(
+      'egg',
+    );
+  });
+  it('归属诊断分开鸡场相关仓与公司其余可见仓，并对权限和版本做隔离', async () => {
+    const today = (await api.options()).data.today;
+    await db.query(
+      "INSERT INTO wms_warehouses VALUES('C','UX2','NO-SITE-2','OPERATIONAL','EGG_FARM')",
+    );
+    await addAttributionBatch('attr-company-only', 'UX2', [
+      { kind: 'BASE', qty: 6, at: new Date(+start - 86400000) },
+    ]);
+    const { data: report } = await api.report('F', today);
+    const company = await api.attributionDetail(
+      'F', today, report.asOf, report.attribution.version, 'company', '0',
+    );
+    expect(company.data.rows.map((row: { batch: string }) => row.batch)).toContain(
+      'attr-company-only',
+    );
+    ctx.allowedWarehouseCodes = [];
+    const globalEmptyScope = (await api.report('F', today)).data;
+    const globalRows = await api.attributionDetail(
+      'F', today, globalEmptyScope.asOf, globalEmptyScope.attribution.version, 'company', '0',
+    );
+    expect(globalRows.data.rows.map((row: { batch: string }) => row.batch)).toContain(
+      'attr-company-only',
+    );
+    ctx.allowedWarehouseCodes = ['W'];
+
+    await db.query(
+      "INSERT INTO wms_warehouses VALUES('C','UX3','NO-SITE-3','OPERATIONAL','EGG_FARM')",
+    );
+    for (const [batch, house] of [['attr-ambiguous-f', 'H'], ['attr-ambiguous-f2', 'H2']]) {
+      await db.query(
+        "INSERT INTO inv_batches(batch_no,company_code,warehouse_code,unit,qty,source_type,source_no,collection_batch_ref,grade_code_std,variety_code,product_code,egg_date) VALUES($1,'C','UX3','枚',0,'TEMP_PRODUCTION','TEST','HOUSE-'||$2,'GRADE_1','EGG_RED','P',$3)",
+        [batch, house, day],
+      );
+      await db.query(
+        "INSERT INTO inv_ledger(batch_no,qty_change,change_type,ref_no,company_code,warehouse_code,unit) VALUES($1,1,'TEMP_PRODUCTION_INBOUND','TEST','C','UX3','枚')",
+        [batch],
+      );
+    }
+    await addAttributionBatch('attr-ambiguous-row', 'UX3', [
+      { kind: 'BASE', qty: 3, at: new Date(+start - 86400000) },
+    ]);
+    const withAmbiguous = (await api.report('F', today)).data;
+    const farmRows = await api.attributionDetail(
+      'F', today, withAmbiguous.asOf, withAmbiguous.attribution.version, 'farm', '0',
+    );
+    expect(farmRows.data.rows).toContainEqual(
+      expect.objectContaining({
+        batch: 'attr-ambiguous-row',
+        reason: 'CONFLICTING_CANDIDATES',
+        candidateCount: 2,
+      }),
+    );
+
+    ctx.isGlobal = false;
+    ctx.allowedWarehouseCodes = ['W'];
+    try {
+      const scopedReport = (await api.report('F', today)).data;
+      const scopedCompany = await api.attributionDetail(
+        'F', today, scopedReport.asOf, scopedReport.attribution.version, 'company', '0',
+      );
+      expect(scopedCompany.data.rows.map((row: { batch: string }) => row.batch)).not.toContain(
+        'attr-company-only',
+      );
+      await expect(
+        api.attributionDetail('F2', today, scopedReport.asOf, scopedReport.attribution.version, 'company', '0'),
+      ).rejects.toThrow('无该鸡场');
+    } finally {
+      ctx.isGlobal = true;
+      ctx.allowedWarehouseCodes = ['W'];
+    }
+    await expect(
+      api.attributionDetail('F', today, report.asOf, '0'.repeat(64), 'company', '0'),
+    ).rejects.toThrow('日报数据已更新');
+    await expect(
+      api.attributionDetail('F', today, new Date(+new Date(report.asOf) - 1000).toISOString(), report.attribution.version, 'company', '0'),
+    ).rejects.toThrow('日报数据已更新');
+  });
+  it('读取旧封存日报时保留原数值并动态附加当前归属诊断', async () => {
+    const window = eggDayWindow(day)!;
+    const base = (await api.report('F', day)).data;
+    const farms = await (api as unknown as {
+      farms: (manager: DataSource['manager']) => Promise<Array<{
+        code: string; company: string; warehouses: string[]; complete: boolean;
+      }>>;
+    }).farms(db.manager);
+    const farm = farms.find((item) => item.code === 'F')!;
+    const scopeKey = createHash('sha256')
+      .update(JSON.stringify([farm.company, farm.complete, farm.warehouses]))
+      .digest('hex');
+    const oldSaved = {
+      ...base,
+      total: { ...base.total, closing: 777 },
+      attribution: undefined,
+      issues: (base.issues ?? []).filter((issue: string) => !issue.includes('尚无唯一鸡场归属')),
+    };
+    await db.query(
+      'INSERT INTO egg_daily_sealed(farm_code,business_date,scope_key,report) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(farm_code,business_date,scope_key) DO UPDATE SET report=EXCLUDED.report',
+      ['F', day, scopeKey, JSON.stringify(oldSaved)],
+    );
+    await db.query(
+      "INSERT INTO wms_warehouses VALUES('C','U-SEALED','NO-SEALED-SITE','OPERATIONAL','EGG_FARM')",
+    );
+    await addAttributionBatch('attr-after-seal', 'U-SEALED', [
+      { kind: 'BASE', qty: 8, at: new Date(+window.start - 1000) },
+    ]);
+    await db.query(
+      "UPDATE inv_batches SET collection_batch_ref='HOUSE-H' WHERE batch_no='attr-after-seal'",
+    );
+    await db.query(
+      "INSERT INTO inv_ledger(batch_no,qty_change,change_type,ref_no,company_code,warehouse_code,unit) VALUES('attr-after-seal',1,'TEMP_PRODUCTION_INBOUND','TEST','C','U-SEALED','枚')",
+    );
+    const reread = (await api.report('F', day)).data;
+    expect(reread.total.closing).toBe(777);
+    expect(reread.attribution.farmCount).toBeGreaterThan(0);
+    expect(reread.issues).toEqual(oldSaved.issues);
+  });
+  it('待核明细只读取得尚未缓存的提交时间，避免把当日实物变动算入期初', async () => {
+    const today = (await api.options()).data.today;
+    const window = eggDayWindow(today)!;
+    await db.query(
+      "INSERT INTO wms_warehouses VALUES('C','U-COMMIT','NO-COMMIT-SITE','OPERATIONAL','EGG_FARM')",
+    );
+    await addAttributionBatch('attr-uncached-commit', 'U-COMMIT', []);
+    const transaction = await db.transaction(async (m) => {
+      const [{ ref }] = await m.query('SELECT pg_current_xact_id()::text AS ref');
+      await m.query('INSERT INTO egg_daily_commits(transaction_ref) VALUES($1::xid8)', [ref]);
+      await m.query(
+        `INSERT INTO egg_daily_events(batch_no,recorded_at,transaction_ref,kind,movement,quantity,reference,
+          company_code,warehouse_code,farm_code,unit,commit_ref)
+         VALUES('attr-uncached-commit',$1,$2::text,'PHYSICAL','',4,'','C','U-COMMIT',NULL,'枚',$2::text::xid8)`,
+        [new Date(+window.start - 1000), ref],
+      );
+      return ref;
+    });
+    const report = (await api.report('F', today)).data;
+    await db.query('UPDATE egg_daily_commits SET committed_at=NULL WHERE transaction_ref=$1::xid8', [transaction]);
+    const detail = await api.attributionDetail(
+      'F', today, report.asOf, report.attribution.version, 'company', '0',
+    );
+    expect(detail.data.rows).toContainEqual(expect.objectContaining({
+      batch: 'attr-uncached-commit', opening: '0', change: '4', activity: true,
+    }));
+    const [stored] = await db.query('SELECT committed_at FROM egg_daily_commits WHERE transaction_ref=$1::xid8', [transaction]);
+    expect(stored.committed_at).toBeNull();
   });
   it('迁移 down 仅删除派生报表；up 从原流水重建', async () => {
     const runner = db.createQueryRunner();

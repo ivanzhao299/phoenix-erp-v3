@@ -87,3 +87,11 @@ PostgreSQL 集成脚本新建回环地址上的临时 PostgreSQL 18，仅操作�
 在隔离 PostgreSQL 18 上验证生产入库原服务、原单幂等、跨场隔离、同源调拨和其他商品排除、仓归属后补、部分仓零档、实物流出、预留、事务回滚、截止前后与迁移回退。两张样表逐列回算、次日冲销单列和折提结果写入单元测试。Web DOM 用例验证切场和带版本的批次钻取，Chromium 用例验证打印模式下表格可见、按钮隐藏。12 月 2 日独立验收通过 22 项自动化用例。包括 PostgreSQL 集成 14 项、统计规则 6 项、Web DOM 1 项和 Chromium 打印 1 项。全新 PostgreSQL 18 测试库也已通过仓库完整 SQL 与 TypeORM 迁移链。API 与 Web 均完成 TypeScript 检查及应用构建，新功能文件通过 ESLint。完整生产规模、真实打印机出纸和两场现场账号联调留给目标测试环境。
 
 代码入口可从[生产入库服务](../apps/api/src/modules/sales-v2/services/production-inbound.service.ts)、[正式分次入库服务](../apps/api/src/modules/sales-v2/services/production-inbound-documents.service.ts)、[报表迁移](../apps/api/src/database/migrations/1796130000000-EggInventoryDaily.ts)、[统计规则](../apps/api/src/modules/wms/egg-daily-report.ts)、[查询与权限](../apps/api/src/modules/wms/egg-daily.service.ts)、[报表页面](../apps/web/src/app/%28admin%29/warehouse/egg-daily/page.tsx)和[数据库验收脚本](../scripts/test-egg-daily-pg.sh)核对。
+
+## 6. 未归属实物诊断 · 2026-12-04
+
+日报区分本场相关待核与公司可见仓待归属。按公司、仓库、批次和原单位计算初始化期初与实物变动。净余量非零或当日发生实物变动时进入待核清单。日报小计继续只计入已归属的数量。待核条目可读取原单位、期初、当日变动、期末、候选数量和可核验的原单引用。打印保留两类待核摘要，隐藏交互和展开的批次明细。
+
+`GET /api/inventory/egg-daily/attribution` 接收 `farmCode`、`date`、`asOf`、诊断 `version`、`scope` 和 `offset`，每页 50 条。按日报同一时点复算并校验公司、鸡场和授权仓。已封存日报保留原数值和报表版本，诊断按当前账号动态附上。本场仍有待核批次时暂停新封存，公司级提示单列。
+
+截图时点的受控只读对照确认，孟赛的 29 个旧告警组中有 20 个余额已抵消，另有 369 个旧口径遗漏的期初组。按新口径保留 378 个非零余额组。冲突集中在 `LPH_MS_EGG_FARM`，仓库站点指向 `LPH_MENGSAI`，历史入库证据同时给出 `FARM-CS`。`FARM-CS` 的 19 个合格入库来源批次余额均为零，其中 18 个已登记专项更正。东鹏的归属待核组为 0。仓库级候选仍保留历史来源，需在独立核对原始入库、站点和历史仓场范围后再执行有证据的归属补正。 [受控只读对照](https://github.com/ivanzhao299/phoenix-erp-v3/actions/runs/47275181178)

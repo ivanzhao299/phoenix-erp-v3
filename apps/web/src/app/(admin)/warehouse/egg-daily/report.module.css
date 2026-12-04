@@ -66,6 +66,37 @@
 .details {
   margin-top: 1.5rem;
 }
+.attribution {
+  margin: 1rem 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border, #ccd2da);
+  border-left: 4px solid #d69a22;
+  border-radius: 0.35rem;
+}
+.attribution h3,
+.attribution p {
+  margin: 0.25rem 0 0.65rem;
+}
+.attributionActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0.5rem 0;
+}
+.attributionActions button {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border, #ccd2da);
+  border-radius: 0.35rem;
+  background: var(--bg-card, white);
+  color: inherit;
+}
+.attributionDetails {
+  margin-top: 0.75rem;
+}
+.attributionSummary {
+  display: none;
+}
 @media screen {
   .printRoot:global(.print-area) {
     display: block;
@@ -81,8 +112,13 @@
     color: #111;
   }
   .controls,
-  .details {
+  .details,
+  .attributionActions,
+  .attributionDetails {
     display: none;
+  }
+  .attributionSummary {
+    display: block;
   }
   .page {
     padding: 0;

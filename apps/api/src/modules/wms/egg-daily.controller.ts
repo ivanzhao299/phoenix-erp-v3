@@ -21,6 +21,16 @@ export class EggDailyController {
   ) {
     return this.reports.details(farm, date, version, key, metric, offset);
   }
+  @Get('attribution') attribution(
+    @Query('farmCode') farm: string,
+    @Query('date') date: string,
+    @Query('asOf') asOf: string,
+    @Query('version') version: string,
+    @Query('scope') scope: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.reports.attributionDetail(farm, date, asOf, version, scope, offset);
+  }
   @Get() report(@Query('farmCode') farm: string, @Query('date') date: string) {
     return this.reports.report(farm, date);
   }

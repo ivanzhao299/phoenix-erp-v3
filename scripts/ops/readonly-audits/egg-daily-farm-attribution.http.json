@@ -1,0 +1,16 @@
+[
+  {
+    "name": "egg-daily-mengsai-visible-through-web",
+    "origin": "web",
+    "path": "/api/inventory/egg-daily?farmCode=LPH_MENGSAI&date=2026-12-04",
+    "requiredArrays": ["columns", "issues"],
+    "requiredFields": ["total.closing", "start", "end", "asOf", "attribution.farmCount", "attribution.companyCount", "attribution.version"]
+  },
+  {
+    "name": "egg-daily-dongpeng-visible-through-web",
+    "origin": "web",
+    "path": "/api/inventory/egg-daily?farmCode=FARM-DP&date=2026-12-04",
+    "requiredArrays": ["columns", "issues"],
+    "requiredFields": ["total.closing", "start", "end", "asOf", "attribution.farmCount", "attribution.companyCount", "attribution.version"]
+  }
+]
