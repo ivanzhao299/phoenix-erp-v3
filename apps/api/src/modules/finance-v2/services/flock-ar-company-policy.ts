@@ -10,7 +10,17 @@ export interface FlockArCompanyPolicy {
 
 // Null keeps the existing entry point available during the read-only rollout.
 // An empty array in the write phase rejects all new dedicated receivables.
-export const flockArCompanyPolicies: readonly FlockArCompanyPolicy[] | null = null;
+export const flockArCompanyPolicies: readonly FlockArCompanyPolicy[] | null = [
+  {
+    companyCode: 'COMP-LAO-AGRI',
+    functionalCurrency: 'CNY',
+    from: '2026-12-04',
+    through: '2027-12-31',
+    directSale: true,
+    enabled: true,
+    approvalReference: 'Issue #665 · 2026-12-04 孟赛财务书面确认（由发起人转述），批准岗位：公司总裁',
+  },
+];
 
 export function findFlockArCompanyPolicy(
   policies: readonly FlockArCompanyPolicy[] | null,

@@ -34,11 +34,16 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     const migration=db.createQueryRunner();
     try { await new RestoreFinanceSourceTypeChecks1787304000000().up(migration); } finally { await migration.release(); }
     await db.query(`CREATE TABLE brd_flock_documents(id text PRIMARY KEY,company_code text,kind text,status text,business_date date);
-      CREATE TABLE brd_flock_sales_settlements(document_id text PRIMARY KEY,company_code text,customer_code text,currency_code text,amount numeric(18,2),receipt_reference text);
+      CREATE TABLE brd_flock_sales_settlements(document_id text PRIMARY KEY,company_code text,customer_code text,currency_code text,amount numeric(18,2),receipt_reference text,held_id text,quantity integer,unit_price numeric(18,6));
       CREATE TABLE sal_customers(customer_no text,company_code text,customer_name text);
+      CREATE TABLE sys_organizations(org_code text,org_type text,status text);
+      CREATE TABLE sys_dict(dict_type text,dict_code text,status text);
+      INSERT INTO sys_organizations VALUES('CA','COMPANY','ACTIVE'),
+        ('COMP-LAO-AGRI','COMPANY','ACTIVE'),('CB','COMPANY','ACTIVE');
+      INSERT INTO sys_dict VALUES('SYS_CURRENCY','LAK','ACTIVE'),('SYS_CURRENCY','CNY','ACTIVE');
       INSERT INTO sal_customers VALUES('K','CA','Fixture customer');
       INSERT INTO brd_flock_documents VALUES('${delivery}','CA','SELL_HELD','POSTED','2026-11-16');
-      INSERT INTO brd_flock_sales_settlements VALUES('${delivery}','CA','K','LAK',100.00,'SIGNED-FLOCK-1');
+      INSERT INTO brd_flock_sales_settlements(document_id,company_code,customer_code,currency_code,amount,receipt_reference) VALUES('${delivery}','CA','K','LAK',100.00,'SIGNED-FLOCK-1');
       INSERT INTO fin_cash_accounts(account_code,account_name,company_code,currency_code) VALUES
         ('CA-LAK','Local fixture','CA','LAK'),('CA-CNY','Wrong currency','CA','CNY'),('OTHER-LAK','Fixture other','CA','LAK')`);
     const cls={get:(key:string)=>key==='user'?{userId:'1'}:{allowedCompanyCodes:companies,scopeLevel,isGlobal:false}} as unknown as ClsService;
@@ -53,7 +58,10 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
   });
   afterAll(async()=>{ if (db?.isInitialized) { await db.query('DROP SCHEMA ' + schema + ' CASCADE'); await db.destroy(); } });
 
+  afterEach(() => jest.restoreAllMocks());
+
   it('links one receivable, recognizes two cash-backed receipts and restores cash and AR upon one controlled reversal',async()=>{
+    jest.replaceProperty(companyPolicy, 'flockArCompanyPolicies', null);
     const before=await db.query('SELECT * FROM brd_flock_sales_settlements');
     expect((await invoices.flockSettlement(delivery)).collection_status).toBe('PENDING_FINANCE');
     const [invoice,replay]=await Promise.all([invoices.flockSettlement(delivery,true),invoices.flockSettlement(delivery,true)]);
@@ -104,10 +112,11 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     await expect(receipts.reverseFlockReceipt(String(final.id),'Other scope')).rejects.toThrow('无权');
   });
   it('keeps exact original and base amounts through large receipts, account rebuild and reversal',async()=>{
+    jest.replaceProperty(companyPolicy, 'flockArCompanyPolicies', null);
     companies=['CA'];scopeLevel='COMPANY';
     const id=randomUUID();
     await db.query("INSERT INTO brd_flock_documents VALUES($1,'CA','SELL_HELD','POSTED','2026-11-16')",[id]);
-    await db.query("INSERT INTO brd_flock_sales_settlements VALUES($1,'CA','K','LAK',35184372088832.23,'SIGNED-FLOCK-PRECISION')",[id]);
+    await db.query("INSERT INTO brd_flock_sales_settlements(document_id,company_code,customer_code,currency_code,amount,receipt_reference) VALUES($1,'CA','K','LAK',35184372088832.23,'SIGNED-FLOCK-PRECISION')",[id]);
     const invoice=await invoices.flockSettlement(id,true);
     const receipt=await receipts.create({companyCode:'CA',customerCode:'K',customerName:'Fixture customer',
       amountOriginal:35184372088832.02,receiptDate:'2026-11-18',currencyCode:'LAK',baseCurrency:'LAK',
@@ -132,14 +141,10 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
   });
 
   it('reads signed facts, gates both POST paths in the pilot phase and preserves a linked receivable', async () => {
+    jest.replaceProperty(companyPolicy, 'flockArCompanyPolicies', null);
     companies = ['CA'];
     scopeLevel = 'COMPANY';
-    await db.query(`ALTER TABLE brd_flock_sales_settlements
-      ADD COLUMN held_id text, ADD COLUMN quantity integer, ADD COLUMN unit_price numeric(18,6);
-      CREATE TABLE sys_organizations(org_code text,org_type text,status text);
-      CREATE TABLE sys_dict(dict_type text,dict_code text,status text);
-      INSERT INTO sys_organizations VALUES('CA','COMPANY','ACTIVE');
-      INSERT INTO sys_dict VALUES('SYS_CURRENCY','LAK','ACTIVE');`);
+
     const id = randomUUID();
     const mismatch = randomUUID();
     for (const [doc, currency] of [[id, 'LAK'], [mismatch, 'USD']]) {
@@ -181,6 +186,52 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     } finally {
       activation.restore();
     }
+  });
+
+  it('applies the approved Mengsai trial to new and legacy entries', async () => {
+    const company = 'COMP-LAO-AGRI';
+    companies = [company, 'CB'];
+    scopeLevel = 'COMPANY';
+    const makeDelivery = async (owner: string, date: string, currency: string) => {
+      const id = randomUUID();
+      await db.query("INSERT INTO brd_flock_documents VALUES($1,$2,'SELL_HELD','POSTED',$3)", [id, owner, date]);
+      await db.query("INSERT INTO brd_flock_sales_settlements VALUES($1,$2,'K',$3,3000,$1,'held-pilot',300,10)",
+        [id, owner, currency]);
+      return id;
+    };
+    const firstDay = await makeDelivery(company, '2026-12-04', 'CNY');
+    const lastDay = await makeDelivery(company, '2027-12-31', 'CNY');
+    const dayBefore = await makeDelivery(company, '2026-12-03', 'CNY');
+    const dayAfter = await makeDelivery(company, '2028-01-01', 'CNY');
+    const foreign = await makeDelivery('CB', '2026-12-04', 'CNY');
+    const wrongCurrency = await makeDelivery(company, '2026-12-04', 'LAK');
+
+    for (const eligible of [firstDay, lastDay]) {
+      expect(await invoices.flockSettlement(eligible)).toMatchObject({ creation_status: 'READY' });
+    }
+    for (const [id, reason] of [
+      [dayBefore, 'POLICY_MISSING'], [dayAfter, 'POLICY_MISSING'],
+      [foreign, 'POLICY_MISSING'], [wrongCurrency, 'CURRENCY_MISMATCH'],
+    ]) {
+      expect(await invoices.flockSettlement(id)).toMatchObject({ creation_status: 'OUT_OF_SCOPE', reason_code: reason });
+      for (const workbench of [true, false]) {
+        await expect(invoices.flockSettlement(id, true, workbench)).rejects.toMatchObject({ status: 409 });
+      }
+    }
+
+    const [created, retry] = await Promise.all([
+      invoices.flockSettlement(firstDay, true, true), invoices.flockSettlement(firstDay, true),
+    ]);
+    expect(created.invoice_id).toBe(retry.invoice_id);
+    expect(await db.query(`SELECT company_code,currency_code,base_currency,amount_original,amount_base
+      FROM fin_ar_invoices WHERE source_no=$1`, [firstDay])).toEqual([{
+      company_code: company, currency_code: 'CNY', base_currency: 'CNY', amount_original: '3000.00', amount_base: '3000.00',
+    }]);
+
+    jest.replaceProperty(companyPolicy, 'flockArCompanyPolicies', []);
+    expect(await invoices.flockSettlement(firstDay, true)).toMatchObject({
+      creation_status: 'EXISTING', invoice_id: created.invoice_id,
+    });
   });
 
 });
