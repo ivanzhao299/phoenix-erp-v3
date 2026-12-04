@@ -250,5 +250,85 @@
       }
     ],
     "redactEvidence": true
+  },
+  {
+    "name": "mengsai-dec04-all-egg-flow-and-detail-parity",
+    "origin": "web",
+    "path": "/api/inventory/egg-daily?farmCode=LPH_MENGSAI&date=2026-12-04",
+    "redactEvidence": true,
+    "requiredFields": [
+      "scope",
+      "start",
+      "end",
+      "asOf",
+      "total.opening",
+      "total.closing",
+      "attribution.farmCount",
+      "attribution.companyCount"
+    ],
+    "eggDailyRelease": {
+      "excludedTestBatches": [
+        "EGG-20261008-00005",
+        "EGG-20261008-00006",
+        "EGG-20261008-00007",
+        "EGG-20261008-00008",
+        "EGG-20261008-00009",
+        "EGG-20261009-00001",
+        "EGG-20261026-00001",
+        "EGG-20261029-00001",
+        "EGG-20261029-00002",
+        "EGG-20261105-00001",
+        "EGG-20261105-00002",
+        "EGG-20261107-00001",
+        "EGG-20261107-00002",
+        "EGG-20261110-00001",
+        "EGG-20261110-00002",
+        "EGG-20261110-00003",
+        "EGG-20261110-00004",
+        "EGG-20261110-00005",
+        "EGG-20261110-00006"
+      ],
+      "totalsSql": "WITH target(company_code,farm_code) AS (VALUES ('COMP-LAO-AGRI','LPH_MENGSAI')), bounds AS (SELECT '2026-12-03T20:00:00+07:00'::timestamptz AS day_start, $1::timestamptz AS observed_at), remaining_intake_farms AS ( SELECT h.farm_code FROM public.inv_batches b JOIN public.brd_houses h ON b.collection_batch_ref='HOUSE-'||h.house_code OR b.source_profile_snapshot->0->>'houseCode'=h.house_code WHERE b.company_code='COMP-LAO-AGRI' AND b.warehouse_code='LPH_MS_EGG_FARM' AND b.source_type='TEMP_PRODUCTION' AND b.batch_no NOT IN ('EGG-20261008-00005','EGG-20261008-00006','EGG-20261008-00007','EGG-20261008-00008','EGG-20261008-00009','EGG-20261009-00001','EGG-20261026-00001','EGG-20261029-00001','EGG-20261029-00002','EGG-20261105-00001','EGG-20261105-00002','EGG-20261107-00001','EGG-20261107-00002','EGG-20261110-00001','EGG-20261110-00002','EGG-20261110-00003','EGG-20261110-00004','EGG-20261110-00005','EGG-20261110-00006') AND EXISTS ( SELECT 1 FROM public.inv_ledger l WHERE l.batch_no=b.batch_no AND l.company_code=b.company_code AND l.ref_no=b.source_no AND l.change_type='TEMP_PRODUCTION_INBOUND' AND l.qty_change>0 ) ), remaining_farms AS ( SELECT f.farm_code FROM public.wms_warehouses w JOIN public.brd_farms f ON f.company_code=w.company_code AND f.mapped_site_code=w.site_code WHERE w.company_code='COMP-LAO-AGRI' AND w.warehouse_code='LPH_MS_EGG_FARM' AND w.domain='OPERATIONAL' AND w.type='EGG_FARM' AND NULLIF(w.site_code,'') IS NOT NULL UNION SELECT h.farm_code FROM public.production_cutover_scopes p JOIN public.brd_houses h USING(house_code) WHERE p.company_code='COMP-LAO-AGRI' AND p.warehouse_code='LPH_MS_EGG_FARM' AND p.state<>'DRAFT' UNION SELECT farm_code FROM remaining_intake_farms ), custody AS ( SELECT CASE WHEN count(*)=1 AND min(f.farm_code)='LPH_MENGSAI' THEN min(f.farm_code) END AS resolved_farm FROM remaining_farms c JOIN public.brd_farms f USING(farm_code) WHERE f.company_code='COMP-LAO-AGRI' ), events AS ( SELECT e.batch_no,e.warehouse_code,e.kind,e.transaction_ref,e.quantity, COALESCE(c.committed_at,e.recorded_at) AS effective,bounds.day_start FROM public.egg_daily_events e JOIN public.egg_daily_batches b USING(batch_no) JOIN target t ON t.company_code=e.company_code LEFT JOIN public.egg_daily_commits c ON c.transaction_ref=e.commit_ref LEFT JOIN public.egg_daily_farm_warehouses w ON w.company_code=e.company_code AND w.warehouse_code=e.warehouse_code CROSS JOIN bounds CROSS JOIN custody WHERE e.unit='枚' AND COALESCE(c.committed_at,e.recorded_at)<bounds.observed_at AND COALESCE(e.farm_code, CASE WHEN e.company_code='COMP-LAO-AGRI' AND e.warehouse_code='LPH_MS_EGG_FARM' THEN custody.resolved_farm END, w.farm_code)=t.farm_code AND NOT (e.company_code='COMP-LAO-AGRI' AND e.warehouse_code='LPH_MS_EGG_FARM' AND e.batch_no IN ('EGG-20261008-00005','EGG-20261008-00006','EGG-20261008-00007','EGG-20261008-00008','EGG-20261008-00009','EGG-20261009-00001','EGG-20261026-00001','EGG-20261029-00001','EGG-20261029-00002','EGG-20261105-00001','EGG-20261105-00002','EGG-20261107-00001','EGG-20261107-00002','EGG-20261110-00001','EGG-20261110-00002','EGG-20261110-00003','EGG-20261110-00004','EGG-20261110-00005','EGG-20261110-00006')) ), opening AS ( SELECT SUM(quantity) AS qty FROM events WHERE kind IN ('BASE','PHYSICAL') AND (kind='BASE' OR effective<day_start) GROUP BY warehouse_code,batch_no ), activity AS ( SELECT COALESCE(SUM(quantity) FILTER (WHERE kind='PHYSICAL'),0) AS qty, BOOL_AND(kind<>'LEDGER' OR (quantity=TRUNC(quantity) AND ABS(quantity)<=9007199254740991)) AS whole_unit FROM events WHERE kind<>'BASE' AND effective>=day_start GROUP BY warehouse_code,batch_no,transaction_ref ), admitted_opening AS ( SELECT COALESCE(SUM(qty) FILTER (WHERE qty=TRUNC(qty) AND ABS(qty)<=9007199254740991),0) AS qty FROM opening ), admitted_activity AS ( SELECT COALESCE(SUM(qty) FILTER (WHERE whole_unit AND qty=TRUNC(qty) AND ABS(qty)<=9007199254740991),0) AS qty FROM activity ) SELECT admitted_opening.qty AS opening, admitted_opening.qty+admitted_activity.qty AS closing FROM admitted_opening CROSS JOIN admitted_activity"
+    }
+  },
+  {
+    "name": "dongpeng-dec04-all-egg-flow-and-detail-parity",
+    "origin": "web",
+    "path": "/api/inventory/egg-daily?farmCode=FARM-DP&date=2026-12-04",
+    "redactEvidence": true,
+    "requiredFields": [
+      "scope",
+      "start",
+      "end",
+      "asOf",
+      "total.opening",
+      "total.closing",
+      "attribution.farmCount",
+      "attribution.companyCount"
+    ],
+    "eggDailyRelease": {
+      "excludedTestBatches": [
+        "EGG-20261008-00005",
+        "EGG-20261008-00006",
+        "EGG-20261008-00007",
+        "EGG-20261008-00008",
+        "EGG-20261008-00009",
+        "EGG-20261009-00001",
+        "EGG-20261026-00001",
+        "EGG-20261029-00001",
+        "EGG-20261029-00002",
+        "EGG-20261105-00001",
+        "EGG-20261105-00002",
+        "EGG-20261107-00001",
+        "EGG-20261107-00002",
+        "EGG-20261110-00001",
+        "EGG-20261110-00002",
+        "EGG-20261110-00003",
+        "EGG-20261110-00004",
+        "EGG-20261110-00005",
+        "EGG-20261110-00006"
+      ],
+      "totalsSql": "WITH target(company_code,farm_code) AS (VALUES ('COMP-LAO-XINGCHI','FARM-DP')), bounds AS (SELECT '2026-12-03T20:00:00+07:00'::timestamptz AS day_start, $1::timestamptz AS observed_at), remaining_intake_farms AS ( SELECT h.farm_code FROM public.inv_batches b JOIN public.brd_houses h ON b.collection_batch_ref='HOUSE-'||h.house_code OR b.source_profile_snapshot->0->>'houseCode'=h.house_code WHERE b.company_code='COMP-LAO-AGRI' AND b.warehouse_code='LPH_MS_EGG_FARM' AND b.source_type='TEMP_PRODUCTION' AND b.batch_no NOT IN ('EGG-20261008-00005','EGG-20261008-00006','EGG-20261008-00007','EGG-20261008-00008','EGG-20261008-00009','EGG-20261009-00001','EGG-20261026-00001','EGG-20261029-00001','EGG-20261029-00002','EGG-20261105-00001','EGG-20261105-00002','EGG-20261107-00001','EGG-20261107-00002','EGG-20261110-00001','EGG-20261110-00002','EGG-20261110-00003','EGG-20261110-00004','EGG-20261110-00005','EGG-20261110-00006') AND EXISTS ( SELECT 1 FROM public.inv_ledger l WHERE l.batch_no=b.batch_no AND l.company_code=b.company_code AND l.ref_no=b.source_no AND l.change_type='TEMP_PRODUCTION_INBOUND' AND l.qty_change>0 ) ), remaining_farms AS ( SELECT f.farm_code FROM public.wms_warehouses w JOIN public.brd_farms f ON f.company_code=w.company_code AND f.mapped_site_code=w.site_code WHERE w.company_code='COMP-LAO-AGRI' AND w.warehouse_code='LPH_MS_EGG_FARM' AND w.domain='OPERATIONAL' AND w.type='EGG_FARM' AND NULLIF(w.site_code,'') IS NOT NULL UNION SELECT h.farm_code FROM public.production_cutover_scopes p JOIN public.brd_houses h USING(house_code) WHERE p.company_code='COMP-LAO-AGRI' AND p.warehouse_code='LPH_MS_EGG_FARM' AND p.state<>'DRAFT' UNION SELECT farm_code FROM remaining_intake_farms ), custody AS ( SELECT CASE WHEN count(*)=1 AND min(f.farm_code)='LPH_MENGSAI' THEN min(f.farm_code) END AS resolved_farm FROM remaining_farms c JOIN public.brd_farms f USING(farm_code) WHERE f.company_code='COMP-LAO-AGRI' ), events AS ( SELECT e.batch_no,e.warehouse_code,e.kind,e.transaction_ref,e.quantity, COALESCE(c.committed_at,e.recorded_at) AS effective,bounds.day_start FROM public.egg_daily_events e JOIN public.egg_daily_batches b USING(batch_no) JOIN target t ON t.company_code=e.company_code LEFT JOIN public.egg_daily_commits c ON c.transaction_ref=e.commit_ref LEFT JOIN public.egg_daily_farm_warehouses w ON w.company_code=e.company_code AND w.warehouse_code=e.warehouse_code CROSS JOIN bounds CROSS JOIN custody WHERE e.unit='枚' AND COALESCE(c.committed_at,e.recorded_at)<bounds.observed_at AND COALESCE(e.farm_code, CASE WHEN e.company_code='COMP-LAO-AGRI' AND e.warehouse_code='LPH_MS_EGG_FARM' THEN custody.resolved_farm END, w.farm_code)=t.farm_code AND NOT (e.company_code='COMP-LAO-AGRI' AND e.warehouse_code='LPH_MS_EGG_FARM' AND e.batch_no IN ('EGG-20261008-00005','EGG-20261008-00006','EGG-20261008-00007','EGG-20261008-00008','EGG-20261008-00009','EGG-20261009-00001','EGG-20261026-00001','EGG-20261029-00001','EGG-20261029-00002','EGG-20261105-00001','EGG-20261105-00002','EGG-20261107-00001','EGG-20261107-00002','EGG-20261110-00001','EGG-20261110-00002','EGG-20261110-00003','EGG-20261110-00004','EGG-20261110-00005','EGG-20261110-00006')) ), opening AS ( SELECT SUM(quantity) AS qty FROM events WHERE kind IN ('BASE','PHYSICAL') AND (kind='BASE' OR effective<day_start) GROUP BY warehouse_code,batch_no ), activity AS ( SELECT COALESCE(SUM(quantity) FILTER (WHERE kind='PHYSICAL'),0) AS qty, BOOL_AND(kind<>'LEDGER' OR (quantity=TRUNC(quantity) AND ABS(quantity)<=9007199254740991)) AS whole_unit FROM events WHERE kind<>'BASE' AND effective>=day_start GROUP BY warehouse_code,batch_no,transaction_ref ), admitted_opening AS ( SELECT COALESCE(SUM(qty) FILTER (WHERE qty=TRUNC(qty) AND ABS(qty)<=9007199254740991),0) AS qty FROM opening ), admitted_activity AS ( SELECT COALESCE(SUM(qty) FILTER (WHERE whole_unit AND qty=TRUNC(qty) AND ABS(qty)<=9007199254740991),0) AS qty FROM activity ) SELECT admitted_opening.qty AS opening, admitted_opening.qty+admitted_activity.qty AS closing FROM admitted_opening CROSS JOIN admitted_activity"
+    }
   }
 ]

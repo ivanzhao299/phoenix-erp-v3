@@ -158,10 +158,10 @@ const getPath = (body, path) => path ? path.split('.').reduce((v, k) => v == nul
     const auth = app.get(AuthService);
     const scopes = app.get(DataScopeService);
     const ds = app.get(DataSource);
-    const readonlyRows = async (sql) => ds.transaction(async manager => {
+    const readonlyRows = async (sql, values = []) => ds.transaction(async manager => {
       await manager.query('SET TRANSACTION READ ONLY');
       await manager.query("SET LOCAL statement_timeout='10s'");
-      return manager.query(sql);
+      return manager.query(sql, values);
     });
     const scalar = async (sql) => {
       const rows = await readonlyRows(sql);
@@ -238,7 +238,7 @@ const getPath = (body, path) => path ? path.split('.').reduce((v, k) => v == nul
         throw new Error(`${a.name}: location=${response.headers.get('location')} expected=${a.expectedLocation}`);
       }
       let body = null;
-      if (a.requiredArrays?.length || a.requiredFields?.length || a.requiredArrayItems?.length || a.requiredWarnings?.length || a.reportDataLength || a.minDataLength != null || a.rowPath || a.requiredNonEmptyFields?.length || a.requiredEveryFields || a.inventoryParityPath || a.sqlRowMatch) {
+      if (a.requiredArrays?.length || a.requiredFields?.length || a.requiredArrayItems?.length || a.requiredWarnings?.length || a.reportDataLength || a.minDataLength != null || a.rowPath || a.requiredNonEmptyFields?.length || a.requiredEveryFields || a.inventoryParityPath || a.sqlRowMatch || a.eggDailyRelease) {
         body = JSON.parse(text);
         body = body?.data ?? body;
         for (const p of (a.requiredArrays || [])) if (!Array.isArray(getPath(body, p))) throw new Error(`${a.name}: ${p} is not an array`);
@@ -291,6 +291,79 @@ const getPath = (body, path) => path ? path.split('.').reduce((v, k) => v == nul
         if (Number(body.activeBatches) !== listBody.length) throw new Error(`${a.name}: activeBatches=${body.activeBatches} list.length=${listBody.length}`);
         if (Math.abs(Number(body.totalAvailable) - listQty) > 0.0001) throw new Error(`${a.name}: totalAvailable=${body.totalAvailable} listQty=${listQty}`);
         console.log(`PASS INVENTORY_PARITY name=${a.name} activeBatches=${body.activeBatches} totalAvailable=${body.totalAvailable} list.length=${listBody.length} listQty=${listQty}`);
+      }
+      if (a.eggDailyRelease) {
+        const request = new URL(path, origin);
+        const farmCode = request.searchParams.get('farmCode');
+        const date = request.searchParams.get('date');
+        const asOf = body?.asOf;
+        const dateTime = new Date(asOf);
+        if (request.pathname !== '/api/inventory/egg-daily' || !a.redactEvidence ||
+            !farmCode || date !== body?.date || !Number.isFinite(+dateTime) ||
+            dateTime.toISOString() !== asOf || !/^[a-f0-9]{64}$/.test(body?.version || '') ||
+            !/^[a-f0-9]{64}$/.test(body?.attribution?.version || '')) {
+          throw new Error(`${a.name}: invalid report snapshot`);
+        }
+        const bounds = await readonlyRows(
+          "SELECT $1::timestamptz >= t - interval '24 hours' AND $1::timestamptz <= t AS valid FROM (SELECT ($2::date::text || 'T20:00:00+07:00')::timestamptz AS t) cutoff",
+          [asOf, date],
+        );
+        if (!bounds[0]?.valid) throw new Error(`${a.name}: report outside Lao business day`);
+        const [totals] = await readonlyRows(a.eggDailyRelease.totalsSql, [asOf]);
+        for (const metric of ['opening', 'closing']) {
+          const actual = body?.total?.[metric];
+          const expected = totals?.[metric];
+          if (expected == null || !Number.isSafeInteger(Number(expected)) ||
+              !Number.isSafeInteger(actual) || actual !== Number(expected)) {
+            throw new Error(`${a.name}: ${metric} differs from captured inventory`);
+          }
+        }
+        const excluded = new Set(a.eggDailyRelease.excludedTestBatches);
+        if (excluded.size !== 19) throw new Error(`${a.name}: invalid excluded test cohort`);
+        async function readEvidencePage(endpoint, parameters, offset) {
+          const query = new URLSearchParams({ farmCode, date, offset: String(offset), ...parameters });
+          const result = await fetch(`${origin}/api/inventory/egg-daily/${endpoint}?${query}`, {
+            headers: { Authorization: `Bearer ${tokens.get(username)}`, Cookie: `phoenix_access_token=${tokens.get(username)}` },
+          });
+          if (result.status !== 200) throw new Error(`${a.name}: ${endpoint} status=${result.status}`);
+          return (await result.json()).data;
+        }
+        for (const scope of ['farm', 'company']) {
+          const count = body.attribution[`${scope}Count`];
+          if (!Number.isSafeInteger(count) || count < 0 || count > 5000) {
+            throw new Error(`${a.name}: invalid ${scope} attribution count`);
+          }
+          for (let offset = 0; offset === 0 || offset < count; offset += 50) {
+            const page = await readEvidencePage('attribution', { asOf, version: body.attribution.version, scope }, offset);
+            if (page?.count !== count || page.offset !== offset || !Array.isArray(page.rows) ||
+                page.rows.length !== Math.min(50, count - offset) || page.rows.some(row => excluded.has(row.batch))) {
+              throw new Error(`${a.name}: ${scope} attribution evidence mismatch`);
+            }
+          }
+        }
+        let closing = 0;
+        if (!Array.isArray(body.columns) || body.columns.length === 0 || body.columns.length > 100) {
+          throw new Error(`${a.name}: invalid classification columns`);
+        }
+        for (const column of body.columns) {
+          let gradeClosing = 0;
+          let offset = 0;
+          for (;;) {
+            const page = await readEvidencePage('details', { version: body.version, key: column.key, metric: 'closing' }, offset);
+            if (!Number.isSafeInteger(page?.count) || page.count < 0 || page.count > 5000 || page.offset !== offset ||
+                !Array.isArray(page.rows) || page.rows.length !== Math.min(50, page.count - offset) ||
+                page.rows.some(row => excluded.has(row.batch) || !Number.isSafeInteger(row.quantity))) {
+              throw new Error(`${a.name}: closing detail evidence mismatch`);
+            }
+            gradeClosing += page.rows.reduce((sum, row) => sum + row.quantity, 0);
+            offset += page.rows.length;
+            if (offset >= page.count) break;
+          }
+          if (gradeClosing !== column.closing) throw new Error(`${a.name}: classification detail differs from summary`);
+          closing += gradeClosing;
+        }
+        if (closing !== body.total.closing) throw new Error(`${a.name}: closing details differ from summary`);
+        console.log(`PASS EGG_DAILY_RELEASE_MATCH name=${a.name} inventory_opening_closing=true detail_parity=true test_cohort_excluded=true farm_pending=${body.attribution.farmCount} company_pending=${body.attribution.companyCount}`);
       }
       if (a.sqlRowMatch) {
         const expectedRows = await readonlyRows(a.sqlRowMatch.sql);
