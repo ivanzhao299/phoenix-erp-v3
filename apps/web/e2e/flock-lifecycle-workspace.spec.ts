@@ -623,10 +623,7 @@ for (const scenario of ['created', 'late read', 'lost response', 'filtered', 'fa
       } });
     });
     await page.route('**/api/v2/finance/ar/invoices/' + invoiceId, route => {
-      if (failDetail) {
-        failDetail = false;
-        return route.fulfill({ status: 503, json: {} });
-      }
+      if (failDetail) return route.fulfill({ status: 503, json: {} });
       return route.fulfill({ json: { ...invoice, invoice_date: date, due_date: null, allocations: [] } });
     });
 
@@ -658,7 +655,10 @@ for (const scenario of ['created', 'late read', 'lost response', 'filtered', 'fa
         await page.getByRole('button', { name: '重试刷新列表' }).click();
         await page.getByRole('button', { name: '重试刷新汇总' }).click();
         await lookup.getByRole('button', { name: '查看应收' }).click();
-        await page.getByRole('button', { name: '重试读取详情' }).click();
+        const retryDetail = page.getByRole('button', { name: '重试读取详情' });
+        await expect(retryDetail).toBeVisible();
+        failDetail = false;
+        await retryDetail.click();
         await expect(page.getByRole('button', { name: '复制单据号' })).toBeVisible();
         await page.getByRole('button', { name: '关闭', exact: true }).click();
       }

@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { TrendingUp, Clock, CheckCircle, Wallet, Search, RefreshCw, AlertTriangle, ChevronLeft, ChevronRight, Filter, Plus, X, AlertCircle, Ban, Receipt } from 'lucide-react';
 import { formatMasterData } from '@/lib/business-display';
 import PageHeader from '@/components/PageHeader';
-import { StatusBadge, LoadingSkeleton, ModalV2 } from '@/components/design-system';
+import { StatusBadge, LoadingSkeleton, ModalV2, DrawerV2 } from '@/components/design-system';
 import { usePermission } from '@/hooks/usePermission'; // G23-A 子 menu 分流
 import s from "@/components/ui/admin-ui.module.css";
 import { DictSelect } from '@/components/shared-selectors/DictSelect';
@@ -14,7 +14,6 @@ import { invalidateCashAccountLookups } from '@/lib/request-cache';
 
 import {
   primaryActionButton, secondaryActionButton, modalMask, modalPanel, inputField, formLabel,
-  drawerMask, drawerPanel, drawerHeader, drawerHeaderTitle, drawerCloseButton, drawerFooter,
   // g200a 模板 token(2026-06-19)
   MONO_FONT, actionPill, moneyCell, drawerHeroBox,
   detailInfoBox, recordRow, inlineAlert, actionGroupBox,
@@ -584,24 +583,10 @@ function CreateReceiptModal({
     </>}>
     <p>{t('flockCash.pendingExplanation')}</p>{err && <p role="alert">{err}</p>}
   </ModalV2>;
-  return <div style={modalMask} onClick={saving ? undefined : onClose}>
-      <div style={modalPanel(500)} onClick={e => e.stopPropagation()}>
-        <div style={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        marginBottom: 20
-      }}>
-          <div className="text-text" style={{
-          fontWeight: 700,
-          fontSize: 16
-        }}>
-            {selectedAr ? `${t('fin2.ar.receipt_for', '录入收款')} — ${selectedAr.ar_no}` : t('fin2.ar.new_receipt', '新建收款')}
-          </div>
-          <button onClick={onClose} className="bg-transparent border-0 cursor-pointer p-0">
-            <X size={18} className="text-text-dim" />
-          </button>
-        </div>
+  const title = selectedAr
+    ? `${t('fin2.ar.receipt_for', '录入收款')} — ${selectedAr.ar_no}`
+    : t('fin2.ar.new_receipt', '新建收款');
+  return <ModalV2 open title={title} width={500} onClose={onClose} closeDisabled={saving}>
         {selectedAr && <div className="bg-success/10 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2.5 mb-4 text-xs text-emerald-700 dark:text-emerald-300">
             <strong>{selectedAr.customer_name}</strong>｜
             {t('fin2.common.balance', '余额')} <strong>{fmtMoney(selectedAr.balance_amount_original, selectedAr.currency_code)}</strong>
@@ -690,8 +675,7 @@ function CreateReceiptModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>;
+    </ModalV2>;
 }
 
 // ── AR 详情侧抽屉 ──────────────────────────────────────────────────────────────
@@ -782,23 +766,8 @@ function ArDetailDrawer({
   const pendingStorage = flockPaymentStorage(detail,String(user.userId ?? user.username ?? ''));
   const recoverable = Boolean(typeof window!=='undefined' && pendingStorage && sessionStorage.getItem(pendingStorage));
   const canCancel = detail && !flockInvoice && !['RECEIVED', 'CANCELLED', 'WRITTEN_OFF'].includes(detail.status) && Number(detail.received_amount_original) === 0;
-  /* g200a ArDetailDrawer 整体改造(2026-06-19):
-     - mask 点击关闭(全 finance2 抽屉一致体验)
-     - drawerPanel(480) + drawerHeader/drawerHeaderTitle/drawerCloseButton 替代自写头
-     - 基本信息块用克制灰底 + ar_no MONO 字体
-     - 3 金额卡放大字号 12→14,用 moneyCell + tone
-     - 收款核销记录卡用 txnRow 同款克制白底 + 左色条
-     - 录入收款 / 取消 按钮换 actionPill,字号统一 12 */
   return <>
-    <div style={drawerMask} onClick={onClose}>
-      <div style={drawerPanel(480)} onClick={e => e.stopPropagation()}>
-        <div style={drawerHeader}>
-          <div style={drawerHeaderTitle}>{t('fin2.ar.detail_title', '应收发票详情')}</div>
-          <button onClick={onClose} style={drawerCloseButton} aria-label={t('fin2.common.close', '关闭')}>
-            <X size={18} />
-          </button>
-        </div>
-
+    <DrawerV2 open title={t('fin2.ar.detail_title', '应收发票详情')} width={480} onClose={onClose}>
         {loading && <div className="text-text-muted" style={{ textAlign: 'center', padding: 40 }}>{t('fin2.common.loading', '加载中…')}</div>}
 
         {detailError && <div role="alert" style={inlineAlert('danger')}>
@@ -926,9 +895,7 @@ function ArDetailDrawer({
               </div>
             )}
           </div>}
-      </div>
-
-    </div>
+    </DrawerV2>
     <ModalV2 open={Boolean(reverseTarget)} title={t('flockCash.reverse')} closeDisabled={reversing} onClose={() => setReverseTarget(undefined)}
         footer={<button type="button" style={actionPill('danger')} disabled={reversing || !reverseReason.trim()}
           onClick={() => void reverseReceipt()}>{t('flockCash.reverseConfirm')}</button>}>
