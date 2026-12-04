@@ -35,13 +35,17 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     try { await new RestoreFinanceSourceTypeChecks1787304000000().up(migration); } finally { await migration.release(); }
     await db.query(`CREATE TABLE brd_flock_documents(id text PRIMARY KEY,company_code text,kind text,status text,business_date date);
       CREATE TABLE brd_flock_sales_settlements(document_id text PRIMARY KEY,company_code text,customer_code text,currency_code text,amount numeric(18,2),receipt_reference text,held_id text,quantity integer,unit_price numeric(18,6));
-      CREATE TABLE sal_customers(customer_no text,company_code text,customer_name text);
+      CREATE TABLE sal_customers(customer_no text,company_code text,customer_name text,status text DEFAULT 'ACTIVE');
       CREATE TABLE sys_organizations(org_code text,org_type text,status text);
       CREATE TABLE sys_dict(dict_type text,dict_code text,status text);
       INSERT INTO sys_organizations VALUES('CA','COMPANY','ACTIVE'),
-        ('COMP-LAO-AGRI','COMPANY','ACTIVE'),('CB','COMPANY','ACTIVE');
+        ('COMP-LAO-AGRI','COMPANY','ACTIVE'),('COMP-LAO-XINGCHI','COMPANY','ACTIVE'),('CB','COMPANY','ACTIVE');
       INSERT INTO sys_dict VALUES('SYS_CURRENCY','LAK','ACTIVE'),('SYS_CURRENCY','CNY','ACTIVE');
-      INSERT INTO sal_customers VALUES('K','CA','Fixture customer');
+      INSERT INTO sal_customers(customer_no,company_code,customer_name) VALUES
+        ('K','CA','Fixture customer'),
+        ('PILOT-COMP-LAO-AGRI','COMP-LAO-AGRI','Fixture customer'),
+        ('PILOT-COMP-LAO-XINGCHI','COMP-LAO-XINGCHI','Fixture customer'),
+        ('PILOT-CB','CB','Fixture customer');
       INSERT INTO brd_flock_documents VALUES('${delivery}','CA','SELL_HELD','POSTED','2026-11-16');
       INSERT INTO brd_flock_sales_settlements(document_id,company_code,customer_code,currency_code,amount,receipt_reference) VALUES('${delivery}','CA','K','LAK',100.00,'SIGNED-FLOCK-1');
       INSERT INTO fin_cash_accounts(account_code,account_name,company_code,currency_code) VALUES
@@ -188,15 +192,17 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     }
   });
 
-  it('applies the approved Mengsai trial to new and legacy entries', async () => {
-    const company = 'COMP-LAO-AGRI';
+  it.each([
+    ['COMP-LAO-AGRI', 'COMP-LAO-XINGCHI'],
+    ['COMP-LAO-XINGCHI', 'COMP-LAO-AGRI'],
+  ])('applies the approved %s trial to new and legacy entries', async (company, otherPilotCompany) => {
     companies = [company, 'CB'];
     scopeLevel = 'COMPANY';
     const makeDelivery = async (owner: string, date: string, currency: string) => {
       const id = randomUUID();
       await db.query("INSERT INTO brd_flock_documents VALUES($1,$2,'SELL_HELD','POSTED',$3)", [id, owner, date]);
-      await db.query("INSERT INTO brd_flock_sales_settlements VALUES($1,$2,'K',$3,3000,$1,'held-pilot',300,10)",
-        [id, owner, currency]);
+      await db.query("INSERT INTO brd_flock_sales_settlements VALUES($1,$2,$4,$3,3000,$1,'held-pilot',300,10)",
+        [id, owner, currency, `PILOT-${owner}`]);
       return id;
     };
     const firstDay = await makeDelivery(company, '2026-12-04', 'CNY');
@@ -204,8 +210,13 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     const dayBefore = await makeDelivery(company, '2026-12-03', 'CNY');
     const dayAfter = await makeDelivery(company, '2028-01-01', 'CNY');
     const foreign = await makeDelivery('CB', '2026-12-04', 'CNY');
+    const unauthorized = await makeDelivery(otherPilotCompany, '2026-12-04', 'CNY');
     const wrongCurrency = await makeDelivery(company, '2026-12-04', 'LAK');
 
+    await expect(invoices.flockSettlement(unauthorized)).rejects.toMatchObject({ status: 404 });
+    for (const workbench of [true, false]) {
+      await expect(invoices.flockSettlement(unauthorized, true, workbench)).rejects.toMatchObject({ status: 404 });
+    }
     for (const eligible of [firstDay, lastDay]) {
       expect(await invoices.flockSettlement(eligible)).toMatchObject({ creation_status: 'READY' });
     }
@@ -237,12 +248,13 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
       creation_status: 'EXISTING', invoice_id: created.invoice_id,
     });
 
+    const accountCode = `PILOT-CNY-${company}`;
     await db.query(`INSERT INTO fin_cash_accounts (account_code,account_name,company_code,currency_code)
-      VALUES ('PILOT-CNY','Isolated pilot account',$1,'CNY')`, [company]);
+      VALUES ($1,'Isolated pilot account',$2,'CNY')`, [accountCode, company]);
     const receipt = await receipts.create({
-      companyCode: company, customerCode: 'K', customerName: 'Fixture customer',
+      companyCode: company, customerCode: `PILOT-${company}`, customerName: 'Fixture customer',
       amountOriginal: 1000, receiptDate: '2026-12-04', currencyCode: 'CNY', baseCurrency: 'CNY',
-      exchangeRate: 1, receivedAccountCode: 'PILOT-CNY', flockInvoiceId: created.invoice_id, paymentKey: randomUUID(),
+      exchangeRate: 1, receivedAccountCode: accountCode, flockInvoiceId: created.invoice_id, paymentKey: randomUUID(),
     });
     await receipts.confirm(String(receipt.id), {
       allocations: [{ arInvoiceId: created.invoice_id, allocatedAmountOriginal: 1000 }],
@@ -250,10 +262,12 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     expect(await invoices.flockSettlement(firstDay)).toMatchObject({
       collection_status: 'PARTIAL', received_amount: '1000.00', outstanding_amount: '2000.00',
     });
-    expect(await db.query(`SELECT company_code,currency_code,amount,direction
+    expect(await db.query(`SELECT company_code,currency_code,amount,direction,balance_after
       FROM fin_cash_transactions WHERE source_type='AR_RECEIPT' AND source_id=$1`, [receipt.id])).toEqual([{
-      company_code: company, currency_code: 'CNY', amount: '1000.00', direction: 'IN',
+      company_code: company, currency_code: 'CNY', amount: '1000.00', direction: 'IN', balance_after: '1000.00',
     }]);
+    expect(await db.query('SELECT current_balance FROM fin_cash_accounts WHERE account_code=$1', [accountCode]))
+      .toEqual([{ current_balance: '1000.00' }]);
   });
 
 });

@@ -20,6 +20,15 @@ export const flockArCompanyPolicies: readonly FlockArCompanyPolicy[] | null = [
     enabled: true,
     approvalReference: 'Issue #665 · 2026-12-04 本会话转述孟赛财务确认，批准岗位：公司总裁',
   },
+  {
+    companyCode: 'COMP-LAO-XINGCHI',
+    functionalCurrency: 'CNY',
+    from: '2026-12-04',
+    through: '2027-12-31',
+    directSale: true,
+    enabled: true,
+    approvalReference: 'Issue #665 · 2026-12-04 本会话确认东鹏财务试点，批准岗位：运营总经理',
+  },
 ];
 
 export function findFlockArCompanyPolicy(
