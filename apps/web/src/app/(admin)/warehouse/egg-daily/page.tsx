@@ -47,6 +47,13 @@ type Report = {
   columns: Column[];
   total: Column;
   issues: string[];
+  attribution?: { farmCount: number; companyCount: number; version: string };
+};
+type AttributionRow = {
+  warehouse: string; batch: string; unit: string | null; opening: string;
+  change: string; balance: string; activity: boolean;
+  reason: 'NO_CANDIDATE' | 'CONFLICTING_CANDIDATES'; candidateCount: number;
+  latestAt: string | null; reference: string | null;
 };
 type Selection = { key: string; metric: Metric };
 const clock = (instant: string) =>
@@ -146,6 +153,8 @@ export default function EggDailyPage() {
   function reset() {
     setReport(null);
     select(null);
+    setAttributionScope(null);
+    changeAttributionPage(0);
     setError('');
     setLoading(true);
   }
@@ -157,6 +166,25 @@ export default function EggDailyPage() {
   } | null>(null);
   const [detailError, setDetailError] = useState('');
   const [offset, setOffset] = useState(0);
+  const [attributionScope, setAttributionScope] = useState<'farm' | 'company' | null>(null);
+  const [attributionPage, setAttributionPage] = useState<{ rows: AttributionRow[]; count: number } | null>(null);
+  const [attributionError, setAttributionError] = useState('');
+  const [attributionOffset, setAttributionOffset] = useState(0);
+  useEffect(() => {
+    if (!attributionScope || !report?.attribution) return;
+    const ac = new AbortController();
+    request<{ data: { rows: AttributionRow[]; count: number } }>(
+      '/inventory/egg-daily/attribution?' + new URLSearchParams({
+        farmCode: farm, date, asOf: report.asOf, version: report.attribution.version,
+        scope: attributionScope, offset: String(attributionOffset),
+      }), { signal: ac.signal },
+    ).then(({ data }) => {
+      if (!ac.signal.aborted) setAttributionPage(data);
+    }).catch((e) => {
+      if (!ac.signal.aborted) setAttributionError(e.message);
+    });
+    return () => ac.abort();
+  }, [attributionScope, attributionOffset, report, farm, date]);
   useEffect(() => {
     if (!selection || !report) return;
     const ac = new AbortController();
@@ -190,6 +218,15 @@ export default function EggDailyPage() {
     setDetailPage(null);
     setDetailError('');
     setOffset(next);
+  }
+  function openAttribution(scope: 'farm' | 'company') {
+    changeAttributionPage(0);
+    setAttributionScope((current) => current === scope ? null : scope);
+  }
+  function changeAttributionPage(next: number) {
+    setAttributionPage(null);
+    setAttributionError('');
+    setAttributionOffset(next);
   }
   const details = detailPage?.rows ?? [];
   return (
@@ -282,6 +319,43 @@ export default function EggDailyPage() {
               ))}
             </ul>
           )}
+          {report.attribution && (report.attribution.farmCount > 0 || report.attribution.companyCount > 0) && (
+            <section className={styles.attribution} aria-label={t('warehouse.eggDaily.attributionTitle', '鸡蛋流水归属待核')}>
+              <h3>{t('warehouse.eggDaily.attributionTitle', '鸡蛋流水归属待核')}</h3>
+              <p>{t('warehouse.eggDaily.attributionHint', '以下流水未计入本日报合计，请核实来源数据。')}</p>
+              <p className={styles.attributionSummary}>
+                {t('warehouse.eggDaily.farmAttribution', '本场相关待核')}：{report.attribution.farmCount} ·{' '}
+                {t('warehouse.eggDaily.companyAttribution', '公司可见仓待归属')}：{report.attribution.companyCount}
+              </p>
+              <div className={styles.attributionActions}>
+                {report.attribution.farmCount > 0 && <button aria-expanded={attributionScope === 'farm'} onClick={() => openAttribution('farm')}>
+                  {t('warehouse.eggDaily.farmAttribution', '本场相关待核')}（{report.attribution.farmCount}）
+                </button>}
+                {report.attribution.companyCount > 0 && <button aria-expanded={attributionScope === 'company'} onClick={() => openAttribution('company')}>
+                  {t('warehouse.eggDaily.companyAttribution', '公司可见仓待归属')}（{report.attribution.companyCount}）
+                </button>}
+              </div>
+              {attributionScope && <div className={styles.attributionDetails}>
+                {attributionError ? <p role="alert">{attributionError}</p> : !attributionPage ? <p role="status">{t('warehouse.eggDaily.loadingAttribution', '正在读取待核明细…')}</p> : attributionPage.rows.length === 0 ? <p>{t('warehouse.eggDaily.noAttribution', '当前没有待核流水。')}</p> : <>
+                  <div className={styles.scroll}><table><thead><tr>
+                    <th>{t('warehouse.eggDaily.warehouse', '仓库')}</th><th>{t('warehouse.eggDaily.batch', '批次')}</th><th>{t('warehouse.eggDaily.unit', '单位')}</th><th>{t('warehouse.eggDaily.opening', '期初')}</th><th>{t('warehouse.eggDaily.change', '期间变动')}</th><th>{t('warehouse.eggDaily.closing', '期末')}</th><th>{t('warehouse.eggDaily.reason', '待核原因')}</th><th>{t('warehouse.eggDaily.latestAt', '最近流水（老挝）')}</th><th>{t('warehouse.eggDaily.ref', '凭据')}</th>
+                  </tr></thead><tbody>{attributionPage.rows.map((r, i) => <tr key={`${r.warehouse}:${r.batch}:${i}`}>
+                    <td>{r.warehouse || '—'}</td><td>{r.batch}</td><td>{r.unit || '—'}</td><td>{r.opening}</td><td>{r.change}</td><td>{r.balance}</td>
+                    <td>
+                      {r.reason === 'NO_CANDIDATE' ? t('warehouse.eggDaily.noCandidate', '无唯一鸡场候选') : t('warehouse.eggDaily.conflictingCandidates', '鸡场候选冲突')}（{r.candidateCount}）
+                      {r.activity && <small>{t('warehouse.eggDaily.attributionActivity', '本日有实物变动')}</small>}
+                    </td>
+                    <td>{r.latestAt ? clock(r.latestAt) : '—'}</td><td>{r.reference || '—'}</td>
+                  </tr>)}</tbody></table></div>
+                  {attributionPage.count > 50 && <div className={styles.attributionActions}>
+                    <button disabled={!attributionOffset} onClick={() => changeAttributionPage(attributionOffset - 50)}>{t('warehouse.eggDaily.previous', '上一页')}</button>
+                    {attributionOffset + 1}–{attributionOffset + attributionPage.rows.length} / {attributionPage.count}
+                    <button disabled={attributionOffset + 50 >= attributionPage.count} onClick={() => changeAttributionPage(attributionOffset + 50)}>{t('warehouse.eggDaily.next', '下一页')}</button>
+                  </div>}
+                </>}
+              </div>}
+            </section>
+          )}
           <div className={styles.scroll}>
             <table>
               <caption>
@@ -304,7 +378,7 @@ export default function EggDailyPage() {
                     </th>
                   ))}
                   <th>
-                    {report.issues.length
+                    {report.issues.length || report.attribution?.farmCount
                       ? t('warehouse.eggDaily.subtotal', '可核算小计')
                       : t('warehouse.eggDaily.total', '合计')}
                   </th>

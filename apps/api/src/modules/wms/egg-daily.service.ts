@@ -158,6 +158,145 @@ export class EggDailyService {
       },
     };
   }
+
+  /**
+   * An advisory inventory reconciliation view. It deliberately reads the
+   * capture ledger and never assigns custody or changes the sealed report.
+   */
+  private async attributionRows(
+    m: EntityManager,
+    farm: Farm,
+    date: string,
+    asOf: Date,
+  ) {
+    const window = eggDayWindow(date)!;
+    const s = this.cls.get<DataScopeContext>('dataScope')!;
+    return (await m.query(
+      `WITH event_times AS MATERIALIZED (
+        SELECT e.id,e.company_code,e.warehouse_code,e.batch_no,e.unit,e.kind,e.quantity,e.transaction_ref,e.reference,
+          coalesce(c.committed_at,CASE WHEN e.commit_ref IS NOT NULL AND current_setting('track_commit_timestamp')='on'
+            THEN pg_xact_commit_timestamp(e.commit_ref::xid) END,e.recorded_at) AS effective_at
+        FROM egg_daily_events e
+        LEFT JOIN egg_daily_commits c ON c.transaction_ref=e.commit_ref
+        LEFT JOIN egg_daily_farm_warehouses w ON w.company_code=e.company_code AND w.warehouse_code=e.warehouse_code
+        WHERE e.company_code=$1 AND ($6 OR e.warehouse_code=ANY($3::text[]))
+          AND e.farm_code IS NULL AND w.farm_code IS NULL AND e.kind IN ('BASE','PHYSICAL') AND e.quantity<>0
+      ), ev AS (
+        SELECT * FROM event_times WHERE effective_at<$4
+      ), eligible_warehouses AS (
+        SELECT DISTINCT e.company_code,e.warehouse_code FROM ev e
+      ), candidates AS (
+        SELECT w.company_code,w.warehouse_code,f.farm_code FROM wms_warehouses w
+          JOIN brd_farms f ON f.company_code=w.company_code AND f.mapped_site_code=w.site_code
+          JOIN eligible_warehouses ew ON ew.company_code=w.company_code AND ew.warehouse_code=w.warehouse_code
+          WHERE w.company_code=$1 AND nullif(w.site_code,'') IS NOT NULL AND w.domain='OPERATIONAL'
+        UNION
+        SELECT w.company_code,w.warehouse_code,h.farm_code FROM wms_warehouses w
+          JOIN production_cutover_scopes p ON p.company_code=w.company_code AND p.warehouse_code=w.warehouse_code AND p.state<>'DRAFT'
+          JOIN eligible_warehouses ew ON ew.company_code=w.company_code AND ew.warehouse_code=w.warehouse_code
+          JOIN brd_houses h ON h.house_code=p.house_code WHERE w.company_code=$1 AND w.domain='OPERATIONAL'
+        UNION
+        SELECT w.company_code,w.warehouse_code,h.farm_code FROM wms_warehouses w
+          JOIN inv_batches b ON b.company_code=w.company_code AND b.warehouse_code=w.warehouse_code AND b.source_type='TEMP_PRODUCTION'
+          JOIN eligible_warehouses ew ON ew.company_code=w.company_code AND ew.warehouse_code=w.warehouse_code
+          JOIN brd_houses h ON b.collection_batch_ref='HOUSE-'||h.house_code OR b.source_profile_snapshot->0->>'houseCode'=h.house_code
+          WHERE w.company_code=$1 AND w.domain='OPERATIONAL' AND w.type='EGG_FARM' AND EXISTS (
+            SELECT 1 FROM inv_ledger l WHERE l.batch_no=b.batch_no AND l.company_code=b.company_code
+              AND l.ref_no=b.source_no AND l.change_type='TEMP_PRODUCTION_INBOUND' AND l.qty_change>0)
+      ), candidate_counts AS (
+        SELECT c.company_code,c.warehouse_code,count(DISTINCT c.farm_code)::int AS candidate_count,
+          bool_or(c.farm_code=$2) AS selected_candidate
+        FROM candidates c JOIN brd_farms f ON f.company_code=c.company_code AND f.farm_code=c.farm_code
+        GROUP BY c.company_code,c.warehouse_code
+      ), grouped AS (
+        SELECT e.warehouse_code,e.batch_no,e.unit,
+          coalesce(sum(e.quantity) FILTER(WHERE e.kind='BASE' OR (e.kind='PHYSICAL' AND e.effective_at<$5)),0)::text AS opening,
+          coalesce(sum(e.quantity) FILTER(WHERE e.kind='PHYSICAL' AND e.effective_at >= $5 AND e.effective_at<$4),0)::text AS change,
+          coalesce(sum(e.quantity) FILTER(WHERE e.kind IN ('BASE','PHYSICAL')),0)::text AS balance,
+          bool_or(e.kind='PHYSICAL' AND e.quantity<>0 AND e.effective_at >= $5 AND e.effective_at<$4) AS activity,
+          max(e.effective_at) FILTER(WHERE e.kind='PHYSICAL') AS latest_at,
+          (array_agg(e.transaction_ref ORDER BY e.effective_at DESC,e.id DESC) FILTER(WHERE e.kind='PHYSICAL'))[1] AS latest_tx,
+          (array_agg(nullif(e.reference,'') ORDER BY e.effective_at DESC,e.id DESC) FILTER(WHERE e.kind='PHYSICAL'))[1] AS latest_reference
+        FROM ev e GROUP BY e.warehouse_code,e.batch_no,e.unit
+      ), classified AS (
+        SELECT g.*,coalesce(cc.candidate_count,0)::int AS candidate_count,
+          coalesce((coalesce(cc.selected_candidate,false) OR coalesce(g.warehouse_code=ANY($7::text[]),false)),false) AS selected_farm
+        FROM grouped g
+        LEFT JOIN candidate_counts cc ON cc.company_code=$1 AND cc.warehouse_code=g.warehouse_code
+      )
+      SELECT c.warehouse_code AS warehouse,c.batch_no AS batch,c.unit,c.opening,c.change,c.balance,
+        coalesce(c.activity,false) AS activity,
+        CASE WHEN c.candidate_count=0 THEN 'NO_CANDIDATE' ELSE 'CONFLICTING_CANDIDATES' END AS reason,
+        c.candidate_count AS "candidateCount",c.latest_at AS "latestAt",
+        coalesce(c.latest_reference,ledger_ref.reference,intake_ref.reference) AS reference,c.selected_farm AS "selectedFarm"
+      FROM classified c
+      LEFT JOIN LATERAL (
+        SELECT nullif(le.reference,'') AS reference FROM egg_daily_events le
+        LEFT JOIN egg_daily_commits lc ON lc.transaction_ref=le.commit_ref
+        WHERE le.company_code=$1 AND le.warehouse_code IS NOT DISTINCT FROM c.warehouse_code
+          AND le.batch_no=c.batch_no AND le.unit IS NOT DISTINCT FROM c.unit
+          AND le.transaction_ref=c.latest_tx AND le.kind='LEDGER'
+          AND coalesce(lc.committed_at,CASE WHEN le.commit_ref IS NOT NULL AND current_setting('track_commit_timestamp')='on'
+            THEN pg_xact_commit_timestamp(le.commit_ref::xid) END,le.recorded_at)<$4
+          AND nullif(le.reference,'') IS NOT NULL ORDER BY le.id DESC LIMIT 1
+      ) ledger_ref ON true
+      LEFT JOIN LATERAL (
+        SELECT nullif(b.production_ref,'') AS reference FROM egg_daily_batches b
+        WHERE b.batch_no=c.batch_no AND b.company_code=$1
+          AND b.warehouse_code IS NOT DISTINCT FROM c.warehouse_code
+          AND nullif(b.production_ref,'') IS NOT NULL LIMIT 1
+      ) intake_ref ON true
+      WHERE (c.balance::numeric<>0 OR c.activity)
+      ORDER BY c.warehouse_code,c.batch_no,c.unit NULLS FIRST`,
+      [farm.company, farm.code, s.allowedWarehouseCodes ?? [], asOf, window.start, s.isGlobal, farm.warehouses],
+    )) as Array<{
+      warehouse: string | null; batch: string; unit: string | null; opening: string;
+      change: string; balance: string; activity: boolean;
+      reason: 'NO_CANDIDATE' | 'CONFLICTING_CANDIDATES'; candidateCount: number;
+      latestAt: Date | string | null; reference: string | null; selectedFarm: boolean;
+    }>;
+  }
+
+  private async attribution(
+    m: EntityManager,
+    farm: Farm,
+    date: string,
+    asOf: Date,
+  ) {
+    const allRows = await this.attributionRows(m, farm, date, asOf);
+    const farmRows = allRows.filter((row) => row.selectedFarm).map(({ selectedFarm: _, ...row }) => row);
+    const companyRows = allRows.filter((row) => !row.selectedFarm).map(({ selectedFarm: _, ...row }) => row);
+    const version = createHash('sha256').update(JSON.stringify([
+      farm.company, farm.code, date, asOf.toISOString(), farmRows, companyRows,
+    ])).digest('hex');
+    return { farmRows, companyRows, version };
+  }
+
+  async attributionDetail(
+    farmCode: string, date: string, asOfText: string, version: string,
+    scope: string, offsetText = '0',
+  ) {
+    const window = eggDayWindow(date);
+    const asOf = new Date(asOfText);
+    if (!window || !farmCode || farmCode.length > 100 || !Number.isFinite(asOf.getTime()) ||
+      asOf.toISOString() !== asOfText ||
+      asOf < window.start || asOf > window.end || !['farm', 'company'].includes(scope) ||
+      !/^\d{1,8}$/.test(offsetText) || !/^[a-f0-9]{64}$/.test(version)) {
+      throw new BadRequestException('明细参数无效');
+    }
+    return this.db.transaction(async (m) => {
+      await m.query('SET TRANSACTION READ ONLY');
+      const farm = (await this.farms(m)).find((f) => f.code === farmCode);
+      if (!farm) throw new ForbiddenException('无该鸡场库存查看范围');
+      const [{ now }] = await m.query('SELECT clock_timestamp() AS now');
+      if (asOf > now || date > laoInventoryDay(now)) throw new BadRequestException('不可查询未来时点');
+      const result = await this.attribution(m, farm, date, asOf);
+      if (result.version !== version) throw new ConflictException('日报数据已更新，请刷新日报');
+      const rows = scope === 'farm' ? result.farmRows : result.companyRows;
+      const offset = Number(offsetText);
+      return { data: { rows: rows.slice(offset, offset + 50), count: rows.length, offset } };
+    });
+  }
   async details(
     farmCode: string,
     date: string,
@@ -227,7 +366,19 @@ export class EggDailyService {
           'SELECT report FROM egg_daily_sealed WHERE farm_code=$1 AND business_date=$2 AND scope_key=$3',
           [farm.code, date, scope],
         );
-        if (saved) return { data: saved.report };
+        if (saved) {
+          const diagnostics = await this.attribution(m, farm, date, window.end);
+          return {
+            data: {
+              ...saved.report,
+              attribution: {
+                farmCount: diagnostics.farmRows.length,
+                companyCount: diagnostics.companyRows.length,
+                version: diagnostics.version,
+              },
+            },
+          };
+        }
         // Finish any posting already assigning its timestamp before fixing the cutoff.
         await m.query(
           "SELECT pg_advisory_xact_lock(hashtextextended('egg-daily-cutoff',0))",
@@ -267,23 +418,7 @@ export class EggDailyService {
           FROM activity a JOIN egg_daily_batches b USING(batch_no) ORDER BY b.batch_no,a.warehouse_code,a.at,a.tx`,
         [farm.company, farm.code, farm.warehouses, window.start, asOf],
       );
-      const access = this.cls.get<DataScopeContext>('dataScope')!;
-      const [unassigned] = await m.query(
-        `SELECT EXISTS(SELECT 1 FROM egg_daily_events e
-        LEFT JOIN egg_daily_farm_warehouses w USING(company_code,warehouse_code)
-        LEFT JOIN egg_daily_commits c ON c.transaction_ref=e.commit_ref
-        WHERE e.company_code=$1 AND ($2 OR e.warehouse_code=ANY($3::text[])) AND coalesce(c.committed_at,e.recorded_at)<$4
-          AND e.farm_code IS NULL AND w.farm_code IS NULL AND e.kind='PHYSICAL' AND e.quantity<>0
-        GROUP BY e.warehouse_code,e.batch_no,e.unit
-        HAVING sum(e.quantity)<>0 OR bool_or(coalesce(c.committed_at,e.recorded_at)>=$5)) AS found`,
-        [
-          farm.company,
-          access.isGlobal,
-          access.allowedWarehouseCodes ?? [],
-          asOf,
-          window.start,
-        ],
-      );
+      const diagnostics = await this.attribution(m, farm, date, asOf);
       const [custody] = closed
         ? [{ changed: false }]
         : await m.query(
@@ -305,10 +440,6 @@ export class EggDailyService {
       if (custody.changed)
         result.issues.push(
           '有仓库的当前归属与在库批次归属不一致，实物仍按原入库或调拨记录归场',
-        );
-      if (unassigned.found)
-        result.issues.push(
-          '可见仓内有鸡蛋流水尚无唯一鸡场归属，合计仅含已归属数量',
         );
       if (config.missing)
         result.issues.push(
@@ -337,24 +468,31 @@ export class EggDailyService {
         asOf: asOf.toISOString(),
         start: window.start.toISOString(),
         end: window.end.toISOString(),
+        attribution: {
+          farmCount: diagnostics.farmRows.length,
+          companyCount: diagnostics.companyRows.length,
+          version: diagnostics.version,
+        },
       };
+      const persistedReport = { ...report, attribution: undefined };
       if (
         closed &&
         covered &&
+        !diagnostics.farmRows.length &&
         !result.issues.length &&
         farm.warehouses.length
       ) {
         const [saved] = await m.query(
           `INSERT INTO egg_daily_sealed(farm_code,business_date,scope_key,report) VALUES($1,$2,$3,$4::jsonb)
           ON CONFLICT(farm_code,business_date,scope_key) DO NOTHING RETURNING report`,
-          [farm.code, date, scope, JSON.stringify(report)],
+          [farm.code, date, scope, JSON.stringify(persistedReport)],
         );
         if (!saved) {
           const [prior] = await m.query(
             'SELECT report FROM egg_daily_sealed WHERE farm_code=$1 AND business_date=$2 AND scope_key=$3',
             [farm.code, date, scope],
           );
-          return { data: prior.report };
+          return { data: { ...prior.report, attribution: report.attribution } };
         }
       }
       return { data: report };

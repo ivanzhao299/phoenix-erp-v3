@@ -58,6 +58,18 @@ it('选择鸡场、显示已启用分档、钻取已出具版本，切场清理�
           offset: 0,
         },
       };
+    if (path.includes('/attribution?'))
+      return {
+        data: {
+          count: 1,
+          rows: [{
+            warehouse: path.includes('scope=farm') ? '待核仓甲' : '待归属仓乙',
+            batch: 'UNASSIGNED-01', unit: null, opening: '5', change: '-5',
+            balance: '0', activity: true, reason: 'NO_CANDIDATE',
+            candidateCount: 0, latestAt: '2026-12-04T04:00:00Z', reference: 'IN-01',
+          }],
+        },
+      };
     return {
       data: {
         date: '2026-11-30',
@@ -70,12 +82,25 @@ it('选择鸡场、显示已启用分档、钻取已出具版本，切场清理�
         columns: [col],
         total: col,
         issues: [],
+        attribution: { farmCount: 1, companyCount: 1, version: 'attr-v1' },
       },
     };
   });
   try {
     await act(async () => root.render(<Page />));
     expect(host.querySelector('h2')?.textContent).toContain('场甲');
+    expect(host.textContent).toContain('本场相关待核：1');
+    const attributionButton = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('本场相关待核'))!;
+    await act(async () => attributionButton.click());
+    expect(host.textContent).toContain('待核仓甲');
+    expect(get.mock.calls.at(-1)?.[0]).toContain('version=attr-v1');
+    expect(get.mock.calls.at(-1)?.[0]).toContain('scope=farm');
+    expect(host.textContent).toContain('本日有实物变动');
+    const companyButton = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('公司可见仓待归属'))!;
+    await act(async () => companyButton.click());
+    expect(host.textContent).toContain('待归属仓乙');
+    expect(host.textContent).not.toContain('待核仓甲');
+    expect(get.mock.calls.at(-1)?.[0]).toContain('scope=company');
     const cell = host.querySelector<HTMLButtonElement>(
       'button[aria-label="1号蛋 · 红壳 日产蛋入库"]',
     )!;
@@ -89,6 +114,8 @@ it('选择鸡场、显示已启用分档、钻取已出具版本，切场清理�
     });
     expect(host.querySelector('h2')?.textContent).toContain('场乙');
     expect(host.textContent).not.toContain('BATCH-001');
+    expect(host.textContent).not.toContain('待核仓甲');
+    expect(host.textContent).not.toContain('待归属仓乙');
   } finally {
     await act(async () => root.unmount());
     host.remove();
