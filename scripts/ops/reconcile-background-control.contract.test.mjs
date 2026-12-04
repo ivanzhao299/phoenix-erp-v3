@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { assertDisconnectedOpenParticipant } from './reconcile-background-control.mjs';
+import { assertDisconnectedOpenParticipant, assertStrandedFenceBinding } from './reconcile-background-control.mjs';
 
 const script = fs.readFileSync(path.join(import.meta.dirname, 'reconcile-background-control.mjs'), 'utf8');
 const workflow = fs.readFileSync(path.join(import.meta.dirname, '..', '..', '.github', 'workflows', 'production-background-reconciliation.yml'), 'utf8');
@@ -37,10 +37,35 @@ test('background control reconciliation workflow is dispatch-gated and stages re
   assert.match(workflow, /cd \/data\/phoenix-erp/);
   assert.match(workflow, /PRODUCTION_CONTROL_BOOTSTRAP_B64/);
   assert.match(workflow, /git_safe show "\$TARGET_SHA:scripts\/ops\/\$helper"/);
-  // Read-only phases never fast-forward the production checkout; reconcile may.
+  // The protected helper owns the checkout change for reconcile.
   assert.match(workflow, /case "\$PHASE" in inspect\|revive-participant\|revive-disconnected-open\)/);
+  assert.match(workflow, /;; reconcile\)\n\s*#[^\n]*\n\s*;; \*\)/);
   assert.match(workflow, /git_safe merge --ff-only "\$TARGET_SHA"/);
-  assert.match(script, /if \(mode === 'reconcile' && targetSha !== git\(\['rev-parse', 'HEAD'\]\)\) hold\('CHECKOUT'\)/);
+  assert.match(workflow, /SESSION_OWNER,EXPECTED_FENCE_TARGET_SHA,DEAD_RUN_ID/);
+  assert.match(workflow, /if \[ "\$PHASE" = "reconcile" \]; then\n\s*\[\[ "\$SESSION_OWNER" =~ [^\n]+\n\s*\[\[ "\$EXPECTED_FENCE_TARGET_SHA" =~ /);
+});
+
+test('stranded fence cleanup requires both approved values under the production lock', () => {
+  const owner = '123-1';
+  const target = 'a'.repeat(40);
+  const record = { owner, targetSha: target };
+  assert.doesNotThrow(() => assertStrandedFenceBinding(record, owner, target));
+
+  for (const [requestedOwner, requestedTarget] of [
+    ['123-2', target],
+    [owner, 'b'.repeat(40)],
+    ['', target],
+    [owner, ''],
+    [owner, target.slice(0, 8)],
+  ]) {
+    assert.throws(() => assertStrandedFenceBinding(record, requestedOwner, requestedTarget), /HOLD_STRANDED_FENCE_BINDING/);
+  }
+  assert.match(script, /if \(mode === 'reconcile'\) hold\('STRANDED_FENCE_NOT_FOUND'\)/);
+  const lock = script.indexOf('verifyContext(root, stateDirectory);');
+  const binding = script.indexOf('assertStrandedFenceBinding(record, process.env.SESSION_OWNER, process.env.EXPECTED_FENCE_TARGET_SHA);');
+  const checkout = script.indexOf("git(['merge', '--ff-only', targetSha]);");
+  const clearHold = script.indexOf("mark('CLEAR_HOLD');", binding);
+  assert.ok(lock !== -1 && lock < binding && binding < checkout && checkout < clearHold);
 });
 
 test('participant revival is the only reset for an invisible generation watermark', () => {
@@ -53,7 +78,7 @@ test('participant revival is the only reset for an invisible generation watermar
   // Standard revival still refuses an existing control record.
   assert.match(script, /!openRecovery && fs\.existsSync\(recordPath\)/);
   // Revival never touches the production checkout.
-  assert.match(script, /mode === 'reconcile' && targetSha !== git/);
+  assert.match(script, /BACKGROUND_RECONCILIATION=REVIVED[^\n]+\n\s*process\.exit\(0\);/);
 });
 
 test('clearing a hold persists the generation high-water mark', () => {

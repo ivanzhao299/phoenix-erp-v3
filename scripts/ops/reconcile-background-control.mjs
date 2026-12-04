@@ -27,7 +27,8 @@
  * Invariants enforced before any deletion (failure stops with a *_HOLD code):
  *   - the production context is the contract repository/state directory and
  *     the caller holds the FD9 mutation lock (production-control-bootstrap)
- *   - checkout is clean main at TARGET_SHA and origin/main agrees
+ *   - checkout is clean main and origin/main agrees with TARGET_SHA
+ *   - the stranded owner and target match the dispatch before any checkout change
  *   - floor.json v3 READY and active.json v3 SUCCESS agree on floorSha
  *   - no deployment transaction.json / policy-transition.json is in flight
  *   - the private record shape is a stranded FENCED/CODE_HOLD (or
@@ -73,6 +74,11 @@ export function assertReanchorStrandedRuntime(record, floor, active, actual) {
   return true;
 }
 
+export function assertStrandedFenceBinding(record, expectedOwner, expectedTargetSha) {
+  if (!/^\d+-\d+$/.test(expectedOwner || '') || !/^[a-f0-9]{40}$/.test(expectedTargetSha || '')
+    || record.owner !== expectedOwner || record.targetSha !== expectedTargetSha) hold('STRANDED_FENCE_BINDING');
+}
+
 export function assertDisconnectedOpenParticipant({ record, manifest, active, before, containerId }) {
   assertNoCutoverControlState(record);
   if (record?.phase !== 'OPEN' || record.holdReason || manifest?.phase !== 'OPEN' ||
@@ -103,9 +109,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     mark('CHECKOUT');
     if (!/^[a-f0-9]{40}$/.test(targetSha)) hold('TARGET_SHA');
     if (git(['branch', '--show-current']) !== 'main' || git(['status', '--porcelain', '--untracked-files=all'])) hold('WORKTREE_NOT_CLEAN_MAIN');
-    // Inspection is read-only and must work while the checkout is still behind;
-    // only the mutating reconcile binds to an exactly checked-out target.
-    if (mode === 'reconcile' && targetSha !== git(['rev-parse', 'HEAD'])) hold('CHECKOUT');
     mark('REMOTE_MAIN');
     if (targetSha !== git(['ls-remote', 'origin', 'refs/heads/main']).split(/\s/)[0]) hold('REMOTE_MAIN');
     mark('HOLD_SHAPE');
@@ -360,7 +363,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.exit(0);
     }
     const privateFile = path.join(stateDirectory, 'background-control.json');
-    if (!fs.existsSync(privateFile)) { console.log(cutoverPending ? 'BACKGROUND_RECONCILIATION=CUTOVER_PENDING' : 'BACKGROUND_RECONCILIATION=NOOP'); process.exit(0); }
+    if (!fs.existsSync(privateFile)) {
+      if (mode === 'reconcile') hold('STRANDED_FENCE_NOT_FOUND');
+      console.log(cutoverPending ? 'BACKGROUND_RECONCILIATION=CUTOVER_PENDING' : 'BACKGROUND_RECONCILIATION=NOOP');
+      process.exit(0);
+    }
     const record = secureJson(privateFile);
     const manifest = readPublicManifest(PUBLIC_DIRECTORY);
     if (!record || !/^\d+-\d+$/.test(record.owner || '') || !/^[a-f0-9]{40}$/.test(record.targetSha || '')
@@ -385,6 +392,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log('BACKGROUND_RECONCILIATION=INSPECTED');
       process.exit(0);
     }
+    assertStrandedFenceBinding(record, process.env.SESSION_OWNER, process.env.EXPECTED_FENCE_TARGET_SHA);
     const publishCrash = record.phase === 'PUBLISHING_FENCE' && !manifest;
     if (!publishCrash) {
       if (!['FENCED', 'CODE_HOLD'].includes(record.phase) || !record.holdReason) hold('STATE_SHAPE');
@@ -399,6 +407,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const expectedWeb = fullRecord ? active.active.web.revision : active.active.web.revision;
     if (actual.api.revision !== expectedApi || actual.web.revision !== expectedWeb) hold('RUNTIME_DRIFT');
     if (!fullRecord && record.targetSha === floor.floorSha) hold('TARGET_ACTIVE_USE_DEPLOYMENT_RECOVERY');
+    if (targetSha !== git(['rev-parse', 'HEAD'])) git(['merge', '--ff-only', targetSha]);
+    if (targetSha !== git(['rev-parse', 'HEAD'])) hold('CHECKOUT');
     mark('CLEAR_HOLD');
     // Evidence first: the full record stays in the reviewed workflow log.
     console.log(JSON.stringify({ cleared: { record, manifest } }));

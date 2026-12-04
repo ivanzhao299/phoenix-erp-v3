@@ -21,7 +21,11 @@ on:
         required: false
         type: string
       session_owner:
-        description: 'complete-background-open only: the <run>-<attempt> whose verified deploy needs its OPEN published'
+        description: 'reconcile or complete-background-open: the exact <run>-<attempt> that owns the fence'
+        required: false
+        type: string
+      expected_fence_target_sha:
+        description: 'reconcile only: the full SHA recorded in the stranded fence, distinct from expected_main_sha'
         required: false
         type: string
       dead_run_id:
@@ -61,13 +65,20 @@ jobs:
         env:
           CONFIRM: ${{ inputs.confirm_reconciliation }}
           EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          PHASE: ${{ inputs.phase }}
+          SESSION_OWNER: ${{ inputs.session_owner }}
+          EXPECTED_FENCE_TARGET_SHA: ${{ inputs.expected_fence_target_sha }}
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA"
-          if [ "${{ inputs.phase }}" != "inspect" ]; then
+          if [ "$PHASE" != "inspect" ]; then
             test "$CONFIRM" = RECONCILE_PRODUCTION_BACKGROUND_CONTROL
+          fi
+          if [ "$PHASE" = "reconcile" ]; then
+            [[ "$SESSION_OWNER" =~ ^[0-9]+-[0-9]+$ ]]
+            [[ "$EXPECTED_FENCE_TARGET_SHA" =~ ^[a-f0-9]{40}$ ]]
           fi
       - name: Prepare trusted helpers
         run: |
@@ -84,6 +95,7 @@ jobs:
           PHASE: ${{ inputs.phase }}
           PROMOTION_RUN_ID: ${{ inputs.promotion_run_id }}
           SESSION_OWNER: ${{ inputs.session_owner }}
+          EXPECTED_FENCE_TARGET_SHA: ${{ inputs.expected_fence_target_sha }}
           DEAD_RUN_ID: ${{ inputs.dead_run_id }}
           PREPARED_RUN_ID: ${{ inputs.prepared_run_id }}
           PREPARED_TARGET_SHA: ${{ inputs.prepared_target_sha }}
@@ -100,7 +112,7 @@ jobs:
           proxy_username: ${{ secrets.DEPLOY_PROXY_USER || secrets.DEPLOY_USER }}
           proxy_key: ${{ secrets.DEPLOY_PROXY_SSH_KEY || secrets.DEPLOY_SSH_KEY }}
           proxy_port: 22
-          envs: TARGET_SHA,PHASE,PROMOTION_RUN_ID,SESSION_OWNER,DEAD_RUN_ID,PREPARED_RUN_ID,PREPARED_TARGET_SHA,PREPARED_PREVIOUS_FLOOR_SHA,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
+          envs: TARGET_SHA,PHASE,PROMOTION_RUN_ID,SESSION_OWNER,EXPECTED_FENCE_TARGET_SHA,DEAD_RUN_ID,PREPARED_RUN_ID,PREPARED_TARGET_SHA,PREPARED_PREVIOUS_FLOOR_SHA,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
           command_timeout: 8m
           script: |
             set -Eeuo pipefail
@@ -118,6 +130,8 @@ jobs:
             case "$PHASE" in inspect|revive-participant|revive-disconnected-open)
               # Inspection and participant restarts never move the production checkout.
               echo "READONLY_PHASE_CHECKOUT=$(git_safe rev-parse HEAD)"
+            ;; reconcile)
+              # The helper checks the requested fence under FD9 before fast-forwarding.
             ;; *)
               # Guarded fast-forward only, exactly like the runtime-pin repair.
               if [ "$(git_safe rev-parse HEAD)" != "$TARGET_SHA" ]; then
