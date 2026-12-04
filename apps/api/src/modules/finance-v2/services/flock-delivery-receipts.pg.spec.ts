@@ -232,6 +232,24 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     expect(await invoices.flockSettlement(firstDay, true)).toMatchObject({
       creation_status: 'EXISTING', invoice_id: created.invoice_id,
     });
+
+    await db.query(`INSERT INTO fin_cash_accounts (account_code,account_name,company_code,currency_code)
+      VALUES ('PILOT-CNY','Isolated pilot account',$1,'CNY')`, [company]);
+    const receipt = await receipts.create({
+      companyCode: company, customerCode: 'K', customerName: 'Fixture customer',
+      amountOriginal: 1000, receiptDate: '2026-12-04', currencyCode: 'CNY', baseCurrency: 'CNY',
+      exchangeRate: 1, receivedAccountCode: 'PILOT-CNY', flockInvoiceId: created.invoice_id, paymentKey: randomUUID(),
+    });
+    await receipts.confirm(String(receipt.id), {
+      allocations: [{ arInvoiceId: created.invoice_id, allocatedAmountOriginal: 1000 }],
+    });
+    expect(await invoices.flockSettlement(firstDay)).toMatchObject({
+      collection_status: 'PARTIAL', received_amount: '1000.00', outstanding_amount: '2000.00',
+    });
+    expect(await db.query(`SELECT company_code,currency_code,amount,direction
+      FROM fin_cash_transactions WHERE source_type='AR_RECEIPT' AND source_id=$1`, [receipt.id])).toEqual([{
+      company_code: company, currency_code: 'CNY', amount: '1000.00', direction: 'IN',
+    }]);
   });
 
 });
