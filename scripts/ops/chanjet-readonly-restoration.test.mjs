@@ -59,13 +59,15 @@ test('floor promotion binds exact separately approved SHA and actual running API
 test('v3 floor re-anchor binds old floor, new main, runtime identity and the criticalFiles delta',()=>{
   const previousFloor={...floor};
   const previousActive={version:3,floorSha:sha,configSha:sha,outcome:'SUCCESS',active:actual,protectedImages:[],migrationBaseline:actual.api.revision};
-  const target='b'.repeat(40);
+  const target='d'.repeat(40);
   const args={previousFloor,previousActive,actual,target,approvedSha:target,runId:'13-1',scope:{baseline:actual.api.revision,target,changed:[]},criticalFilesChanged:true,expectedPreviousFloorSha:sha,now};
   const plan=promotionPlan(args);
   assert.equal(plan.floor.version,3);assert.equal(plan.floor.floorSha,target);assert.equal(plan.floor.chanjetPolicy,'HOLD');assert.equal(plan.floor.readonlyApproval,null);
   assert.deepEqual(plan.floor.operationalTuple,tuple);
   assert.equal(plan.active.version,3);assert.equal(plan.active.outcome,'CONFIG_READY_HOLD');assert.equal(plan.active.floorSha,target);assert.equal(plan.active.configSha,target);
   assert.equal(plan.marker.operation,'CODE_HOLD');assert.equal(plan.marker.previousFloorSha,sha);assert.equal(plan.marker.target,target);
+  assert.deepEqual(plan.active.active.web,actual.web);
+  assert.deepEqual(plan.marker.previous,actual);
   const sameShaScope={baseline:actual.api.revision,target:sha,changed:[]};
   for(const [change,re] of [
     [{criticalFilesChanged:false},/FLOOR_REANCHOR_WITHOUT_CONTRACT_CHANGE/],
@@ -78,8 +80,9 @@ test('v3 floor re-anchor binds old floor, new main, runtime identity and the cri
     [{previousActive:{version:2,floorSha:sha,outcome:'SUCCESS',active:actual}},/FLOOR_PROMOTION_APPROVAL/],
     [{scope:{baseline:actual.api.revision,target,changed:['apps/api/src/database/migrations/x.ts']}},/FLOOR_PROMOTION_APPROVAL/],
     [{actual:{api:pin('c'),web:pin('b')}},/FLOOR_PROMOTION_APPROVAL/],
+    [{actual:{...actual,web:{...actual.web,imageId:pin('e').imageId}}},/FLOOR_PROMOTION_APPROVAL/],
     [{previousActive:{...previousActive,outcome:'ROLLED_BACK'}},/FLOOR_PROMOTION_APPROVAL/],
-    [{approvedSha:'d'.repeat(40)},/FLOOR_PROMOTION_APPROVAL/],
+    [{approvedSha:'f'.repeat(40)},/FLOOR_PROMOTION_APPROVAL/],
     [{previousFloor:{...floor,operationalTuple:{...tuple,CHANJET_READONLY_SYNC_ENABLED:'true'}}},/FLOOR_PROMOTION_APPROVAL/],
   ])assert.throws(()=>promotionPlan({...args,...change}),re,JSON.stringify(change));
 });

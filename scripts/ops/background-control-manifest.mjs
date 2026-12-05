@@ -57,6 +57,11 @@ export function assertNoCutoverControlFiles(directory = CONTRACT.stateDirectory,
 }
 export function validateBinding(binding) {
   if (!binding || !/^\d+-\d+$/.test(binding.owner) || !sha(binding.previousFloorSha) || !sha(binding.targetSha)) fail('EXACT_RUN_AND_DOUBLE_SHA_REQUIRED');
+  if (Object.hasOwn(binding, 'previousWebRevision') && (binding.deployMode !== 'full'
+    || !sha(binding.previousWebRevision) || !sha(binding.configFloorSha)
+    || binding.previousWebRevision === binding.previousFloorSha || binding.previousWebRevision === binding.targetSha)) {
+    fail('FULL_SPLIT_WEB_BINDING');
+  }
   // previousFloorSha is the previous executor revision (also used by full
   // releases). Descendant API re-anchors separately bind the old config floor.
   if (Object.hasOwn(binding, 'previousConfigFloorSha') && (binding.deployMode !== 'api'
@@ -74,7 +79,7 @@ export function validateBinding(binding) {
       || JSON.stringify(Object.keys(c).sort()) !== JSON.stringify(cutoverKeys) || !uuid(c.manifestId) || !uuid(c.admissionId)
       || !Number.isSafeInteger(c.manifestVersion) || c.manifestVersion < 0 || !hash(c.contentHash) || !hash(c.snapshotSha256)
       || !['INIT','ATTACH'].includes(c.mode) || binding.previousFloorSha !== binding.targetSha
-      || ['deployMode','configFloorSha','previousConfigFloorSha'].some(key => Object.hasOwn(binding,key))) fail('CUTOVER_BINDING_REQUIRED');
+      || ['deployMode','configFloorSha','previousConfigFloorSha','previousWebRevision'].some(key => Object.hasOwn(binding,key))) fail('CUTOVER_BINDING_REQUIRED');
   }
   return binding;
 }
@@ -83,7 +88,7 @@ export function validateBinding(binding) {
 export function assertSameBinding(actual, expected) {
   validateBinding(expected);
   try { validateBinding(actual); } catch { fail('OWNER_OR_TRANSACTION_MISMATCH'); }
-  for (const key of ['owner', 'previousFloorSha', 'targetSha', 'deployMode', 'configFloorSha', 'previousConfigFloorSha', 'purpose']) {
+  for (const key of ['owner', 'previousFloorSha', 'targetSha', 'deployMode', 'configFloorSha', 'previousConfigFloorSha', 'previousWebRevision', 'purpose']) {
     if (Object.hasOwn(actual, key) !== Object.hasOwn(expected, key) || actual[key] !== expected[key]) fail('OWNER_OR_TRANSACTION_MISMATCH');
   }
   if (Object.hasOwn(actual, 'cutover') !== Object.hasOwn(expected, 'cutover')
@@ -95,7 +100,7 @@ export function assertSameBinding(actual, expected) {
 export function bindingFromPrivateRecord(record) {
   validateBinding(record);
   const binding = { owner: record.owner, previousFloorSha: record.previousFloorSha, targetSha: record.targetSha };
-  for (const key of ['deployMode', 'configFloorSha', 'previousConfigFloorSha']) {
+  for (const key of ['deployMode', 'configFloorSha', 'previousConfigFloorSha', 'previousWebRevision']) {
     if (Object.hasOwn(record, key)) binding[key] = record[key];
   }
   if (Object.hasOwn(record,'purpose')) binding.purpose = record.purpose;

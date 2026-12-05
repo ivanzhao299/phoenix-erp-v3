@@ -22,6 +22,12 @@ READY(active API/Web=Rprev, floor=F)
 
 full record 的 `previousFloorSha` 表示上一运行时 revision，`configFloorSha` 表示配置 floor。这样连续 full 发布不会把已 OPEN 的 target 错当成 floor。criticalFiles 变化仍必须走既有 API-only floor re-anchor；full 不隐式重锚定，也不接受 same-floor 重启伪装。
 
+### Web 单独发布后的全量发布
+
+一次成功的 Web-only 发布会更新 Web 运行版本，后台围栏仍绑定当前 API。后续无迁移的 full 发布从受保护的 active 记录分别绑定旧 API、旧 Web 和配置 floor，沿主分支提交历史验证三者及新目标。正式前置凭证分别核对两套旧镜像与回退记录，正式后置凭证验证 API 和 Web 均健康运行在新目标。旧全量发布记录继续按原来的同版本基线验证。
+
+首次安装该协议会修改配置 floor 管控的脚本。生产 API 与配置 floor 同版本时，先通过既有的显式 API-only floor re-anchor 安装新协议，锁定实际的旧 Web 镜像并保持服务运行。该步骤成功且 API 回到 OPEN 后，再走 Web-only 发布已有的同一目标版本。两个阶段都使用现有的发布凭证链。
+
 ## 迁移、并发、失败和恢复
 
 `production-deployment-state begin` 在 fenced body 内执行；`RUN_MIG` 不再被 shell 无条件改为 false。迁移路径必须已有 controlled-pending-migration CAS receipt 与生产 ledger digest；缺 receipt 在 fence 前报 `FULL_MIGRATION_RECEIPT_REQUIRED:<file>`，有 receipt 的迁移可幂等重放。workflow concurrency、FD9、advisory locks、owner/generation/CAS 共同防并发；第二次 full 以 active API/Web revision 为 participant 基线。

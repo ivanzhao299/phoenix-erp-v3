@@ -135,6 +135,32 @@ export function completedDeploymentEvidenceBinding(deployment, binding) {
     configFloorSha: binding.configFloorSha || (deployMode === 'full' ? binding.previousFloorSha : binding.targetSha), deployMode,
     evidenceSchema: modeBound ? MODE_EVIDENCE_SCHEMA : EVIDENCE_SCHEMA };
 }
+/** Bind a full release's protected PRE snapshot to both recorded old runtime
+ * image pins. API-only receipts do not change their historical contract. */
+export function assertFullDeploymentPreviousEvidence(deployment, binding, pre) {
+  if (deployment.deployMode !== 'full') return true;
+  const expected = {
+    api: { revision: binding.previousFloorSha, imageId: deployment.previous?.api?.imageId },
+    web: { revision: binding.previousWebRevision || binding.previousFloorSha, imageId: deployment.previous?.web?.imageId },
+  };
+  for (const service of ['api', 'web']) {
+    const snapshot = pre?.containers?.[service];
+    const previous = expected[service];
+    if (!/^[a-f0-9]{40}$/.test(previous.revision || '')
+      || !/^sha256:[a-f0-9]{64}$/.test(previous.imageId || '')
+      || snapshot?.ociRevision !== previous.revision || snapshot?.image !== previous.imageId) {
+      fail('FULL_PREVIOUS_RUNTIME_EVIDENCE');
+    }
+  }
+  return true;
+}
+export function assertSplitFullMigrationScope(deployment, binding) {
+  if (Object.hasOwn(binding, 'previousWebRevision')
+    && (!Array.isArray(deployment.migrationPaths) || deployment.migrationPaths.length !== 0)) {
+    fail('FULL_SPLIT_MIGRATION_SCOPE');
+  }
+  return true;
+}
 /** A descendant API re-anchor must prove both the authorized old floor F and
  * the replaced runtime R using the existing immutable promotion archive. */
 export function assertReanchorPromotion(binding, promotion) {
@@ -172,7 +198,7 @@ export function verifyCompletedDeployment(binding, participants) {
     || deployment.floorSha !== floorSha || floor.floorSha !== floorSha || active.floorSha !== floorSha
     || deployment.previous?.api?.revision !== binding.previousFloorSha || deployment.active?.api?.revision !== binding.targetSha
     || active.active?.api?.revision !== binding.targetSha || floor.chanjetPolicy !== 'HOLD' || floor.readonlyApproval !== null
-    || (mode === 'full' && (deployment.previous?.web?.revision !== binding.previousFloorSha
+    || (mode === 'full' && (deployment.previous?.web?.revision !== (binding.previousWebRevision || binding.previousFloorSha)
       || deployment.active?.web?.revision !== binding.targetSha || active.active?.web?.revision !== binding.targetSha))
     || (mode === 'api' && deployment.active?.web?.revision !== deployment.previous?.web?.revision)
     || !Array.isArray(deployment.migrationPaths)
@@ -184,8 +210,11 @@ export function verifyCompletedDeployment(binding, participants) {
   if (!evidence || !evidence.pre || !evidence.post || !evidence.log) fail('DEPLOY_EVIDENCE_REQUIRED');
   for (const file of [evidence.pre, evidence.post, evidence.log]) assertContained(file, CONTRACT.stateDirectory);
   const evidenceBinding = completedDeploymentEvidenceBinding(deployment, binding);
+  assertSplitFullMigrationScope(deployment, binding);
   // Read protected formal receipts, then independently re-inspect live identity.
+  const pre = secureJson(evidence.pre);
   const post = secureJson(evidence.post);
+  assertFullDeploymentPreviousEvidence(deployment, binding, pre);
   verifyEvidenceFiles(evidence.pre, evidence.post, evidence.log, evidenceBinding);
   const live = verifyLiveSnapshot(post, evidenceBinding);
   if (JSON.stringify(captureRuntime()) !== JSON.stringify(active.active)
