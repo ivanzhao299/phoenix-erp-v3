@@ -657,7 +657,7 @@ for (const mobile of [false, true]) {
   test.describe('LAK delivery finance preview on ' + (mobile ? 'mobile' : 'desktop'), () => {
     if (mobile) test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
-    async function openDeliveryForm(page: Page, setup?: () => Promise<void>) {
+    async function openDeliveryForm(page: Page, setup?: () => Promise<unknown>) {
       const heldId = '30000000-0000-4000-8000-000000000677';
       await workspaceFixture(page);
       await page.route('**/api/v3/farm/flock-lifecycle/held', route => route.fulfill({ json: { code: 200, data: [
