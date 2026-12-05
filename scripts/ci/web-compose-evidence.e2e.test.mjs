@@ -122,7 +122,8 @@ test('actual Compose Web-only replacement, evidence refusal and owner cleanup',{
     const floor={version:3,phase:'READY',floorSha:restoreBinding.configFloorSha,chanjetPolicy:'HOLD',readonlyApproval:null};
     const fullEnv={DEPLOY_MODE:'full',BUILD_API:'true',BUILD_WEB:'true',RUN_MIG:'false',TARGET_SHA:revisions[1],DEPLOY_RUN_ID:restoreBinding.runId};
     const activeEnvelope=snap=>({version:3,floorSha:floor.floorSha,outcome:'SUCCESS',active:activePins(snap)});
-    assert.throws(()=>fullDeploymentBinding(fullEnv,floor,activeEnvelope(restorePre)),/FULL_FLOOR_RUNTIME_BINDING/);
+    // A split full release needs a target beyond both running revisions.
+    assert.throws(()=>fullDeploymentBinding(fullEnv,floor,activeEnvelope(restorePre)),/FULL_SPLIT_WEB_BINDING/);
     const full=fullDeploymentBinding(fullEnv,floor,activeEnvelope(restorePost));
     assert.equal(full.previousFloorSha,revisions[0]);
     cases.push('ACTUAL_WEB_BASELINE_RESTORED_FULL_ADMISSION');
