@@ -1,0 +1,99 @@
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import type { EntityManager } from 'typeorm';
+
+export const flockFxCompany = 'COMP-LAO-AGRI';
+export const flockFxCurrency = 'LAK';
+export const flockFxBase = 'CNY';
+
+export function canUseFlockFx(company: string, currency: string, base: string) {
+  return company === flockFxCompany && currency === flockFxCurrency && base === flockFxBase;
+}
+
+export function normalizeFlockFxRate(input: string) {
+  if (!/^\d{1,10}(?:\.\d{1,8})?$/.test(input) || !/[1-9]/.test(input)) {
+    throw new BadRequestException('汇率须为正数，最多八位小数');
+  }
+  return input;
+}
+
+export function requireFlockFxDate(input: string) {
+  const date = new Date(input);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input) || !Number.isFinite(date.valueOf())
+    || date.toISOString().slice(0, 10) !== input) {
+    throw new BadRequestException('日期须为有效的 YYYY-MM-DD');
+  }
+  return input;
+}
+
+export function flockFxToday() {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Vientiane', dateStyle: 'short' }).format(new Date());
+}
+
+export async function findFlockFxQuote(db: EntityManager, company: string, day: string) {
+  const [quote] = await db.query(`
+    SELECT id::text, rate::text, rate_date::text, revision, source_reference
+    FROM fin_flock_ar_fx_quotes WHERE company_code=$1 AND rate_date=$2
+    ORDER BY revision DESC LIMIT 1
+  `, [company, day]) as Array<{ id: string; rate: string; rate_date: string; revision: number; source_reference: string }>;
+  return quote;
+}
+
+export async function isFlockFxSchemaReady(db: EntityManager) {
+  const [schema] = await db.query("SELECT to_regclass('fin_flock_ar_fx_periods') IS NOT NULL AS ready");
+  return schema.ready === true;
+}
+
+export async function requireFlockFxSchema(db: EntityManager) {
+  if (!await isFlockFxSchemaReady(db)) throw new ConflictException('孟赛 LAK 试点尚未启用');
+}
+
+// Serializes changes to the latest approved quote with creation/confirmation using the same day.
+export async function lockFlockFxQuote(db: EntityManager, company: string, day: string) {
+  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`flock-ar-fx:${company}:${day}`]);
+}
+
+export async function findFlockFxPeriod(db: EntityManager, company: string, day: string, writing = false) {
+  const month = day.slice(0, 7) + '-01';
+  if (writing) await lockFlockFxPeriodChange(db, company, month);
+  const [period] = await db.query(`
+    SELECT version,state FROM fin_flock_ar_fx_periods WHERE company_code=$1 AND period_month=$2
+    ORDER BY version DESC LIMIT 1
+  `, [company, month]) as Array<{ version: number; state: string }>;
+  return period?.state === 'OPEN' ? period : undefined;
+}
+
+export async function lockFlockFxPeriodChange(db: EntityManager, company: string, month: string) {
+  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`flock-ar-fx-period:${company}:${month}`]);
+}
+
+export async function lockFlockFxPeriod(db: EntityManager, company: string, invoiceDay: string, postingDay: string) {
+  requireFlockFxDate(postingDay);
+  if (postingDay < invoiceDay || postingDay > flockFxToday() || postingDay.slice(0, 7) !== invoiceDay.slice(0, 7)) {
+    throw new ConflictException('本试点仅在同一开放期间核销或冲销外币应收，跨期请交财务核对');
+  }
+  const period = await findFlockFxPeriod(db, company, postingDay, true);
+  if (!period) throw new ConflictException('外币应收记账期间未开放');
+  return period;
+}
+
+export async function flockFxPostingAmounts(db: EntityManager, receiptAmount: string, rate: string,
+  outstanding: string, carrying: string) {
+  const [amounts] = await db.query(`
+    WITH measured AS (
+      SELECT round($1::numeric * $2::numeric, 2) AS cash_base,
+        CASE WHEN $1::numeric=$3::numeric THEN $4::numeric
+          ELSE round($4::numeric * $1::numeric / $3::numeric, 2) END AS ar_release_base
+    )
+    SELECT cash_base::text, ar_release_base::text, (cash_base-ar_release_base)::text AS fx_difference
+    FROM measured
+  `, [receiptAmount, rate, outstanding, carrying]) as Array<{ cash_base: string; ar_release_base: string; fx_difference: string }>;
+  return amounts;
+}
+
+// Call while holding the receivable row lock. A later event may already have
+// allocated the remaining carrying amount, including the final rounding cent.
+export async function assertFlockFxEventOrder(db: EntityManager, invoiceId: string, postingDay: string) {
+  const [later] = await db.query(`SELECT 1 FROM fin_flock_ar_fx_events
+    WHERE invoice_id=$1 AND posting_date>$2 LIMIT 1`, [invoiceId, postingDay]);
+  if (later) throw new ConflictException('该应收已有更晚日期的核销或冲销，请交财务核对入账顺序');
+}

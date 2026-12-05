@@ -5,8 +5,12 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { ClsService }       from 'nestjs-cls';
-import { flockArNumber, isFlockArNumber } from './flock-ar-receipts';
+import { flockArNumber, flockMoneyCents, isFlockArNumber } from './flock-ar-receipts';
 import { readFlockArCompanyEligibility, flockArCompanyPolicies } from './flock-ar-company-policy';
+import { canUseFlockFx, findFlockFxPeriod, findFlockFxQuote, flockFxBase, flockFxCompany, flockFxToday,
+  isFlockFxSchemaReady, lockFlockFxPeriodChange, lockFlockFxQuote, normalizeFlockFxRate,
+  requireFlockFxDate, requireFlockFxSchema } from './flock-ar-fx';
+import type { ApproveFlockFxQuoteDto, SetFlockFxPeriodDto } from '../dto/ar-receipt.dto';
 import type { DataScopeContext } from '../../org/services/data-scope.service';
 import {
   CreateArInvoiceDto,
@@ -188,8 +192,8 @@ export class ArInvoicesService {
     const inv = await this.assertOwnership(id);
     // 取收款核销记录
     const allocs = await this.ds.query(
-      `SELECT a.id, a.receipt_id::text AS receipt_id, a.receipt_no, a.allocated_amount_original, a.currency_code,
-              r.receipt_date, r.receipt_method, r.bank_ref, r.status AS receipt_status,
+      `SELECT a.id, a.receipt_id::text AS receipt_id, a.receipt_no, a.allocated_amount_original, a.allocated_amount_base, a.currency_code,
+              r.receipt_date, r.receipt_method, r.bank_ref, r.status AS receipt_status, r.amount_base AS receipt_amount_base,
               a.created_at
        FROM fin_ar_receipt_allocations a
        JOIN fin_ar_receipts r ON r.id = a.receipt_id
@@ -201,6 +205,14 @@ export class ArInvoicesService {
     const fullRows = await this.ds.query(
       `SELECT * FROM fin_ar_invoices WHERE id = $1`, [id],
     );
+    if (fullRows[0]?.flock_fx_quote_id) {
+      const events = await this.ds.query(`SELECT allocation_id,fx_difference::text FROM fin_flock_ar_fx_events
+        WHERE invoice_id=$1 AND direction='IN'`, [id]);
+      const differences = new Map(events.map((event: { allocation_id: string; fx_difference: string }) =>
+        [event.allocation_id, event.fx_difference]));
+      return { ...fullRows[0], allocations: allocs.map((allocation: { id: string }) =>
+        ({ ...allocation, fx_difference: differences.get(allocation.id) ?? null })) };
+    }
     return { ...fullRows[0], allocations: allocs };
   }
 
@@ -250,7 +262,73 @@ export class ArInvoicesService {
     return { ...row[0], id: Number(row[0].id) };
   }
 
-  async flockSettlement(documentId: string, create = false, workbench = false) {
+  async readFlockFxControls(date: string) {
+    this.assertFlockFxManager();
+    const day = requireFlockFxDate(date);
+    await requireFlockFxSchema(this.ds.manager);
+    const quote = await findFlockFxQuote(this.ds.manager, flockFxCompany, day);
+    const [period] = await this.ds.query(`SELECT version,state,source_reference FROM fin_flock_ar_fx_periods
+      WHERE company_code=$1 AND period_month=$2 ORDER BY version DESC LIMIT 1`, [flockFxCompany, day.slice(0, 7) + '-01']);
+    return { quote: quote ?? null, period: period ?? null };
+  }
+
+  async approveFlockFxQuote(dto: ApproveFlockFxQuoteDto) {
+    const actor = this.assertFlockFxManager();
+    const day = requireFlockFxDate(dto.rateDate);
+    const rate = normalizeFlockFxRate(dto.rate);
+    const reference = dto.sourceReference.trim();
+    if (!reference) throw new BadRequestException('请填写报价来源或审批凭据编号');
+    return this.ds.transaction(async manager => {
+      await requireFlockFxSchema(manager);
+      await lockFlockFxQuote(manager, flockFxCompany, day);
+      const previous = await findFlockFxQuote(manager, flockFxCompany, day);
+      if ((previous?.revision ?? 0) !== dto.expectedRevision) throw new ConflictException('报价版本已变化，请重新核对');
+      const [quote] = await manager.query(`INSERT INTO fin_flock_ar_fx_quotes
+        (company_code,rate_date,rate,revision,source_reference,approved_by) VALUES($1,$2,$3,$4,$5,$6)
+        RETURNING id::text,rate_date::text,rate::text,revision,source_reference`,
+      [flockFxCompany, day, rate, dto.expectedRevision + 1, reference, actor]);
+      return quote;
+    });
+  }
+
+  async setFlockFxPeriod(dto: SetFlockFxPeriodDto) {
+    const actor = this.assertFlockFxManager();
+    const month = requireFlockFxDate(dto.month + '-01');
+    const reference = dto.sourceReference.trim();
+    if (!reference) throw new BadRequestException('请填写会计期间依据');
+    return this.ds.transaction(async manager => {
+      await requireFlockFxSchema(manager);
+      await lockFlockFxPeriodChange(manager, flockFxCompany, month);
+      const [previous] = await manager.query(`SELECT version,state FROM fin_flock_ar_fx_periods
+        WHERE company_code=$1 AND period_month=$2 ORDER BY version DESC LIMIT 1`, [flockFxCompany, month]);
+      if ((previous?.version ?? 0) !== dto.expectedVersion || (previous ? previous.state !== 'OPEN' || dto.state !== 'CLOSED' : dto.state !== 'OPEN')) {
+        throw new ConflictException('期间状态已变化，或本试点不允许重开已关期间');
+      }
+      if (dto.state === 'CLOSED') {
+        const [pending] = await manager.query(`SELECT 1 FROM fin_ar_invoices
+          WHERE company_code=$1 AND flock_fx_quote_id IS NOT NULL AND invoice_date >= $2::date
+            AND invoice_date < $2::date + interval '1 month' AND balance_amount_original > 0
+          UNION ALL SELECT 1 FROM fin_ar_receipts
+          WHERE company_code=$1 AND flock_fx_quote_id IS NOT NULL AND receipt_date >= $2::date
+            AND receipt_date < $2::date + interval '1 month' AND status='DRAFT' LIMIT 1`, [flockFxCompany, month]);
+        if (pending) throw new ConflictException('本期仍有未结 LAK 应收或收款草稿，请核对处理后再关闭试点记账期间');
+      }
+      const [period] = await manager.query(`INSERT INTO fin_flock_ar_fx_periods
+        (company_code,period_month,state,version,source_reference,approved_by) VALUES($1,$2,$3,$4,$5,$6)
+        RETURNING period_month::text,state,version,source_reference`,
+      [flockFxCompany, month, dto.state, dto.expectedVersion + 1, reference, actor]);
+      return period;
+    });
+  }
+
+  private assertFlockFxManager() {
+    const user = this.currentUser();
+    if (!user.scopeAll && user.scopeLevel === 'PROJECT') throw new ForbiddenException('汇率及期间须由公司范围财务办理');
+    this.assertWritableOwnership(flockFxCompany);
+    return user.userId;
+  }
+
+  async flockSettlement(documentId: string, create = false, workbench = false, quoteRevision?: string) {
     documentId = documentId.trim().toLowerCase();
     if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(documentId)) {
       throw new BadRequestException('请输入完整交付单编号');
@@ -276,6 +354,7 @@ export class ArInvoicesService {
       let summary = occupied ? await this.flockReceivableSummary(manager, params) : undefined;
       let reason: string | undefined;
       let allowedCurrencyCodes: string[] | undefined;
+      let quote: Awaited<ReturnType<typeof findFlockFxQuote>> | undefined;
       if (occupied && !summary) reason = 'AR_IDENTITY_CONFLICT';
       if (!reason) {
         const [conflict] = await manager.query(`SELECT 1 FROM fin_ar_invoices
@@ -291,6 +370,22 @@ export class ArInvoicesService {
         reason = decision.reason ?? undefined;
         allowedCurrencyCodes = decision.allowedCurrencyCodes;
         if (reason) creationStatus = 'OUT_OF_SCOPE';
+        if (!reason && decision.baseCurrency !== settlement.currency_code) {
+          if (!canUseFlockFx(settlement.company_code, settlement.currency_code, decision.baseCurrency ?? '')) {
+            reason = 'CURRENCY_MISMATCH';
+          } else if (settlement.business_date > flockFxToday()
+            || !await findFlockFxPeriod(manager, settlement.company_code, settlement.business_date, create)) {
+            reason = 'FX_PERIOD_NOT_OPEN';
+          } else {
+            if (create) await lockFlockFxQuote(manager, settlement.company_code, settlement.business_date);
+            quote = await findFlockFxQuote(manager, settlement.company_code, settlement.business_date);
+            if (!quote) reason = 'FX_QUOTE_MISSING';
+            else if (create && String(quote.revision) !== quoteRevision) {
+              reason = 'FX_QUOTE_CHANGED';
+            }
+          }
+          if (reason) creationStatus = 'OUT_OF_SCOPE';
+        }
       }
       if (create && reason) {
         const message = creationStatus === 'REVIEW_REQUIRED'
@@ -299,7 +394,18 @@ export class ArInvoicesService {
         throw new ConflictException({ message, reason_code: reason });
       }
       if (create && !summary) {
-        await manager.query(`INSERT INTO fin_ar_invoices (ar_no,source_type,source_no,company_code,customer_code,customer_name,
+        if (quote) {
+          const [amount] = await manager.query('SELECT round($1::numeric*$2::numeric,2)::text AS base', [settlement.amount, quote.rate]);
+          if (flockMoneyCents(settlement.amount) === 0n || flockMoneyCents(amount.base) === 0n)
+            throw new ConflictException('交付折算后为零，请交财务核对');
+          await manager.query(`INSERT INTO fin_ar_invoices (ar_no,source_type,source_no,company_code,customer_code,customer_name,
+            invoice_date,currency_code,base_currency,amount_original,amount_base,exchange_rate,balance_amount_original,balance_amount_base,
+            status,collection_status,created_by,updated_by,flock_fx_quote_id)
+            VALUES($1,'MANUAL',$2,$3,$4,$7,$8,$5,$10,$6,$11,$12,$6,$11,'OPEN','UNRECEIVED',$9,$9,$13)
+            ON CONFLICT (ar_no) DO NOTHING`,
+          [...params, settlement.customer_name || settlement.customer_code, settlement.business_date, user.userId,
+            flockFxBase, amount.base, quote.rate, quote.id]);
+        } else await manager.query(`INSERT INTO fin_ar_invoices (ar_no,source_type,source_no,company_code,customer_code,customer_name,
           invoice_date,currency_code,base_currency,amount_original,amount_base,exchange_rate,balance_amount_original,balance_amount_base,
           status,collection_status,created_by,updated_by)
           VALUES($1,'MANUAL',$2,$3,$4,$7,$8,$5,$5,$6,$6,1,$6,$6,'OPEN','UNRECEIVED',$9,$9)
@@ -319,6 +425,8 @@ export class ArInvoicesService {
         settlement_amount: settlement.amount, collection_status: 'PENDING_FINANCE',
         creation_status: creationStatus, reason_code: reason ?? null,
         ...(creationStatus === 'OUT_OF_SCOPE' && allowedCurrencyCodes ? {allowed_currency_codes:allowedCurrencyCodes} : {}),
+        ...(creationStatus === 'READY' && quote ? { base_currency: flockFxBase, exchange_rate: quote.rate,
+          rate_date: quote.rate_date, quote_revision: quote.revision } : {}),
         ...(creationStatus === 'EXISTING' ? summary : undefined),
       };
     };
@@ -326,19 +434,27 @@ export class ArInvoicesService {
   }
 
   private async flockReceivableSummary(manager: EntityManager, params: unknown[]) {
+    const fxEligible = canUseFlockFx(String(params[2]), String(params[4]), flockFxBase);
+    const fx = fxEligible && await isFlockFxSchemaReady(manager);
     const [summary] = await manager.query(`SELECT i.id::text AS invoice_id,i.ar_no,
       i.amount_original::text AS amount,
+      ${fx ? 'i.base_currency,i.amount_base::text,i.exchange_rate::text,q.rate_date::text,' : ''}
       COALESCE(paid.total,0)::numeric(18,2)::text AS received_amount,
       (i.amount_original-COALESCE(paid.total,0))::numeric(18,2)::text AS outstanding_amount,
-      CASE WHEN COALESCE(paid.total,0)=0 THEN 'UNRECEIVED'
+      CASE ${fx ? "WHEN i.flock_fx_quote_id IS NOT NULL AND COALESCE(paid.total,0)<>i.received_amount_original THEN 'REVIEW_REQUIRED'" : ''}
+        WHEN COALESCE(paid.total,0)=0 THEN 'UNRECEIVED'
         WHEN paid.total<i.amount_original THEN 'PARTIAL'
         WHEN paid.total=i.amount_original THEN 'RECEIVED' ELSE 'REVIEW_REQUIRED' END AS collection_status
       FROM fin_ar_invoices i
+      ${fx ? 'LEFT JOIN fin_flock_ar_fx_quotes q ON q.id=i.flock_fx_quote_id' : ''}
       CROSS JOIN LATERAL (
         SELECT SUM(a.allocated_amount_original) AS total FROM fin_ar_receipt_allocations a
         JOIN fin_ar_receipts r ON r.id=a.receipt_id AND r.receipt_no=a.receipt_no AND r.status='CONFIRMED'
           AND r.company_code=i.company_code AND r.customer_code=i.customer_code AND r.currency_code=i.currency_code
         WHERE a.ar_invoice_id=i.id AND a.ar_no=i.ar_no AND a.currency_code=i.currency_code
+          ${fx ? `AND (i.flock_fx_quote_id IS NULL OR EXISTS (SELECT 1 FROM fin_flock_ar_fx_events event
+            WHERE event.receipt_id=r.id AND event.allocation_id=a.id AND event.invoice_id=i.id AND event.direction='IN'
+              AND event.receipt_quote_id=r.flock_fx_quote_id AND event.ar_release_base=a.allocated_amount_base))` : ''}
           AND (SELECT count(*) FROM fin_cash_transactions t WHERE t.source_type='AR_RECEIPT' AND t.source_id=r.id
             AND t.source_no=r.receipt_no AND t.company_code=r.company_code AND t.currency_code=r.currency_code
             AND t.direction='IN' AND t.amount=r.amount_original)=1
@@ -346,7 +462,9 @@ export class ArInvoicesService {
       ) paid
       WHERE i.ar_no=$1 AND i.source_no=$2 AND i.company_code=$3 AND i.customer_code=$4 AND i.currency_code=$5
         AND i.amount_original=$6 AND i.source_type='MANUAL' AND i.status<>'CANCELLED'
-        AND i.base_currency=i.currency_code AND i.exchange_rate=1 AND i.amount_base=i.amount_original`, params);
+        AND ((i.base_currency=i.currency_code AND i.exchange_rate=1 AND i.amount_base=i.amount_original)
+          ${fx ? `OR (i.base_currency='CNY' AND q.company_code=i.company_code AND q.rate_date=i.invoice_date
+            AND q.rate=i.exchange_rate AND i.amount_base=round(i.amount_original*q.rate,2))` : ''})`, params);
     return summary;
   }
 
@@ -518,29 +636,32 @@ export class ArInvoicesService {
       params,
     );
 
-    const totals = rows.reduce(
-      (acc: any, r: any) => {
-        acc.not_due        += Number(r.not_due        ?? 0);
-        acc.bucket_0_30    += Number(r.bucket_0_30    ?? 0);
-        acc.bucket_31_60   += Number(r.bucket_31_60   ?? 0);
-        acc.bucket_61_90   += Number(r.bucket_61_90   ?? 0);
-        acc.bucket_90_plus += Number(r.bucket_90_plus ?? 0);
-        acc.total_balance  += Number(r.total_balance  ?? 0);
-        return acc;
-      },
-      { not_due: 0, bucket_0_30: 0, bucket_31_60: 0, bucket_61_90: 0, bucket_90_plus: 0, total_balance: 0 },
-    );
+    const totalsByCurrency = new Map<string, { not_due: number; bucket_0_30: number; bucket_31_60: number;
+      bucket_61_90: number; bucket_90_plus: number; total_balance: number }>();
+    for (const row of rows) {
+      const totals = totalsByCurrency.get(row.currency_code)
+        ?? { not_due: 0, bucket_0_30: 0, bucket_31_60: 0, bucket_61_90: 0, bucket_90_plus: 0, total_balance: 0 };
+      totals.not_due += Number(row.not_due ?? 0);
+      totals.bucket_0_30 += Number(row.bucket_0_30 ?? 0);
+      totals.bucket_31_60 += Number(row.bucket_31_60 ?? 0);
+      totals.bucket_61_90 += Number(row.bucket_61_90 ?? 0);
+      totals.bucket_90_plus += Number(row.bucket_90_plus ?? 0);
+      totals.total_balance += Number(row.total_balance ?? 0);
+      totalsByCurrency.set(row.currency_code, totals);
+    }
+    const asBuckets = (totals: { not_due: number; bucket_0_30: number; bucket_31_60: number;
+      bucket_61_90: number; bucket_90_plus: number }) => ({
+      NOT_DUE: totals.not_due, '0_30': totals.bucket_0_30, '31_60': totals.bucket_31_60,
+      '61_90': totals.bucket_61_90, '90_PLUS': totals.bucket_90_plus,
+    });
+    const byCurrency = [...totalsByCurrency].map(([currencyCode, totals]) =>
+      ({ currencyCode, buckets: asBuckets(totals), totalBalance: totals.total_balance }));
 
     return {
       source:  'fin_ar_invoices',
-      buckets: {
-        NOT_DUE:  totals.not_due,
-        '0_30':   totals.bucket_0_30,
-        '31_60':  totals.bucket_31_60,
-        '61_90':  totals.bucket_61_90,
-        '90_PLUS':totals.bucket_90_plus,
-      },
-      totalBalance: totals.total_balance,
+      buckets: byCurrency.length === 1 ? byCurrency[0].buckets : null,
+      totalBalance: byCurrency.length > 1 ? null : byCurrency[0]?.totalBalance ?? 0,
+      byCurrency,
       byCustomer:   rows,
       asOf: new Date().toISOString(),
     };
@@ -579,34 +700,37 @@ export class ArInvoicesService {
            COUNT(*) FILTER (WHERE status = 'PARTIALLY_RECEIVED')::int              AS partial_invoices,
            COUNT(*) FILTER (WHERE status = 'RECEIVED')::int                        AS received_invoices,
            COUNT(*) FILTER (WHERE due_date < CURRENT_DATE AND status NOT IN ('RECEIVED','CANCELLED','WRITTEN_OFF'))::int AS overdue_invoices,
-           SUM(amount_original)                                                     AS total_amount_original,
-           SUM(received_amount_original)                                            AS received_amount_original,
-           SUM(balance_amount_original) FILTER (WHERE status NOT IN ('RECEIVED','CANCELLED','WRITTEN_OFF')) AS balance_amount_original,
-           SUM(balance_amount_original) FILTER (WHERE due_date < CURRENT_DATE AND status NOT IN ('RECEIVED','CANCELLED','WRITTEN_OFF')) AS overdue_balance
+           CASE WHEN COUNT(DISTINCT currency_code)<=1 THEN SUM(amount_original) END AS total_amount_original,
+           CASE WHEN COUNT(DISTINCT currency_code)<=1 THEN SUM(received_amount_original) END AS received_amount_original,
+           CASE WHEN COUNT(DISTINCT currency_code)<=1
+             THEN SUM(balance_amount_original) FILTER (WHERE status NOT IN ('RECEIVED','CANCELLED','WRITTEN_OFF')) END AS balance_amount_original,
+           CASE WHEN COUNT(DISTINCT currency_code)<=1 THEN SUM(balance_amount_original)
+             FILTER (WHERE due_date < CURRENT_DATE AND status NOT IN ('RECEIVED','CANCELLED','WRITTEN_OFF')) END AS overdue_balance
          FROM fin_ar_invoices ${where}`,
         params,
       ),
       this.ds.query(
         `SELECT currency_code,
-                SUM(amount_original) AS amount, SUM(balance_amount_original) AS balance,
+                SUM(amount_original) AS amount,
+                COALESCE(SUM(balance_amount_original) FILTER (WHERE status NOT IN ('RECEIVED','CANCELLED','WRITTEN_OFF')),0) AS balance,
                 COUNT(*) AS count
          FROM fin_ar_invoices ${where}
          GROUP BY currency_code ORDER BY amount DESC NULLS LAST`,
         params,
       ),
       this.ds.query(
-        `SELECT status, COUNT(*) AS count, SUM(amount_original) AS amount
+        `SELECT status, COUNT(*) AS count, CASE WHEN COUNT(DISTINCT currency_code)<=1 THEN SUM(amount_original) END AS amount
          FROM fin_ar_invoices ${where}
          GROUP BY status ORDER BY count DESC`,
         params,
       ),
       this.ds.query(
-        `SELECT customer_code, customer_name,
+        `SELECT customer_code, customer_name, currency_code,
                 SUM(balance_amount_original) AS balance, COUNT(*) AS count
          FROM fin_ar_invoices
          WHERE status NOT IN ('RECEIVED','CANCELLED','WRITTEN_OFF')
            ${conds.length > 1 ? 'AND ' + conds.slice(1).map((_c, i) => _c.replace(`$${i+1}`, `$${i+1}`)).join(' AND ') : ''}
-         GROUP BY customer_code, customer_name
+         GROUP BY customer_code, customer_name, currency_code
          ORDER BY balance DESC NULLS LAST
          LIMIT 10`,
         params,

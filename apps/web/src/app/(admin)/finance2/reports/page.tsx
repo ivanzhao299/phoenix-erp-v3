@@ -253,6 +253,7 @@ interface OverviewData {
   netOperatingPosition: number;
   todayInflow: number;
   todayOutflow: number;
+  todayFlowByCurrency?: { currencyCode: string; direction: 'IN' | 'OUT'; amount: number }[];
   byCurrency: {
     currencyCode: string;
     cashBalance: number;
@@ -260,6 +261,7 @@ interface OverviewData {
   byCompany: {
     companyCode: string;
     cashBalance: number;
+    currencyCode?: string;
   }[];
   sourceAuthority?: {
     apOpen: string;
@@ -433,17 +435,18 @@ function OverviewTab() {
         <div style={{ display: 'flex', gap: 18, marginTop: 14, flexWrap: 'wrap' }}>
           {[{
             label: t('fin2.reports.today_inflow','今日流入'),
-            value: `+¥${fmt(data.todayInflow)}`,
+            value: data.todayFlowByCurrency?.length ? renderCcyRows(data.todayFlowByCurrency.filter(row => row.direction === 'IN').map(row => ({ ccy: row.currencyCode, amount: row.amount })), 16) : `+¥${fmt(data.todayInflow)}`,
             color: 'var(--status-success)',
             sub: chanjetSub(data, 'todayInflow'),
           }, {
             label: t('fin2.reports.today_outflow','今日流出'),
-            value: `-¥${fmt(data.todayOutflow)}`,
+            value: data.todayFlowByCurrency?.length ? renderCcyRows(data.todayFlowByCurrency.filter(row => row.direction === 'OUT').map(row => ({ ccy: row.currencyCode, amount: -row.amount })), 16) : `-¥${fmt(data.todayOutflow)}`,
             color: 'var(--status-danger)',
             sub: chanjetSub(data, 'todayOutflow'),
           }, {
             label: t('fin2.reports.today_net','今日净额'),
-            value: `¥${fmt(data.todayInflow - data.todayOutflow)}`,
+            value: data.todayFlowByCurrency?.some(row => row.currencyCode !== 'CNY')
+              ? '—' : `¥${fmt(data.todayInflow - data.todayOutflow)}`,
             color: data.todayInflow >= data.todayOutflow ? 'var(--status-success)' : 'var(--status-danger)',
             sub: 'ERP 今日现金流水净额',
           }].map(item => (
@@ -502,9 +505,9 @@ function OverviewTab() {
           <TableWrapper>
             <thead><tr><Th>{t('fin2.common.company','公司')}</Th><Th right>{t('fin2.common.cash_balance','现金余额')}</Th></tr></thead>
             <tbody>
-              {data.byCompany.map(r => <tr key={r.companyCode}>
+              {data.byCompany.map(r => <tr key={r.companyCode + ':' + r.currencyCode}>
                   <Td><MasterLabel>{masterDisplayLabel(companyNames, 'company', r.companyCode, lang)}</MasterLabel></Td>
-                  <Td right bold>{fmtMoney(r.cashBalance)}</Td>
+                  <Td right bold>{fmtCcy(r.cashBalance, r.currencyCode ?? 'CNY')}</Td>
                 </tr>)}
             </tbody>
           </TableWrapper>
@@ -730,10 +733,11 @@ function ArTab() {
 // --- Tab 3: Cash ---
 
 interface CashOverviewData {
-  totalBalance: number;
+  totalBalance: number | null;
   activeAccounts: number;
   byAccountType: {
     accountType: string;
+    currencyCode?: string;
     count: number;
     balance: number;
   }[];
@@ -744,12 +748,14 @@ interface CashOverviewData {
   }[];
   byCompany: {
     companyCode: string;
+    currencyCode?: string;
     count: number;
     balance: number;
   }[];
 }
 interface DailyFlowRow {
   date: string;
+  currencyCode?: string;
   inflow: number;
   outflow: number;
   net: number;
@@ -778,7 +784,7 @@ function CashTab() {
         gap: 10,
         marginBottom: 20
       }}>
-            <KpiCard label={t('fin2.reports.total_account_balance','账户总余额')} value={fmtMoney(overview.totalBalance)} icon={Wallet} color="var(--color-primary)" />
+            <KpiCard label={t('fin2.reports.total_account_balance','账户总余额')} value={overview.byCurrency.length ? renderCcyRows(overview.byCurrency.map(row => ({ ccy: row.currencyCode, amount: row.balance })), 16) : fmtMoney(overview.totalBalance ?? 0)} icon={Wallet} color="var(--color-primary)" />
             <KpiCard label={t('fin2.reports.active_accounts','活跃账户数')} value={`${overview.activeAccounts} ${t('fin2.common.unit_item','个')}`} icon={CheckCircle} color="var(--status-success)" />
           </div>
 
@@ -790,9 +796,9 @@ function CashTab() {
         marginBottom: 16
       }}>
             {overview.byAccountType.map(r => (
-              <div key={r.accountType} style={statTile}>
+              <div key={r.accountType + ':' + r.currencyCode} style={statTile}>
                 <div style={statTileLabel}>{r.accountType}</div>
-                <div style={statTileValue}>{fmtMoney(r.balance)}</div>
+                <div style={statTileValue}>{fmtCcy(r.balance, r.currencyCode ?? 'CNY')}</div>
                 <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{r.count} {t('fin2.reports.accounts_unit','个账户')}</div>
               </div>
             ))}
@@ -802,10 +808,10 @@ function CashTab() {
           <TableWrapper>
             <thead><tr><Th>{t('fin2.common.company','公司')}</Th><Th right>{t('fin2.reports.account_count','账户数')}</Th><Th right>{t('fin2.common.balance','余额')}</Th></tr></thead>
             <tbody>
-              {overview.byCompany.map(r => <tr key={r.companyCode}>
+              {overview.byCompany.map(r => <tr key={r.companyCode + ':' + r.currencyCode}>
                   <Td bold><MasterLabel>{masterDisplayLabel(companyNames, 'company', r.companyCode, lang)}</MasterLabel></Td>
                   <Td right>{r.count}</Td>
-                  <Td right bold>{fmtMoney(r.balance)}</Td>
+                  <Td right bold>{fmtCcy(r.balance, r.currencyCode ?? 'CNY')}</Td>
                 </tr>)}
             </tbody>
           </TableWrapper>
@@ -827,7 +833,7 @@ function CashTab() {
             height: 80,
             minWidth: dailyFlow.rows.length * 24
           }}>
-                  {dailyFlow.rows.map(r => <div key={r.date} title={`${r.date}\n${t('fin2.reports.inflow','流入')}: ¥${fmt(r.inflow)}\n${t('fin2.reports.outflow','流出')}: ¥${fmt(r.outflow)}`} style={{
+                  {dailyFlow.rows.map(r => <div key={r.date + ':' + r.currencyCode} title={`${r.date}\n${t('fin2.reports.inflow','流入')}: ${fmtCcy(r.inflow, r.currencyCode ?? 'CNY')}\n${t('fin2.reports.outflow','流出')}: ${fmtCcy(r.outflow, r.currencyCode ?? 'CNY')}`} style={{
               display: 'flex',
               flexDirection: 'column',
               gap: 2,
@@ -888,15 +894,15 @@ function CashTab() {
               <tr><Th>{t('fin2.reports.date','日期')}</Th><Th right>{t('fin2.reports.inflow','流入')}</Th><Th right>{t('fin2.reports.outflow','流出')}</Th><Th right>{t('fin2.reports.net','净额')}</Th></tr>
             </thead>
             <tbody>
-              {[...dailyFlow.rows].reverse().map(r => <tr key={r.date}>
+              {[...dailyFlow.rows].reverse().map(r => <tr key={r.date + ':' + r.currencyCode}>
                   <Td>{r.date}</Td>
-                  <Td right>{fmtMoney(r.inflow)}</Td>
-                  <Td right>{fmtMoney(r.outflow)}</Td>
+                  <Td right>{fmtCcy(r.inflow, r.currencyCode ?? 'CNY')}</Td>
+                  <Td right>{fmtCcy(r.outflow, r.currencyCode ?? 'CNY')}</Td>
                   <Td right bold>
                     <span style={{
                 color: r.net >= 0 ? TOKENS.css.statusSuccess : TOKENS.css.statusDanger
               }}>
-                      {r.net >= 0 ? '+' : ''}{fmtMoney(r.net)}
+                      {r.net >= 0 ? '+' : ''}{fmtCcy(r.net, r.currencyCode ?? 'CNY')}
                     </span>
                   </Td>
                 </tr>)}

@@ -13,7 +13,7 @@ export default function FlockSettlementRestriction({ reason, currency, allowedCu
   const { t } = useLanguage();
 
   return <div role="status">
-    {reason === 'CURRENCY_MISMATCH' && <p>{t('flockCash.postedFinanceReview')}</p>}
+    {(reason === 'CURRENCY_MISMATCH' || reason?.startsWith('FX_')) && <p>{t('flockCash.postedFinanceReview')}</p>}
     <p>{t(flockSettlementReasonLabel(reason))}</p>
     {reason === 'CURRENCY_MISMATCH' && <>
       <p>{t('flockCash.deliveryCurrency')} {currency}

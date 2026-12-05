@@ -941,3 +941,63 @@ for (const scenario of ['created', 'late read', 'lost response', 'filtered', 'fa
     }
   });
 }
+
+for (const device of ['desktop', 'mobile'] as const) {
+  test.describe('Mongsai LAK receivable on ' + device, () => {
+    if (device === 'mobile') test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+    test('shows approved quote and opens the same original-currency receivable', async ({ page }) => {
+      await workspaceFixture(page, {
+        username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'], permissions: ['MENU_FIN2_AR:V,E,A'],
+      });
+      const ar = {
+        id: '677', source_type: 'MANUAL', source_no: id, ar_no: 'AR-FLOCK-' + id, company_code: 'COMP-LAO-AGRI',
+        customer_code: 'CUSTOMER', customer_name: 'Fixture customer', currency_code: 'LAK', base_currency: 'CNY',
+        invoice_date: '2026-12-05', exchange_rate: '0.00035783', flock_fx_quote_id: '17',
+        amount_original: '500000.00', amount_base: '178.92', balance_amount_base: '178.92',
+        received_amount_original: '0.00', balance_amount_original: '500000.00', status: 'OPEN', collection_status: 'UNRECEIVED',
+      };
+      let issued = false;
+      await page.route('**/finance2/ar/client-revision', route => route.fulfill({ status: 204 }));
+      await page.route('**/api/v2/finance/ar/invoices?*', route => route.fulfill({
+        json: { items: issued ? [ar] : [], total: Number(issued), page: 1 },
+      }));
+      await page.route('**/api/v2/finance/ar/summary', route => route.fulfill({
+        json: { total_invoices: Number(issued), open_invoices: Number(issued),
+          byCurrency: [{ currency_code: 'CNY', balance: '0' }, ...(issued ? [{ currency_code: 'LAK', balance: '500000' }] : [])] },
+      }));
+      await page.route('**/api/v2/finance/ar/invoices/677', route => route.fulfill({ json: { ...ar, allocations: [] } }));
+      await page.route(url => url.pathname.endsWith('/ar/flock-settlements/' + id), async route => {
+        if (route.request().method() === 'POST') {
+          expect(new URL(route.request().url()).searchParams.get('quoteRevision')).toBe('1');
+          issued = true;
+        }
+        await route.fulfill({ json: {
+          document_id: id, company_code: ar.company_code, customer_code: ar.customer_code, customer_name: ar.customer_name,
+          business_date: ar.invoice_date, receipt_reference: 'TEST-LAK', settlement_amount: ar.amount_original,
+          currency_code: ar.currency_code, base_currency: ar.base_currency, exchange_rate: ar.exchange_rate, rate_date: ar.invoice_date,
+          quote_revision: 1, creation_status: issued ? 'EXISTING' : 'READY', collection_status: issued ? 'UNRECEIVED' : 'PENDING_FINANCE',
+          ...(issued ? { invoice_id: ar.id, ar_no: ar.ar_no, amount_base: ar.amount_base,
+            received_amount: '0.00', outstanding_amount: ar.amount_original } : {}),
+        } });
+      });
+      await page.goto('/finance2/ar');
+      const lookup = page.getByRole('region', { name: '按交付单号办理' });
+      const originalNumber = lookup.getByRole('textbox', { name: '交付单号' });
+      await originalNumber.fill(id);
+      await originalNumber.press('Enter');
+      await expect(lookup).toContainText('500000.00 LAK');
+      await expect(lookup).toContainText('1 LAK = 0.00035783 CNY');
+      await expect(lookup.getByText('孟赛报价与记账期间')).toBeVisible();
+      await lookup.getByRole('button', { name: '生成交付应收' }).click();
+      await page.getByRole('dialog').getByRole('button', { name: '确认', exact: true }).click();
+      await expect(lookup).toContainText(ar.ar_no);
+      await expect(lookup).toContainText('178.92 CNY');
+      await expect(page.getByRole('row', { name: new RegExp(ar.ar_no) })).toBeVisible();
+      await lookup.getByRole('button', { name: '查看应收' }).click();
+      const detail = page.getByRole('dialog');
+      await expect(detail).toContainText('178.92');
+      await expect(detail).toContainText('500,000.00');
+    });
+  });
+}

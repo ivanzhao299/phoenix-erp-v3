@@ -18,6 +18,8 @@ import { ArInvoicesService }     from './ar-invoices.service';
 import { CashAccountsService }   from './cash-accounts.service';
 import { flockMoneyCents, flockMoneyNumber, isFlockArNumber } from './flock-ar-receipts';
 import { CashTransactionsService } from './cash-transactions.service';
+import { assertFlockFxEventOrder, canUseFlockFx, findFlockFxQuote, flockFxPostingAmounts, flockFxToday,
+  lockFlockFxPeriod, lockFlockFxQuote } from './flock-ar-fx';
 
 /**
  * ArReceiptsService — Finance V2 Phase 2 AR Runtime
@@ -188,7 +190,7 @@ export class ArReceiptsService {
     const rec = await this.assertReceiptOwnership(id);
     const allocs = await this.ds.query(
       `SELECT a.id, a.ar_invoice_id, a.ar_no,
-              a.allocated_amount_original, a.currency_code, a.created_at,
+              a.allocated_amount_original, a.allocated_amount_base, a.currency_code, a.created_at,
               i.customer_name, i.invoice_date, i.status AS ar_status
        FROM fin_ar_receipt_allocations a
        JOIN fin_ar_invoices i ON i.id = a.ar_invoice_id
@@ -197,6 +199,13 @@ export class ArReceiptsService {
       [id],
     );
     const fullRec = await this.ds.query(`SELECT * FROM fin_ar_receipts WHERE id = $1`, [id]);
+    if (fullRec[0]?.flock_fx_quote_id) {
+      const fxEvents = await this.ds.query(`SELECT direction,posting_date::text,period_version,receipt_quote_id::text,
+        cash_base::text,ar_release_base::text,fx_difference::text,cash_transaction_id::text,payment_reference,
+        refund_quote_id::text,refund_cash_base::text,refund_cash_delta::text
+        FROM fin_flock_ar_fx_events WHERE receipt_id=$1 ORDER BY created_at,direction`, [id]);
+      return { ...fullRec[0], allocations: allocs, fxEvents };
+    }
     return { ...fullRec[0], allocations: allocs };
   }
 
@@ -213,18 +222,21 @@ export class ArReceiptsService {
         throw new BadRequestException('交付收款须绑定应收和原支付请求编号');
       }
       if (!user.scopeAll && user.scopeLevel==='PROJECT') throw new ForbiddenException('交付收款须由公司范围财务办理');
-      const [invoice]=await this.ds.query('SELECT ar_no,company_code,customer_code,currency_code FROM fin_ar_invoices WHERE id=$1',[id]);
+      const [invoice]=await this.ds.query('SELECT *,invoice_date::text AS invoice_day FROM fin_ar_invoices WHERE id=$1',[id]);
       if (!invoice || !isFlockArNumber(invoice.ar_no) || invoice.company_code!==dto.companyCode
         || invoice.customer_code!==dto.customerCode || invoice.currency_code!==dto.currencyCode) {
         throw new BadRequestException('交付应收和收款身份不一致');
       }
       const amount=flockMoneyCents(dto.amountOriginal);
+      dedicated='FR-' + id + '-' + createHash('sha256').update(key).digest('hex').slice(0,32);
+      if (invoice.flock_fx_quote_id && canUseFlockFx(invoice.company_code, invoice.currency_code, invoice.base_currency)) {
+        return this.createFlockFxDraft(dto, dedicated, invoice.invoice_day, invoice.base_currency, user.userId, amount);
+      }
       if (amount===0n || dto.projectCode?.trim() || !dto.receivedAccountCode?.trim() || dto.baseCurrency!==dto.currencyCode
         || Number(dto.exchangeRate ?? 1)!==1 || (dto.amountBase!==undefined && flockMoneyCents(dto.amountBase)!==amount)
         || !/^\d{4}-\d{2}-\d{2}$/.test(dto.receiptDate)) {
         throw new BadRequestException('交付收款须按原币提交，并指定业务日和资金账户');
       }
-      dedicated='FR-' + id + '-' + createHash('sha256').update(key).digest('hex').slice(0,32);
     }
     const receiptNo = dedicated ?? await this.genReceiptNo();
     const exRate    = dto.exchangeRate ?? 1;
@@ -271,6 +283,45 @@ export class ArReceiptsService {
     return { ...newRec[0], id: Number(newRec[0].id) };
   }
 
+  private async createFlockFxDraft(dto: CreateArReceiptDto, receiptNo: string, invoiceDay: string,
+    baseCurrency: string, actor: string, amount: bigint) {
+    const bankRef = dto.bankRef?.trim();
+    const account = dto.receivedAccountCode?.trim();
+    if (amount === 0n || dto.projectCode?.trim() || !bankRef || bankRef.length > 100 || !account
+      || dto.exchangeRate !== undefined || dto.amountBase !== undefined || (dto.baseCurrency && dto.baseCurrency !== baseCurrency)) {
+      throw new BadRequestException('LAK 收款须填写同币种账户及实收凭据，汇率与本位金额由服务端计算');
+    }
+    return this.ds.transaction(async manager => {
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [receiptNo]);
+      const [prior] = await manager.query('SELECT *,receipt_date::text FROM fin_ar_receipts WHERE receipt_no=$1', [receiptNo]);
+      if (prior) {
+        if (!prior.flock_fx_quote_id || prior.company_code !== dto.companyCode || prior.customer_code !== dto.customerCode
+          || prior.currency_code !== dto.currencyCode || prior.base_currency !== baseCurrency
+          || flockMoneyCents(prior.amount_original) !== amount || prior.receipt_date !== dto.receiptDate
+          || prior.received_account_code !== account || prior.bank_ref !== bankRef || prior.created_by !== actor
+          || (prior.receipt_method ?? null) !== (dto.receiptMethod ?? null)) {
+          throw new ConflictException('原收款请求编号已绑定其他内容');
+        }
+        return { ...prior, id: Number(prior.id) };
+      }
+      await lockFlockFxPeriod(manager, dto.companyCode, invoiceDay, dto.receiptDate);
+      await lockFlockFxQuote(manager, dto.companyCode, dto.receiptDate);
+      const quote = await findFlockFxQuote(manager, dto.companyCode, dto.receiptDate);
+      if (!quote) throw new ConflictException('收款生效日缺少已批准的 LAK→CNY 报价');
+      const [cash] = await manager.query('SELECT round($1::numeric*$2::numeric,2)::text AS base', [dto.amountOriginal, quote.rate]);
+      if (cash.base === '0.00' || cash.base.split('.')[0].length > 16) throw new BadRequestException('收款折算后为零或超出可入账金额');
+      const [rec] = await manager.query(`INSERT INTO fin_ar_receipts
+        (receipt_no,company_code,company_name,customer_id,customer_code,customer_name,receipt_date,currency_code,
+         amount_original,exchange_rate,amount_base,base_currency,receipt_method,received_account_code,bank_ref,
+         status,remark,created_by,updated_by,flock_fx_quote_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'DRAFT',$16,$17,$17,$18)
+        RETURNING *,receipt_date::text`, [receiptNo, dto.companyCode, dto.companyName ?? null, dto.customerId ?? null,
+        dto.customerCode, dto.customerName, dto.receiptDate, dto.currencyCode, dto.amountOriginal, quote.rate, cash.base, baseCurrency,
+        dto.receiptMethod ?? null, account, bankRef, dto.remark ?? null, actor, quote.id]);
+      return { ...rec, id: Number(rec.id) };
+    });
+  }
+
   // ── 4. 确认收款（核销分摊，全事务）──────────────────────────────────────
 
   async confirm(receiptId: string, dto: ConfirmArReceiptDto) {
@@ -279,6 +330,9 @@ export class ArReceiptsService {
     const dedicated = String(rec.receipt_no).startsWith('FR-');
     if (dedicated && dto.receiveAccountId?.trim()) {
       throw new BadRequestException('交付收款确认须使用草稿中的原资金账户');
+    }
+    if (dedicated && canUseFlockFx(rec.company_code, rec.currency_code, rec.base_currency)) {
+      return this.confirmFlockFx(receiptId, dto);
     }
     if (rec.status==='CONFIRMED' && dedicated) {
       const alloc=dto.allocations?.[0];
@@ -314,6 +368,10 @@ export class ArReceiptsService {
     await qr.startTransaction('SERIALIZABLE');
 
     try {
+      if (dedicated) {
+        const [locked] = await qr.query('SELECT status FROM fin_ar_receipts WHERE id=$1 FOR UPDATE', [receiptId]);
+        if (locked?.status !== 'DRAFT') throw new ConflictException('收款单状态已变化，请重新读取');
+      }
       // a. 逐条校验 AR 余额（行锁）
       for (const alloc of allocations) {
         const arRows = await qr.query(
@@ -492,7 +550,96 @@ export class ArReceiptsService {
     }
   }
 
-  async reverseFlockReceipt(receiptId: string, inputReason?: string) {
+  private async confirmFlockFx(receiptId: string, dto: ConfirmArReceiptDto) {
+    const user = this.currentUser();
+    const requested = dto.allocations?.[0];
+    if (!requested || dto.allocations.length !== 1) throw new BadRequestException('每笔 LAK 收款须全额核销一张交付应收');
+    await this.ds.transaction(async manager => {
+      const [rec] = await manager.query(`SELECT *,receipt_date::text AS receipt_day
+        FROM fin_ar_receipts WHERE id=$1 FOR UPDATE`, [receiptId]);
+      if (!rec?.flock_fx_quote_id || !rec.receipt_no.startsWith('FR-' + requested.arInvoiceId + '-')
+        || flockMoneyCents(rec.amount_original) !== flockMoneyCents(requested.allocatedAmountOriginal)
+        || !canUseFlockFx(rec.company_code, rec.currency_code, rec.base_currency) || rec.project_code) {
+        throw new ConflictException('LAK 收款、交付应收和核销原币金额不一致');
+      }
+      this.assertWritableOwnership(rec.company_code, rec.project_code);
+      const [ar] = await manager.query(`SELECT *,invoice_date::text AS invoice_day FROM fin_ar_invoices WHERE id=$1 FOR UPDATE`,
+        [requested.arInvoiceId]);
+      if (!ar?.flock_fx_quote_id || !isFlockArNumber(ar.ar_no) || ar.company_code !== rec.company_code
+        || ar.customer_code !== rec.customer_code || ar.currency_code !== rec.currency_code || ar.base_currency !== rec.base_currency
+        || !rec.customer_code || ar.project_code || !rec.bank_ref) {
+        throw new ConflictException('LAK 收款和原应收的公司、客户、币种或凭据不一致');
+      }
+      if (rec.status === 'CONFIRMED') {
+        const [posted] = await manager.query(`SELECT 1 FROM fin_flock_ar_fx_events e
+          JOIN fin_ar_receipt_allocations a ON a.id=e.allocation_id AND a.receipt_id=e.receipt_id AND a.ar_invoice_id=e.invoice_id
+          JOIN fin_cash_transactions t ON t.id=e.cash_transaction_id AND t.source_type='AR_RECEIPT' AND t.source_id=e.receipt_id
+          WHERE e.receipt_id=$1 AND e.direction='IN' AND e.invoice_id=$2 AND e.receipt_quote_id=$3
+            AND a.allocated_amount_original=$4 AND e.cash_base=$5 AND a.allocated_amount_base=e.ar_release_base
+            AND t.direction='IN' AND t.account_id=e.account_id AND t.amount=$4 AND t.currency_code=$6
+            AND e.payment_reference=$7`, [receiptId, ar.id, rec.flock_fx_quote_id, rec.amount_original, rec.amount_base,
+          rec.currency_code, rec.bank_ref]);
+        if (!posted) throw new ConflictException('收款已确认但原核销凭据不完整，请交财务核对');
+        return;
+      }
+      if (rec.status !== 'DRAFT' || !['OPEN','OVERDUE','PARTIALLY_RECEIVED'].includes(ar.status)) {
+        throw new ConflictException('收款草稿或原应收状态不允许核销');
+      }
+      const amount = flockMoneyCents(rec.amount_original);
+      if (amount === 0n || amount > flockMoneyCents(ar.balance_amount_original)) throw new BadRequestException('核销超过原币待收余额');
+      const period = await lockFlockFxPeriod(manager, ar.company_code, ar.invoice_day, rec.receipt_day);
+      await assertFlockFxEventOrder(manager, ar.id, rec.receipt_day);
+      await lockFlockFxQuote(manager, ar.company_code, rec.receipt_day);
+      const quote = await findFlockFxQuote(manager, ar.company_code, rec.receipt_day);
+      if (!quote || quote.id !== rec.flock_fx_quote_id || quote.rate !== String(rec.exchange_rate)) {
+        throw new ConflictException('收款日报价已变化，请取消草稿并重新核对后录入');
+      }
+      const amounts = await flockFxPostingAmounts(manager, rec.amount_original, quote.rate, ar.balance_amount_original, ar.balance_amount_base);
+      if (flockMoneyCents(amounts.cash_base) !== flockMoneyCents(rec.amount_base)) {
+        throw new ConflictException('收款草稿本位金额与报价不一致');
+      }
+      const [acc] = await manager.query(`SELECT * FROM fin_cash_accounts WHERE account_code=$1
+        AND company_code=$2 FOR UPDATE`, [rec.received_account_code, rec.company_code]);
+      if (acc?.status !== 'ACTIVE' || acc.currency_code !== rec.currency_code) {
+        throw new BadRequestException('请选择本公司启用的 LAK 资金账户');
+      }
+      const [duplicate] = await manager.query(`SELECT 1 FROM fin_ar_receipts r JOIN fin_cash_transactions t
+        ON t.source_id=r.id AND t.source_type='AR_RECEIPT' AND t.direction='IN'
+        WHERE t.account_id=$1 AND r.bank_ref=$2 LIMIT 1`, [acc.id, rec.bank_ref]);
+      if (duplicate) throw new ConflictException('同一账户的实收凭据已入账');
+      const qr = manager.queryRunner!;
+      const cash = flockMoneyNumber(amount);
+      flockMoneyNumber(flockMoneyCents(acc.current_balance) + amount);
+      const balance = await this.cashAccSvc.applyBalance(qr, String(acc.id), cash, user.userId);
+      const transaction = await this.cashTxnSvc.writeTransaction({
+        qr, accountId: acc.id, accountCode: acc.account_code, accountName: acc.account_name, companyCode: acc.company_code,
+        companyName: acc.company_name, direction: 'IN', sourceType: 'AR_RECEIPT', sourceId: receiptId, sourceNo: rec.receipt_no,
+        currencyCode: rec.currency_code, amount: cash, balanceAfter: balance, createdBy: user.userId,
+        transactionNumber: 'FX-AR-' + receiptId + '-IN', transactionDate: rec.receipt_day,
+      });
+      const [allocation] = await manager.query(`INSERT INTO fin_ar_receipt_allocations
+        (receipt_id,receipt_no,ar_invoice_id,ar_no,allocated_amount_original,allocated_amount_base,currency_code)
+        VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+      [receiptId, rec.receipt_no, ar.id, ar.ar_no, rec.amount_original, amounts.ar_release_base, rec.currency_code]);
+      await manager.query(`INSERT INTO fin_flock_ar_fx_events
+        (receipt_id,direction,invoice_id,allocation_id,cash_transaction_id,receipt_quote_id,payment_reference,account_id,
+         posting_date,period_version,cash_base,ar_release_base,fx_difference,actor)
+        VALUES($1,'IN',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      [receiptId, ar.id, allocation.id, transaction.id, quote.id, rec.bank_ref, acc.id, rec.receipt_day, period.version,
+        amounts.cash_base, amounts.ar_release_base, amounts.fx_difference, user.userId]);
+      await manager.query(`UPDATE fin_ar_invoices SET
+        received_amount_original=received_amount_original+$2::numeric,received_amount_base=received_amount_base+$3::numeric,
+        balance_amount_original=balance_amount_original-$2::numeric,balance_amount_base=balance_amount_base-$3::numeric,
+        status=CASE WHEN balance_amount_original=$2::numeric THEN 'RECEIVED' ELSE 'PARTIALLY_RECEIVED' END,
+        collection_status=CASE WHEN balance_amount_original=$2::numeric THEN 'RECEIVED' ELSE 'PARTIAL' END,
+        updated_by=$4,updated_at=now() WHERE id=$1`, [ar.id, rec.amount_original, amounts.ar_release_base, user.userId]);
+      await manager.query(`UPDATE fin_ar_receipts SET status='CONFIRMED',updated_by=$2,updated_at=now() WHERE id=$1`,
+        [receiptId, user.userId]);
+    });
+    return this.findById(receiptId);
+  }
+
+  async reverseFlockReceipt(receiptId: string, inputReason?: string, refundReference?: string, refundDate?: string) {
     const reason = inputReason?.trim();
     if (!reason || reason.length>500) throw new BadRequestException('请填写 1 至 500 字的冲销依据');
     const scoped = await this.assertReceiptOwnership(receiptId);
@@ -503,32 +650,66 @@ export class ArReceiptsService {
     await qr.connect();
     await qr.startTransaction();
     try {
-      const [rec] = await qr.query(`SELECT * FROM fin_ar_receipts WHERE id=$1 AND company_code=$2 FOR UPDATE`,
+      const [rec] = await qr.query(`SELECT *,receipt_date::text AS receipt_day FROM fin_ar_receipts WHERE id=$1 AND company_code=$2 FOR UPDATE`,
         [receiptId,scoped.company_code]);
       if (!rec || !['CONFIRMED','CANCELLED'].includes(rec.status) || rec.project_code) {
         throw new ConflictException('收款单未确认或不属于受控鸡群收款');
       }
       const allocations = await qr.query(`SELECT a.*,i.status AS invoice_status,i.ar_no AS invoice_no,
         i.company_code,i.customer_code,i.currency_code AS invoice_currency,i.received_amount_original,i.received_amount_base,
-        i.amount_original,i.amount_base,i.base_currency
+        i.amount_original,i.amount_base,i.base_currency,i.invoice_date::text AS invoice_day
         FROM fin_ar_receipt_allocations a JOIN fin_ar_invoices i ON i.id=a.ar_invoice_id
         WHERE a.receipt_id=$1 ORDER BY i.id FOR UPDATE OF i`,[receiptId]);
       const ar = allocations[0];
       const amount = flockMoneyCents(rec.amount_original);
+      const fx = !!rec.flock_fx_quote_id && canUseFlockFx(rec.company_code, rec.currency_code, rec.base_currency);
       if (allocations.length!==1 || !ar || !isFlockArNumber(ar.invoice_no) || ar.ar_no!==ar.invoice_no
         || ar.receipt_no!==rec.receipt_no || !rec.customer_code || ar.customer_code!==rec.customer_code
         || ar.company_code!==rec.company_code || ar.currency_code!==rec.currency_code || ar.invoice_currency!==rec.currency_code
-        || ar.base_currency!==rec.currency_code || amount===0n || flockMoneyCents(ar.allocated_amount_original)!==amount
-        || flockMoneyCents(ar.allocated_amount_base)!==amount) {
-        throw new ConflictException('只允许冲销全额核销到一张鸡群交付应收的同币种收款');
+        || ar.base_currency!==(fx ? rec.base_currency : rec.currency_code) || amount===0n
+        || flockMoneyCents(ar.allocated_amount_original)!==amount || (!fx && flockMoneyCents(ar.allocated_amount_base)!==amount)) {
+        throw new ConflictException('只允许冲销全额核销到一张鸡群交付应收的原币收款');
       }
+      const baseRelease = flockMoneyCents(ar.allocated_amount_base);
 
-      const ledger = await qr.query(`SELECT account_id,direction,amount,company_code,currency_code,source_no
-        FROM fin_cash_transactions WHERE source_type='AR_RECEIPT' AND source_id=$1 ORDER BY id`,[receiptId]) as Array<{account_id:string;direction:string;amount:string;company_code:string;currency_code:string;source_no:string}>;
+      const ledger = await qr.query(`SELECT id,account_id,direction,amount,company_code,currency_code,source_no
+        FROM fin_cash_transactions WHERE source_type='AR_RECEIPT' AND source_id=$1 ORDER BY id`,[receiptId]) as Array<{id:string;account_id:string;direction:string;amount:string;company_code:string;currency_code:string;source_no:string}>;
       const original = ledger.find(row => row.direction==='IN');
       const matchesReceipt = (row: typeof original) => row && row.company_code===rec.company_code
         && row.currency_code===rec.currency_code && row.source_no===rec.receipt_no && flockMoneyCents(row.amount)===amount;
       const reversal = ledger.find(row => row.direction==='OUT');
+      const reference = refundReference?.trim();
+      const postedDay = refundDate ?? flockFxToday();
+      let postedFx: { cash_base: string; ar_release_base: string; fx_difference: string } | undefined;
+      let periodVersion: number | undefined;
+      let refundMeasure: { quoteId: string; cashBase: string } | undefined;
+      if (fx) {
+        if (!reference || reference.length > 100 || !refundDate || refundDate < rec.receipt_day) {
+          throw new BadRequestException('请填写不早于实收日的真实退款日期及退款流水编号');
+        }
+        [postedFx] = await qr.query(`SELECT cash_base::text,ar_release_base::text,fx_difference::text FROM fin_flock_ar_fx_events
+          WHERE receipt_id=$1 AND direction='IN' AND invoice_id=$2 AND allocation_id=$3 AND receipt_quote_id=$4
+            AND cash_transaction_id=$5 AND cash_base=$6 AND ar_release_base=$7`,
+        [receiptId, ar.ar_invoice_id, ar.id, rec.flock_fx_quote_id, original?.id, rec.amount_base, ar.allocated_amount_base]);
+        if (!postedFx) throw new ConflictException('原收款缺少完整汇差凭据，请交财务核对');
+        if (rec.status === 'CANCELLED') {
+          const [reversed] = await qr.query(`SELECT 1 FROM fin_flock_ar_fx_events WHERE receipt_id=$1 AND direction='OUT'
+            AND payment_reference=$2 AND posting_date=$3 AND cash_transaction_id=$4
+            AND cash_base=-$5::numeric AND ar_release_base=-$6::numeric AND fx_difference=-$7::numeric`,
+          [receiptId, reference, postedDay, reversal?.id, postedFx.cash_base, postedFx.ar_release_base, postedFx.fx_difference]);
+          if (!reversed) throw new ConflictException('已冲销收款的退款凭据与本次请求不一致');
+        } else {
+          const period = await lockFlockFxPeriod(qr.manager, rec.company_code, ar.invoice_day, postedDay);
+          await assertFlockFxEventOrder(qr.manager, ar.ar_invoice_id, postedDay);
+          periodVersion = period.version;
+          await lockFlockFxQuote(qr.manager, rec.company_code, postedDay);
+          const quote = await findFlockFxQuote(qr.manager, rec.company_code, postedDay);
+          if (!quote) throw new ConflictException('退款日缺少已批准的 LAK→CNY 报价');
+          const [measurement] = await qr.query('SELECT round($1::numeric*$2::numeric,2)::text AS base', [rec.amount_original, quote.rate]);
+          if (flockMoneyCents(measurement.base) === 0n) throw new ConflictException('退款折算后为零，请交财务核对');
+          refundMeasure = { quoteId: quote.id, cashBase: measurement.base };
+        }
+      }
       if (rec.status==='CANCELLED' && ledger.length===2 && matchesReceipt(original)
         && matchesReceipt(reversal) && reversal?.account_id===original?.account_id) {
         await qr.commitTransaction();
@@ -536,27 +717,41 @@ export class ArReceiptsService {
       }
       if (rec.status!=='CONFIRMED' || ledger.length!==1 || !matchesReceipt(original)
         || ['DISPUTED','CANCELLED','WRITTEN_OFF'].includes(ar.invoice_status)
-        || flockMoneyCents(ar.received_amount_original)<amount || flockMoneyCents(ar.received_amount_base)<amount) {
+        || flockMoneyCents(ar.received_amount_original)<amount || flockMoneyCents(ar.received_amount_base)<baseRelease) {
         throw new ConflictException('原收款流水或应收状态不完整，须先核对');
       }
       const [account] = await qr.query(`SELECT * FROM fin_cash_accounts WHERE id=$1 FOR UPDATE`,[original?.account_id]);
       if (!account || account.status!=='ACTIVE' || account.company_code!==rec.company_code || account.currency_code!==rec.currency_code
         || flockMoneyCents(account.current_balance)<amount) throw new ConflictException('原账户余额不足、停用或归属已变');
+      if (fx) {
+        const [duplicate] = await qr.query(`SELECT 1 FROM fin_flock_ar_fx_events
+          WHERE account_id=$1 AND direction='OUT' AND payment_reference=$2`, [account.id, reference]);
+        if (duplicate) throw new ConflictException('同一账户的退款凭据已用于冲销');
+      }
 
       const numericAmount = flockMoneyNumber(amount);
       flockMoneyNumber(flockMoneyCents(account.current_balance)-amount);
       const balanceAfter = await this.cashAccSvc.applyBalance(qr,String(account.id),-numericAmount,user.userId);
-      await this.cashTxnSvc.writeTransaction({qr,accountId:account.id,accountCode:account.account_code,accountName:account.account_name,
+      const transaction = await this.cashTxnSvc.writeTransaction({qr,accountId:account.id,accountCode:account.account_code,accountName:account.account_name,
         companyCode:account.company_code,companyName:account.company_name,direction:'OUT',sourceType:'AR_RECEIPT',
         sourceId:receiptId,sourceNo:rec.receipt_no,currencyCode:account.currency_code,amount:numericAmount,balanceAfter,
-        remark:'鸡群收款冲销：' + reason,createdBy:user.userId});
+        remark:'鸡群收款冲销：' + reason,createdBy:user.userId,
+        ...(fx ? { transactionNumber: 'FX-AR-' + receiptId + '-OUT', transactionDate: postedDay } : {})});
+      if (postedFx && refundMeasure) {
+        await qr.query(`INSERT INTO fin_flock_ar_fx_events
+          (receipt_id,direction,invoice_id,allocation_id,cash_transaction_id,receipt_quote_id,payment_reference,account_id,
+           posting_date,period_version,cash_base,ar_release_base,fx_difference,actor,refund_quote_id,refund_cash_base,refund_cash_delta)
+          VALUES($1,'OUT',$2,$3,$4,$5,$6,$7,$8,$9,-$10::numeric,-$11::numeric,-$12::numeric,$13,$14,-$15::numeric,$10::numeric-$15::numeric)`,
+        [receiptId, ar.ar_invoice_id, ar.id, transaction.id, rec.flock_fx_quote_id, reference, account.id, postedDay, periodVersion,
+          postedFx.cash_base, postedFx.ar_release_base, postedFx.fx_difference, user.userId, refundMeasure.quoteId, refundMeasure.cashBase]);
+      }
       await qr.query(`UPDATE fin_ar_invoices
-        SET received_amount_original=received_amount_original-$2::numeric,received_amount_base=received_amount_base-$2::numeric,
+        SET received_amount_original=received_amount_original-$2::numeric,received_amount_base=received_amount_base-$4::numeric,
           balance_amount_original=amount_original-received_amount_original+$2::numeric,
-          balance_amount_base=amount_base-received_amount_base+$2::numeric,
+          balance_amount_base=amount_base-received_amount_base+$4::numeric,
           status=CASE WHEN received_amount_original=$2::numeric THEN 'OPEN' ELSE 'PARTIALLY_RECEIVED' END,
           collection_status=CASE WHEN received_amount_original=$2::numeric THEN 'UNRECEIVED' ELSE 'PARTIAL' END,updated_by=$3,updated_at=now()
-        WHERE id=$1`,[ar.ar_invoice_id,rec.amount_original,user.userId]);
+        WHERE id=$1`,[ar.ar_invoice_id,rec.amount_original,user.userId,ar.allocated_amount_base]);
       await qr.query(`UPDATE fin_ar_receipts SET status='CANCELLED',remark=COALESCE(remark,'')||$2,updated_by=$3,updated_at=now()
         WHERE id=$1`,[receiptId,' [冲销依据：' + reason + ']',user.userId]);
       await qr.commitTransaction();
