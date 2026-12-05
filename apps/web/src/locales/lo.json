@@ -16101,6 +16101,8 @@
   "flockForm.financePreviewUnavailable": "ຍັງກວດສິດສ້າງລູກໜີ້ບໍ່ໄດ້. ສາມາດສົ່ງມອບຕໍ່ໄດ້ ແລະ ສົ່ງເລກໃບສົ່ງມອບເດີມໃຫ້ຝ່າຍການເງິນກວດສອບ.",
   "flockCash.reason.CURRENCY_INACTIVE": "ສະກຸນເງິນສົ່ງມອບທີ່ເລືອກຍັງບໍ່ເປີດໃຊ້.",
   "flockCash.postedFinanceReview": "ລົງບັນຊີແລ້ວ · ລໍຖ້າຝ່າຍການເງິນກວດສອບ",
+  "flockCash.updatePageFirst": "ມີເວີຊັນໃໝ່. ກະລຸນາໂຫຼດໜ້າໃໝ່ ແລ້ວຄົ້ນຫາໃບສົ່ງມອບອີກຄັ້ງ.",
+  "flockCash.reloadPage": "ໂຫຼດໜ້າໃໝ່",
   "flockCash.deliveryCurrency": "ສະກຸນເງິນໃບສົ່ງມອບ",
   "flockCash.checkOriginalReferences": "ໃຊ້ເລກໃບສົ່ງມອບເດີມ ແລະ ໃບຮັບທີ່ເຊັນແລ້ວ ເພື່ອກວດລູກໜີ້ ຫຼື ການຮັບເງິນທີ່ມີຢູ່. ໃຊ້ສະກຸນເງິນເດີມ.",
   "flockCash.reason.MODE_UNVERIFIED": "ຍັງບໍ່ໄດ້ກວດສອບຂອບເຂດການຂາຍໂດຍກົງ.",

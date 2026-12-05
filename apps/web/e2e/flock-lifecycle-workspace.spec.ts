@@ -578,11 +578,86 @@ test('finance lookup reports LAK pilot mismatch and its allowed currencies witho
   expect(methods).toEqual(['GET']);
 });
 
+test('finance lookup blocks stale web revision, then verifies the LAK source on refreshed page', async ({ page }) => {
+  const financeUser = { username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'], permissions: ['MENU_FIN2_AR:V,E'] };
+  const deliveryId = '10000000-0000-4000-8000-000000000677';
+  await workspaceFixture(page, financeUser);
+  const probes: string[] = [];
+  const settlementMethods: string[] = [];
+  await page.route('**/finance2/ar/client-revision', route => {
+    probes.push(route.request().method());
+    return route.fulfill({ status: probes.length === 1 ? 409 : 204 });
+  });
+  await page.route('**/api/v2/finance/ar/invoices?*', route => route.fulfill({ json: { items: [], total: 0, page: 1 } }));
+  await page.route('**/api/v2/finance/ar/summary', route => route.fulfill({ json: { byCurrency: [] } }));
+  await page.route('**/api/v2/finance/ar/flock-settlements/' + deliveryId + '**', route => {
+    settlementMethods.push(route.request().method());
+    return route.fulfill({ json: {
+      document_id: deliveryId, company_code: 'COMP-LAO-AGRI', business_date: '2026-12-05',
+      customer_code: 'CUSTOMER', customer_name: 'Fixture customer', quantity: 500, unit_price: '1000.000000',
+      receipt_reference: 'SIGNED-LOOKUP-677', settlement_amount: '500000.00', currency_code: 'LAK',
+      creation_status: 'OUT_OF_SCOPE', reason_code: 'CURRENCY_MISMATCH',
+      allowed_currency_codes: ['CNY'], collection_status: 'PENDING_FINANCE',
+    } });
+  });
+
+  await page.goto('/finance2/ar');
+  const lookup = page.getByRole('region', { name: '按交付单号办理' });
+  await lookup.getByRole('textbox', { name: '交付单号' }).fill(deliveryId);
+  await lookup.getByRole('textbox', { name: '交付单号' }).press('Enter');
+  const staleAlert = lookup.getByRole('alert');
+  await expect(staleAlert).toContainText('系统有新版本，请刷新页面后重新核对。');
+  await expect(staleAlert.getByRole('button', { name: '刷新页面' })).toBeVisible();
+  expect(settlementMethods).toEqual([]);
+
+  await staleAlert.getByRole('button', { name: '刷新页面' }).click();
+  await expect(staleAlert).toHaveCount(0);
+  const refreshedLookup = page.getByRole('region', { name: '按交付单号办理' });
+  await refreshedLookup.getByRole('textbox', { name: '交付单号' }).fill(deliveryId);
+  await refreshedLookup.getByRole('textbox', { name: '交付单号' }).press('Enter');
+  await expect(refreshedLookup.getByText('SIGNED-LOOKUP-677', { exact: true })).toBeVisible();
+  await expect(refreshedLookup.getByText(deliveryId, { exact: true })).toBeVisible();
+  await expect(refreshedLookup).toContainText('500000.00 LAK');
+  await expect(refreshedLookup).toContainText('已过账 · 待财务核对');
+  await expect(refreshedLookup).toContainText('交付币种 LAK');
+  await expect(refreshedLookup).toContainText('试点支持币种 CNY');
+  await expect(refreshedLookup.getByRole('button', { name: '查看应收' })).toHaveCount(0);
+  await expect(refreshedLookup.getByRole('button', { name: '生成交付应收' })).toHaveCount(0);
+  expect(probes).toEqual(['HEAD', 'HEAD']);
+  expect(settlementMethods).toEqual(['GET']);
+});
+
+test('finance lookup continues if the web revision probe is unavailable', async ({ page }) => {
+  const financeUser = { username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'], permissions: ['MENU_FIN2_AR:V,E'] };
+  const deliveryId = '10000000-0000-4000-8000-000000000677';
+  await workspaceFixture(page, financeUser);
+  const settlementMethods: string[] = [];
+  await page.route('**/finance2/ar/client-revision', route => route.abort('failed'));
+  await page.route('**/api/v2/finance/ar/invoices?*', route => route.fulfill({ json: { items: [], total: 0, page: 1 } }));
+  await page.route('**/api/v2/finance/ar/summary', route => route.fulfill({ json: { byCurrency: [] } }));
+  await page.route('**/api/v2/finance/ar/flock-settlements/' + deliveryId + '**', route => {
+    settlementMethods.push(route.request().method());
+    return route.fulfill({ json: {
+      document_id: deliveryId, receipt_reference: 'SIGNED-LOOKUP-677', settlement_amount: '500000.00', currency_code: 'LAK',
+      creation_status: 'OUT_OF_SCOPE', reason_code: 'CURRENCY_MISMATCH', allowed_currency_codes: ['CNY'],
+      collection_status: 'PENDING_FINANCE',
+    } });
+  });
+  await page.goto('/finance2/ar');
+  const lookup = page.getByRole('region', { name: '按交付单号办理' });
+  await lookup.getByRole('textbox', { name: '交付单号' }).fill(deliveryId);
+  await lookup.getByRole('textbox', { name: '交付单号' }).press('Enter');
+  await expect(lookup.getByText('SIGNED-LOOKUP-677', { exact: true })).toBeVisible();
+  await expect(lookup).toContainText('500000.00 LAK');
+  await expect(lookup).toContainText('试点支持币种 CNY');
+  expect(settlementMethods).toEqual(['GET']);
+});
+
 for (const mobile of [false, true]) {
   test.describe('LAK delivery finance preview on ' + (mobile ? 'mobile' : 'desktop'), () => {
     if (mobile) test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
-    async function openDeliveryForm(page: Page) {
+    async function openDeliveryForm(page: Page, setup?: () => Promise<unknown>) {
       const heldId = '30000000-0000-4000-8000-000000000677';
       await workspaceFixture(page);
       await page.route('**/api/v3/farm/flock-lifecycle/held', route => route.fulfill({ json: { code: 200, data: [
@@ -600,6 +675,7 @@ for (const mobile of [false, true]) {
       await page.route('**/api/lookup/users**', route => route.fulfill({ json: { code: 200, data: [
         { username: 'fixture', real_name_zh: 'Fixture', status: 'ACTIVE' },
       ] } }));
+      await setup?.();
       const base = mobile ? '/mobile/flock-lifecycle/held-deliveries' : '/breeding/flock-lifecycle/held-deliveries';
       await page.goto(`${base}?kind=SELL_HELD&heldId=${heldId}`);
       const form = mobile ? page.locator('section').filter({
@@ -694,12 +770,15 @@ for (const mobile of [false, true]) {
     });
 
     test('reports a failed LAK preview and keeps the withdrawal result separate on retry', async ({ page }) => {
-      const form = await openDeliveryForm(page);
       let retryReturnsWithdrawal = false;
-      await page.route('**/api/v3/farm/flock-lifecycle/held/*/delivery-blockers?**', route => {
+      const form = await openDeliveryForm(page, () => page.route('**/api/v3/farm/flock-lifecycle/held/*/delivery-blockers?**', route => {
+        const currency = new URL(route.request().url()).searchParams.get('currencyCode');
+        if (!currency) return route.fulfill({ json: { code: 200, data: { blocked: false, reason: null } } });
         if (!retryReturnsWithdrawal) return route.fulfill({ status: 503, json: { message: 'Preview temporarily unavailable' } });
         return route.fulfill({ json: { code: 200, data: { blocked: true, reason: 'FLOCK_WITHDRAWAL_HOLD' } } });
-      });
+      }));
+      await expect(form.getByRole('status').filter({ hasText: '当前无休药阻断' })).toBeVisible();
+      await expect(form.getByRole('button', { name: '保存草稿' })).toBeEnabled();
       await form.getByLabel('币种').selectOption('LAK');
       const preview = form.getByRole('region', { name: '财务试点预检' });
       await expect(preview).toContainText('暂不能确认应收资格');
@@ -712,8 +791,10 @@ for (const mobile of [false, true]) {
   });
 }
 
-for (const scenario of ['created', 'late read', 'lost response', 'filtered', 'failed reads', 'conflict readback'] as const) {
-  test(`finance workbench reads the linked receivable after ${scenario}`, async ({ page }) => {
+for (const scenario of ['created', 'late read', 'lost response', 'filtered', 'failed reads', 'conflict readback', 'stale before issue'] as const) {
+  const title = scenario === 'stale before issue' ? 'finance workbench blocks issuance from a stale Web page'
+    : `finance workbench reads the linked receivable after ${scenario}`;
+  test(title, async ({ page }) => {
     const financeUser = { username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'], permissions: ['MENU_FIN2_AR:V,E'] };
     await workspaceFixture(page, financeUser);
     const invoiceId = '677';
@@ -740,6 +821,9 @@ for (const scenario of ['created', 'late read', 'lost response', 'filtered', 'fa
     let settleInitial!: () => void;
     const initialHeld = new Promise<void>(resolve => { releaseInitial = resolve; });
     const initialSettled = new Promise<void>(resolve => { settleInitial = resolve; });
+    if (scenario === 'stale before issue') {
+      await page.route('**/finance2/ar/client-revision', route => route.fulfill({ status: reads ? 409 : 204 }));
+    }
     await page.route('**/api/v2/finance/ar/invoices?*', async route => {
       const status = new URL(route.request().url()).searchParams.get('status');
       const items = created && status !== 'RECEIVED' ? [invoice] : [];
@@ -802,6 +886,12 @@ for (const scenario of ['created', 'late read', 'lost response', 'filtered', 'fa
       await expect(lookup.getByText('SIGNED-677')).toBeVisible();
       await lookup.getByRole('button', { name: '生成交付应收' }).click();
       await page.getByRole('dialog').getByRole('button', { name: '确认', exact: true }).click();
+      if (scenario === 'stale before issue') {
+        await expect(lookup.getByRole('alert')).toContainText('系统有新版本，请刷新页面后重新核对。');
+        await expect(lookup.getByRole('button', { name: '生成交付应收' })).toHaveCount(0);
+        expect(posts).toBe(0);
+        return;
+      }
       if (scenario === 'conflict readback') {
         await expect(lookup.getByRole('alert')).toContainText('读取');
         await expect(lookup.getByRole('button', { name: '查询原单结果' })).toBeEnabled();
