@@ -1,0 +1,127 @@
+.lookup {
+  margin-block-end: 16px;
+}
+
+.lookupForm,
+.summaryHeader,
+.copyActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+
+.lookupForm label {
+  display: grid;
+  flex: 1 1 240px;
+  max-width: 540px;
+  min-width: 0;
+  gap: 4px;
+}
+
+.result {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+  min-width: 0;
+}
+
+.summary {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  padding: 16px;
+}
+
+.summaryHeader {
+  justify-content: space-between;
+  margin-block-end: 12px;
+}
+
+.summaryHeader .statusBadge {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.inlineMeta {
+  margin-block: 4px 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+span.inlineMeta {
+  margin-inline-start: 8px;
+}
+
+.amounts,
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 20px;
+  margin: 0;
+}
+
+.amounts > div,
+.fields > div {
+  min-width: 0;
+}
+
+.amounts dt,
+.fields dt {
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
+
+.amounts dd,
+.fields dd {
+  margin: 4px 0 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.amounts dd {
+  font-size: 1.1rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.details {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  background: var(--bg-card);
+}
+
+.details summary {
+  cursor: pointer;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.fields {
+  padding-top: 14px;
+}
+
+.invoiceNumber {
+  margin-block: 0 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.copyActions {
+  margin-block-start: 12px;
+}
+
+@media (max-width: 640px) {
+  .amounts,
+  .fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .summary,
+  .details {
+    padding: 12px;
+  }
+}

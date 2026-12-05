@@ -158,29 +158,43 @@ test('a lost draft response is recovered after refresh using the exact original 
   await expect(page).toHaveURL(new RegExp('doc=' + id));
 });
 
-test('links a posted delivery to its finance-owned receivable and shows original-currency progress', async ({ page }) => {
-  await workspaceFixture(page);
-  await page.route('**/api/v3/farm/flock-lifecycle/documents/' + id, route => route.fulfill({
-    json: { code: 200, data: { ...document, kind:'SELL_HELD', events:[], audits:[], allowedActions:[], blockers:[],
-      settlement:{quantity:6,finance_status:'PENDING_FINANCE',currency_code:'LAK',amount:'100.00'} } },
-  }));
-  let writes=0;
-  await page.route('**/api/v2/finance/ar/flock-settlements/' + id, route => {
-    if (route.request().method()==='POST') {
-      writes+=1;
-      return route.fulfill({json:{invoice_id:'45',ar_no:'AR-FLOCK-' + id,currency_code:'LAK',
-        received_amount:'25.50',outstanding_amount:'74.50',collection_status:'PARTIAL'}});
-    }
-    return route.fulfill({json:{currency_code:'LAK',collection_status:'PENDING_FINANCE'}});
+for (const device of ['desktop', 'mobile'] as const) {
+  test.describe('farm to finance read-only handoff on ' + device, () => {
+    if (device === 'mobile') test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+    test('opens the finance-owned delivery check without creating or changing a receivable', async ({ page }) => {
+      await workspaceFixture(page);
+      await page.route('**/api/v3/farm/flock-lifecycle/documents/' + id, route => route.fulfill({
+        json: { code: 200, data: { ...document, kind:'SELL_HELD', events:[], audits:[], allowedActions:[], blockers:[],
+          settlement:{quantity:6,finance_status:'PENDING_FINANCE',currency_code:'LAK',amount:'100.00'} } },
+      }));
+      const financeRequests: string[] = [];
+      let financePageOpened = false;
+      await page.route('**/api/v2/finance/ar/flock-settlements/' + id, route => {
+        financeRequests.push(route.request().method());
+        return route.fulfill({json: !financePageOpened ? {
+          document_id:id,currency_code:'LAK',settlement_amount:'100.00',collection_status:'PENDING_FINANCE',creation_status:'READY',
+        } : {document_id:id, invoice_id:'45',ar_no:'AR-FLOCK-' + id,currency_code:'LAK',
+          received_amount:'25.50',outstanding_amount:'74.50',collection_status:'PARTIAL',creation_status:'EXISTING'}});
+      });
+      await page.goto((device === 'mobile' ? '/mobile/flock-lifecycle/held-deliveries?doc=' : '/breeding/flock-lifecycle/held-deliveries?doc=') + id);
+      const financeLink = page.getByRole('link', { name: '到财务核单' });
+      await expect(financeLink).toHaveAttribute('href', '/finance2/ar?deliveryId=' + id);
+      expect(financeRequests.length).toBeGreaterThan(0);
+      expect(financeRequests.every(method => method === 'GET')).toBe(true);
+      // The farm only hands the posted delivery to finance; lookup remains read-only.
+      // Return an existing invoice only after the finance page makes its own GET.
+      financePageOpened = true;
+      await financeLink.click();
+      await expect(page).toHaveURL('/finance2/ar?deliveryId=' + id);
+      const lookup = page.getByRole('region', { name: '按交付单号办理' });
+      await expect(lookup.getByRole('textbox', { name: '交付单号' })).toHaveValue(id);
+      await expect(lookup).toContainText('25.50 LAK');
+      await expect(lookup).toContainText('74.50 LAK');
+      expect(financeRequests.every(method => method === 'GET')).toBe(true);
+    });
   });
-  await page.goto('/breeding/flock-lifecycle/held-deliveries?doc=' + id);
-  await page.getByRole('button',{name:'生成交付应收'}).click();
-  await page.getByRole('dialog',{name:'生成交付应收'}).getByRole('button',{name:'确认',exact:true}).click();
-  await expect(page.getByText('部分收款',{exact:true})).toBeVisible();
-  await expect(page.getByText(/25.50 LAK.*74.50 LAK/)).toBeVisible();
-  await expect(page.getByRole('link',{name:'AR-FLOCK-' + id})).toHaveAttribute('href','/finance2/ar?invoiceId=45');
-  expect(writes).toBe(1);
-});
+}
 
 test('distinguishes a missing prior-month shift from a report amendment', async ({ page }) => {
   await workspaceFixture(page);
@@ -570,6 +584,7 @@ test('finance lookup reports LAK pilot mismatch and its allowed currencies witho
   await input.fill(id.toUpperCase());
   await input.press('Enter');
   await expect(lookup.getByText('SIGNED-677')).toBeVisible();
+  await lookup.getByText('原单信息', { exact: true }).click();
   await expect(lookup.getByText(id, { exact: true })).toBeVisible();
   await expect(lookup).toContainText('10.00 LAK');
   await expect(lookup).toContainText('已过账 · 待财务核对');
@@ -617,8 +632,9 @@ test('finance lookup blocks stale web revision, then verifies the LAK source on 
   await refreshedLookup.getByRole('textbox', { name: '交付单号' }).fill(deliveryId);
   await refreshedLookup.getByRole('textbox', { name: '交付单号' }).press('Enter');
   await expect(refreshedLookup.getByText('SIGNED-LOOKUP-677', { exact: true })).toBeVisible();
+  await refreshedLookup.getByText('原单信息', { exact: true }).click();
   await expect(refreshedLookup.getByText(deliveryId, { exact: true })).toBeVisible();
-  await expect(refreshedLookup).toContainText('500000.00 LAK');
+  await expect(refreshedLookup).toContainText('500,000.00 LAK');
   await expect(refreshedLookup).toContainText('已过账 · 待财务核对');
   await expect(refreshedLookup).toContainText('交付币种 LAK');
   await expect(refreshedLookup).toContainText('试点支持币种 CNY');
@@ -649,7 +665,7 @@ test('finance lookup continues if the web revision probe is unavailable', async 
   await lookup.getByRole('textbox', { name: '交付单号' }).fill(deliveryId);
   await lookup.getByRole('textbox', { name: '交付单号' }).press('Enter');
   await expect(lookup.getByText('SIGNED-LOOKUP-677', { exact: true })).toBeVisible();
-  await expect(lookup).toContainText('500000.00 LAK');
+  await expect(lookup).toContainText('500,000.00 LAK');
   await expect(lookup).toContainText('试点支持币种 CNY');
   expect(settlementMethods).toEqual(['GET']);
 });
@@ -989,7 +1005,7 @@ for (const device of ['desktop', 'mobile'] as const) {
       const originalNumber = lookup.getByRole('textbox', { name: '交付单号' });
       await originalNumber.fill(id);
       await originalNumber.press('Enter');
-      await expect(lookup).toContainText('500000.00 LAK');
+      await expect(lookup).toContainText('500,000.00 LAK');
       await expect(lookup).toContainText('1 LAK = 0.00035783 CNY');
       await expect(lookup).toContainText('178.92 CNY');
       await expect(lookup.getByText('可开单 · 尚未生成应收')).toBeVisible();
@@ -1003,6 +1019,121 @@ for (const device of ['desktop', 'mobile'] as const) {
       const detail = page.getByRole('dialog');
       await expect(detail).toContainText('178.92');
       await expect(detail).toContainText('500,000.00');
+    });
+
+    test('deep-links an existing LAK receivable, keeps receipt currency bound, and shows both currency totals', async ({ page }) => {
+      await workspaceFixture(page, {
+        username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'],
+        permissions: ['MENU_FIN2_AR:V,E,A','MENU_FIN2_AR_LEDGER:V,E'],
+      });
+      if (device === 'mobile') await page.addInitScript(() => localStorage.setItem('phoenix_theme', 'dark'));
+      const original = '1030bdd4-a88c-4ba0-b764-302b20d30be8';
+      const cnyDelivery = '2030bdd4-a88c-4ba0-b764-302b20d30be8';
+      const lak = {
+        id: '677', source_type: 'MANUAL', source_no: original, ar_no: 'AR-FLOCK-' + original,
+        company_code: 'COMP-LAO-AGRI', customer_code: 'CUSTOMER', customer_name: 'Fixture customer',
+        currency_code: 'LAK', base_currency: 'CNY', invoice_date: '2026-12-05', exchange_rate: '0.00035783',
+        flock_fx_quote_id: '17', amount_original: '500000.00', amount_base: '178.92', balance_amount_base: '178.92',
+        received_amount_original: '0.00', balance_amount_original: '500000.00', status: 'OPEN', collection_status: 'UNRECEIVED',
+      };
+      const cny = {
+        ...lak, id: '678', source_no: 'CNY-ORDER', ar_no: 'AR-CNY-678', currency_code: 'CNY', base_currency: 'CNY',
+        amount_original: '5000.00', amount_base: '5000.00', balance_amount_base: '5000.00', balance_amount_original: '5000.00',
+        exchange_rate: undefined, flock_fx_quote_id: undefined,
+      };
+      let posts = 0;
+      const settlementReads: string[] = [];
+      const accountQueries: URL[] = [];
+      await page.route('**/finance2/ar/client-revision', route => route.fulfill({ status: 204 }));
+      await page.route('**/api/v2/finance/ar/invoices?*', route => route.fulfill({
+        json: { items: [lak, cny], total: 2, page: 1 },
+      }));
+      await page.route('**/api/v2/finance/ar/summary', route => route.fulfill({ json: {
+        total_invoices: 2, open_invoices: 2, partial_invoices: 0, received_invoices: 0, overdue_invoices: 0,
+        byCurrency: [
+          { currency_code: 'CNY', amount: '5000.00', received: '0.00', balance: '5000.00', count: 1 },
+          { currency_code: 'LAK', amount: '500000.00', received: '0.00', balance: '500000.00', count: 1 },
+        ],
+      } }));
+      await page.route('**/api/v2/finance/ar/invoices/677', route => route.fulfill({ json: { ...lak, allocations: [] } }));
+      await page.route('**/api/lookup/cash-accounts?*', route => {
+        const url = new URL(route.request().url());
+        accountQueries.push(url);
+        const currency = url.searchParams.get('currency');
+        return route.fulfill({ json: [{ accountCode: currency + '-BANK', accountName: currency + ' Bank', currencyCode: currency }] });
+      });
+      await page.route(url => url.pathname.endsWith('/ar/flock-settlements/' + original)
+        || url.pathname.endsWith('/ar/flock-settlements/' + cnyDelivery), route => {
+        if (route.request().method() === 'POST') posts++;
+        const deliveryId = new URL(route.request().url()).pathname.split('/').at(-1) ?? '';
+        settlementReads.push(deliveryId);
+        const isLak = deliveryId === original;
+        return route.fulfill({ json: isLak ? {
+          document_id: original, company_code: lak.company_code, customer_code: lak.customer_code, customer_name: lak.customer_name,
+          business_date: '2026-12-05', receipt_reference: 'cs', settlement_amount: lak.amount_original,
+          currency_code: 'LAK', base_currency: 'CNY', exchange_rate: '0.00035783', rate_date: '2026-12-05', amount_base: '178.92',
+          quote_revision: 1, creation_status: 'EXISTING', collection_status: 'UNRECEIVED', invoice_id: lak.id, ar_no: lak.ar_no,
+          received_amount: '0.00', outstanding_amount: lak.amount_original,
+        } : {
+          document_id: cnyDelivery, company_code: cny.company_code, customer_code: cny.customer_code, customer_name: cny.customer_name,
+          business_date: '2026-12-05', receipt_reference: 'CNY-SIGNED', settlement_amount: cny.amount_original,
+          currency_code: 'CNY', base_currency: 'CNY', creation_status: 'READY', collection_status: 'PENDING_FINANCE',
+        } });
+      });
+
+      await page.goto('/finance2/ar?deliveryId=' + original);
+      const lookup = page.getByRole('region', { name: '按交付单号办理' });
+      await expect(lookup.getByRole('textbox', { name: '交付单号' })).toHaveValue(original);
+      await expect(lookup).toContainText('cs');
+      await expect(lookup).toContainText('500,000.00 LAK');
+      await expect(lookup).toContainText('178.92 CNY');
+      await expect(lookup.getByRole('button', { name: '查看应收' })).toBeVisible();
+      if (device === 'mobile') {
+        await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+        await expect.poll(() => lookup.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+      }
+      await expect.poll(() => settlementReads).toContain(original);
+
+      const totals = page.getByRole('region', { name: '按原币汇总' });
+      const cnyTotals = totals.getByRole('region', { name: 'CNY' });
+      const lakTotals = totals.getByRole('region', { name: 'LAK' });
+      await expect(cnyTotals).toContainText('应收金额');
+      await expect(cnyTotals).toContainText('5,000.00 CNY');
+      await expect(cnyTotals).toContainText('应收笔数');
+      await expect(lakTotals).toContainText('500,000.00 LAK');
+      await expect(lakTotals).toContainText('已收金额');
+      await expect(lakTotals).toContainText('0.00 LAK');
+
+      const lakRow = page.getByRole('row').filter({ hasText: lak.ar_no });
+      const invoiceNumber = lakRow.getByRole('button', { name: lak.ar_no, exact: true });
+      await invoiceNumber.focus();
+      await page.keyboard.press('Enter');
+      const detail = page.getByRole('dialog');
+      await expect(detail).toContainText('应收发票详情');
+      const startReceipt = detail.getByRole('button', { name: '录入收款' });
+      await startReceipt.focus();
+      await page.keyboard.press('Enter');
+      const receipt = page.getByRole('dialog').filter({ hasText: '录入收款 — ' + lak.ar_no });
+      await expect(receipt.locator('dl')).toContainText('收款币种');
+      await expect(receipt.locator('dl')).toContainText('LAK');
+      await expect(receipt.getByLabel('货币')).toHaveCount(0);
+      const account = receipt.getByRole('combobox').last();
+      await account.click();
+      await expect(account.locator('option').filter({ hasText: /LAK Bank.*LAK/ })).toHaveCount(1);
+      await expect(account.locator('option').filter({ hasText: /CNY Bank.*CNY/ })).toHaveCount(0);
+      expect(accountQueries.some(url => url.searchParams.get('currency') === 'LAK'
+        && url.searchParams.get('company') === lak.company_code)).toBe(true);
+
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      await lookup.getByRole('textbox', { name: '交付单号' }).fill(cnyDelivery);
+      await lookup.getByRole('textbox', { name: '交付单号' }).press('Enter');
+      await expect(lookup).toContainText('CNY-SIGNED');
+      await expect(lookup).toContainText('可开单 · 尚未生成应收');
+      await expect(lookup.getByText('孟赛报价与记账期间')).toHaveCount(0);
+      await expect(lookup).not.toContainText('1 CNY =');
+      expect(settlementReads).toContain(cnyDelivery);
+      expect(posts).toBe(0);
     });
 
     test('reads persisted FX settings and rechecks the original in shadow mode', async ({ page }) => {
@@ -1099,6 +1230,7 @@ for (const device of ['desktop', 'mobile'] as const) {
         await expect(lookup.getByText('cs', { exact: true })).toBeVisible();
         releaseControls();
         await settled;
+        await lookup.getByText('原单信息', { exact: true }).click();
         await expect(lookup.getByText(nextOriginal, { exact: true })).toBeVisible();
         expect(oldReads).toBe(1);
       } finally {

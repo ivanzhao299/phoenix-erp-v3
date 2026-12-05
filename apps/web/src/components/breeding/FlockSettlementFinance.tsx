@@ -6,9 +6,10 @@ import request from '@/lib/api-client';
 import FlockSettlementRestriction from './FlockSettlementRestriction';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { usePermission } from '@/hooks/usePermission';
-import { ConfirmDialogV2, StatusBadge } from '@/components/design-system';
+import { StatusBadge } from '@/components/design-system';
 
 type FinanceSummary = {
+  document_id?: string;
   invoice_id?: string;
   ar_no?: string;
   currency_code: string;
@@ -24,69 +25,69 @@ type FinanceSummary = {
 };
 
 export default function FlockSettlementFinance({ documentId }: { documentId: string }) {
-  const permission = usePermission('MENU_FIN2_AR');
-  return permission.canView ? <FinanceSummaryPanel key={documentId} documentId={documentId} editable={permission.canEdit} /> : null;
+  const { user, canView } = usePermission('MENU_FIN2_AR');
+  const scopeKey = JSON.stringify([documentId, user.userId ?? user.id ?? user.username, user.companyCode, user.companyCodes,
+    user.scopeLevel, user.projectCodes, user.permissions, user.impersonatedBy]);
+  return canView ? <FinanceSummaryPanel key={scopeKey} documentId={documentId} /> : null;
 }
 
-function FinanceSummaryPanel({ documentId, editable }: { documentId: string; editable: boolean }) {
+function FinanceSummaryPanel({ documentId }: { documentId: string }) {
   const { t, translateLiteral } = useLanguage();
   const path = '/v2/finance/ar/flock-settlements/' + encodeURIComponent(documentId);
   const [summary, setSummary] = useState<FinanceSummary>();
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
   const requestVersion = useRef(0);
   useEffect(() => {
     const controller = new AbortController();
     const version = ++requestVersion.current;
-    request<FinanceSummary>(path,{ signal:controller.signal,silent:true }).then(result=>{
-      if (!controller.signal.aborted && version === requestVersion.current) setSummary(result);
+    request<FinanceSummary>(path,{ signal:controller.signal,silent:true,cache:'no-store' }).then(result=>{
+      if (controller.signal.aborted || version !== requestVersion.current) return;
+      // Treat a mismatched payload as invalid. This guards against stale caches
+      // and malformed server responses being shown against another delivery.
+      const linked = /^[1-9][0-9]{0,18}$/.test(result.invoice_id ?? '') && result.ar_no === 'AR-FLOCK-' + documentId;
+      if (result.document_id !== documentId || ((result.invoice_id || result.creation_status === 'EXISTING') && !linked)) {
+        setSummary(undefined);
+        setError(t('flockCash.loadError'));
+        return;
+      }
+      // Older API responses predate creation_status. Keep them review-only; the
+      // finance page is the only place allowed to progress invoice creation.
+      setSummary({ ...result, creation_status: result.creation_status ?? 'REVIEW_REQUIRED' });
     }).catch((failure: unknown)=>{
-      if (!controller.signal.aborted && version === requestVersion.current) setError(failure instanceof Error ? failure.message : '');
+      if (!controller.signal.aborted && version === requestVersion.current) {
+        setSummary(undefined);
+        setError(failure instanceof Error ? failure.message : t('flockCash.loadError'));
+      }
     });
     return () => controller.abort();
-  },[path,revision]);
+  },[path,revision,documentId,t]);
 
-  async function create() {
-    setBusy(true);
-    setError('');
-    try {
-      const version = requestVersion.current;
-      const target = path + (summary?.quote_revision ? '?quoteRevision=' + summary.quote_revision : '');
-      const result = await request<FinanceSummary>(target,{ method:'POST',body:'{}',silent:true });
-      if (version === requestVersion.current) setSummary(result);
-      setConfirm(false);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t('flockCash.loadError'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const canIssue = Boolean(editable && summary && !summary.invoice_id
-    && (summary.creation_status === 'READY' || !summary.creation_status || summary.reason_code === 'READ_ONLY_PHASE'));
   const label = (status: string) => t(String('flockCash.' + status),status);
   return <section aria-label={t('flockCash.title')}>
     <h4>{t('flockCash.title')}</h4>
     {summary?.exchange_rate && <p>{t('flockFx.quote')} · 1 {summary.currency_code} = {summary.exchange_rate} {summary.base_currency}</p>}
-    {error && <p role="alert">{translateLiteral(error)} <button type="button" disabled={busy} onClick={() => {
+    {error && <p role="alert">{translateLiteral(error)} <button type="button" onClick={() => {
+      setSummary(undefined);
       setError('');
       setRevision(value=>value+1);
     }}>{t('flockForm.reload')}</button></p>}
     {!summary && !error && <p role="status">{t('flockForm.loading')}</p>}
     {summary && summary.reason_code !== 'CURRENCY_MISMATCH' && <p>
-      <StatusBadge status={summary.collection_status} label={label(summary.collection_status)} />
+      <StatusBadge status={summary.collection_status === 'RECEIVED' ? 'SUCCESS'
+        : summary.collection_status === 'REVIEW_REQUIRED' ? 'WARNING' : 'INFO'}
+        label={summary.creation_status === 'READY' ? t('flockFx.ready') : label(summary.collection_status)} />
       {summary.invoice_id && <> · {t('flockCash.received')} {summary.received_amount} {summary.currency_code}
         {' · '}{t('flockCash.outstanding')} {summary.outstanding_amount} {summary.currency_code}</>}
     </p>}
     {summary?.invoice_id && <Link href={{pathname:'/finance2/ar',query:{invoiceId:summary.invoice_id}}}>{summary.ar_no}</Link>}
-    {canIssue && <button type="button" onClick={() => setConfirm(true)}>{t('flockCash.create')}</button>}
     {summary?.creation_status === 'REVIEW_REQUIRED' && <p role="status">{t('flockCash.REVIEW_REQUIRED')}</p>}
     {summary?.creation_status === 'OUT_OF_SCOPE' && summary.reason_code !== 'READ_ONLY_PHASE' && <FlockSettlementRestriction
       reason={summary.reason_code} currency={summary.currency_code} allowedCurrencies={summary.allowed_currency_codes} />}
-    <ConfirmDialogV2 open={confirm && canIssue} title={t('flockCash.create')} message={<>
-      <p>{t('flockCash.createExplanation')}</p>{error && <p role="alert">{translateLiteral(error)}</p>}
-    </>} onConfirm={() => void create()} onCancel={() => { setConfirm(false); setError(''); }} loading={busy} />
+    {summary && !summary.invoice_id && <p>
+      <Link href={{ pathname: '/finance2/ar', query: { deliveryId: documentId } }}>
+        {t('flockCash.openFinanceReview')}
+      </Link>
+    </p>}
   </section>;
 }

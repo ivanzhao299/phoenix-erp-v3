@@ -1,0 +1,71 @@
+.currencySummary {
+  margin-block-end: 20px;
+}
+
+.currencyGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 12px;
+}
+
+.currencyGroup {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.currencyGroup h3 {
+  margin-block-end: 8px;
+  font-weight: 650;
+}
+
+.currencyGroup dl,
+.receiptIdentity {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 125px), 1fr));
+  gap: 8px 12px;
+}
+
+.currencyGroup dt,
+.receiptIdentity dt {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.currencyGroup dd,
+.receiptIdentity dd {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.receiptIdentity {
+  margin-block-end: 16px;
+  padding-block-end: 12px;
+  border-block-end: 1px solid var(--border);
+}
+
+.invoiceLink {
+  min-height: 28px;
+  color: var(--color-primary);
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.invoiceLink:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.invoiceRow[data-linked-invoice='true'] {
+  background: var(--bg-muted);
+}
+
+.linkedInvoiceLabel {
+  display: block;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+}

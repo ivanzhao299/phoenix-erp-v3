@@ -1,8 +1,11 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { ConfirmDialogV2 } from '@/components/design-system';
+import { secondaryActionButton } from '@/components/design-system/cockpit-styles';
 import { useLanguage } from '@/contexts/LanguageContext';
 import request from '@/lib/api-client';
+import css from './FlockDeliveryLookup.module.css';
 
 interface Controls {
   quote: { rate: string; revision: number; source_reference: string } | null;
@@ -20,6 +23,7 @@ export default function FlockFxControls({ onChanged }: { onChanged: () => void }
   const [values, setValues] = useState<Controls>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [confirmClose, setConfirmClose] = useState(false);
   const active = useRef<AbortController>(null);
   useEffect(() => () => active.current?.abort(), []);
 
@@ -70,7 +74,6 @@ export default function FlockFxControls({ onChanged }: { onChanged: () => void }
   async function changePeriod() {
     if (!values?.can_manage || values.period?.state === 'CLOSED') return;
     const state = values.period ? 'CLOSED' : 'OPEN';
-    if (state === 'CLOSED' && !window.confirm(t('flockFx.closePeriodConfirm'))) return;
     await act(async signal => {
       await request(controlsPath + 'periods', {
         method: 'POST', retry: false, bindSession: true, signal,
@@ -79,19 +82,21 @@ export default function FlockFxControls({ onChanged }: { onChanged: () => void }
       });
       if (!signal.aborted) await refresh(signal);
     });
+    setConfirmClose(false);
   }
 
-  return <details onToggle={event => { if (event.currentTarget.open) void act(refresh); }}>
+  return <details className={css.details} onToggle={event => { if (event.currentTarget.open) void act(refresh); }}>
     <summary>{t('flockFx.controls')}</summary>
     <div style={{ display: 'grid', gap: 10, paddingBlock: 8 }}>
-      <p>{t('flockFx.syntheticQuote')} · {testDay} · {testRate} CNY/LAK</p>
+      {values && !values.quote && <p>{t('flockFx.syntheticQuote')} · {testDay} · {testRate} CNY/LAK</p>}
       {busy && <p role="status">{t('flockForm.loading')}</p>}
       {values && <>
         <div>
           {values.quote
             ? <p>{t('flockFx.quoteApproved')} · 1 LAK = {values.quote.rate} CNY · #{values.quote.revision}</p>
             : <p>{t('flockFx.quoteMissing')}</p>}
-          {values.can_manage && !values.quote && <button type="button" disabled={busy} onClick={() => void saveQuote()}>
+          {values.quote?.source_reference && <p className={css.inlineMeta}>{t('flockCash.configurationSource')} · {values.quote.source_reference}</p>}
+          {values.can_manage && !values.quote && <button type="button" style={secondaryActionButton} disabled={busy} onClick={() => void saveQuote()}>
             {t('flockFx.approveQuote')}
           </button>}
         </div>
@@ -99,16 +104,23 @@ export default function FlockFxControls({ onChanged }: { onChanged: () => void }
           <p>{testDay.slice(0, 7)} · {t(values.period?.state === 'OPEN' ? 'flockFx.periodOpen'
             : values.period ? 'flockFx.periodClosed' : 'flockFx.periodNotConfigured')}
           {values.period && <> · #{values.period.version}</>}</p>
-          {values.can_manage && values.period?.state !== 'CLOSED' && <button type="button" disabled={busy} onClick={() => void changePeriod()}>
+          {values.period?.source_reference && <p className={css.inlineMeta}>{t('flockCash.configurationSource')} · {values.period.source_reference}</p>}
+          {values.can_manage && values.period?.state !== 'CLOSED' && <button type="button" style={secondaryActionButton} disabled={busy}
+            onClick={() => values.period ? setConfirmClose(true) : void changePeriod()}>
             {t(values.period ? 'flockFx.closePeriod' : 'flockFx.syntheticPeriod')}
           </button>}
         </div>
         {values.can_manage === false && <p>{t('flockFx.shadowReadOnly')}</p>}
       </>}
       {error && <p role="alert">{error}</p>}
-      {(values || error) && <button type="button" disabled={busy} onClick={() => void act(refresh)}>
+      {(values || error) && <button type="button" style={secondaryActionButton} disabled={busy} onClick={() => void act(refresh)}>
         {t('flockFx.refreshControls')}
       </button>}
     </div>
+    <ConfirmDialogV2 open={confirmClose} title={t('flockFx.closePeriod')} message={<>
+      <strong>COMP-LAO-AGRI · {testDay.slice(0, 7)}</strong>
+      <p>{t('flockFx.closePeriodConfirm')}</p>
+    </>}
+      danger loading={busy} onCancel={() => setConfirmClose(false)} onConfirm={() => void changePeriod()} />
   </details>;
 }

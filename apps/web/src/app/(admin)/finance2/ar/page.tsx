@@ -1,10 +1,11 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
-import { TrendingUp, Clock, CheckCircle, Wallet, Search, RefreshCw, AlertTriangle, ChevronLeft, ChevronRight, Filter, Plus, X, AlertCircle, Ban, Receipt } from 'lucide-react';
+import { Suspense, useState, useEffect, useCallback, useId } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { TrendingUp, Clock, CheckCircle, Search, RefreshCw, AlertTriangle, ChevronLeft, ChevronRight, Filter, Plus, X, AlertCircle, Ban, Receipt } from 'lucide-react';
 import { formatMasterData } from '@/lib/business-display';
 import PageHeader from '@/components/PageHeader';
-import { StatusBadge, LoadingSkeleton, ModalV2, DrawerV2 } from '@/components/design-system';
+import { StatusBadge, LoadingSkeleton, ModalV2, DrawerV2, Panel } from '@/components/design-system';
 import { usePermission } from '@/hooks/usePermission'; // G23-A 子 menu 分流
 import s from "@/components/ui/admin-ui.module.css";
 import { DictSelect } from '@/components/shared-selectors/DictSelect';
@@ -24,10 +25,11 @@ import {
 } from '@/components/design-system/cockpit-styles';
 // ── 类型 ─────────────────────────────────────────────────────────────────────
 import u from "@/styles/uix-utils.module.css";
-import { currencySymbol } from '@/lib/currency';
+import { currencySymbol, formatMoneyWithCode } from '@/lib/currency';
 import { companyDisplayName } from '@/lib/company-display';
 import FlockDeliveryLookup from './FlockDeliveryLookup';
 import { documentIdPattern } from '@/components/breeding/flock-lifecycle-workspace';
+import styles from './ArWorkbench.module.css';
 interface ArInvoice {
   id: string;
   ar_no: string;
@@ -101,8 +103,9 @@ interface ArSummary {
   byCurrency: {
     currency_code: string;
     amount: string;
+    received?: string;
     balance: string;
-    count: number;
+    count: number | string;
   }[];
   byStatus: {
     status: string;
@@ -145,6 +148,7 @@ function fmtMoney(val: string | number | null | undefined, currency = 'CNY') {
     maximumFractionDigits: 2
   })}`;
 }
+
 function fmtDate(s: string | null | undefined) {
   return s ? s.slice(0, 10) : '—';
 }
@@ -488,6 +492,11 @@ function CreateReceiptModal({
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
   const [preparedFx, setPreparedFx] = useState<{ id: string; rate: string; base: string }>();
+  const fieldId = useId();
+  const receiptCompany = selectedAr?.company_code ?? form.companyCode;
+  const receiptCurrency = selectedAr?.currency_code ?? form.currencyCode;
+  const receiptCustomerCode = selectedAr ? selectedAr.customer_code ?? '' : form.customerCode;
+  const receiptCustomerName = selectedAr?.customer_name ?? form.customerName;
   const set = (k: string, v: string) => setForm(f => ({
     ...f,
     [k]: v
@@ -495,11 +504,11 @@ function CreateReceiptModal({
   const handleSubmit = async (confirmFx = false) => {
     if (saving) return;
     if (!pendingBody) {
-      if (!form.companyCode.trim()) {
+      if (!receiptCompany.trim()) {
         setErr(t('fin2.ar.err_select_company', '请选择公司'));
         return;
       }
-      if (!form.customerName.trim()) {
+      if (!receiptCustomerName.trim()) {
         setErr(t('fin2.ar.err_select_customer', '请选择客户'));
         return;
       }
@@ -509,6 +518,10 @@ function CreateReceiptModal({
       }
       if (!form.amountOriginal || Number(form.amountOriginal) <= 0) {
         setErr(t('fin2.ar.err_valid_receipt_amount', '请填写有效收款金额'));
+        return;
+      }
+      if (selectedAr && Number(form.amountOriginal) > Number(selectedAr.balance_amount_original)) {
+        setErr(t('flockCash.amountExceedsOutstanding'));
         return;
       }
       if (!form.receivedAccountCode.trim()) {
@@ -525,14 +538,14 @@ function CreateReceiptModal({
     let recoveredReceipt = false;
     try {
       const body = pendingBody || JSON.stringify({
-        companyCode: form.companyCode.trim(),
-        companyName: form.companyName.trim() || undefined,
-        customerName: form.customerName.trim(),
-        customerCode: form.customerCode.trim() || undefined,
-        currencyCode: form.currencyCode,
+        companyCode: receiptCompany.trim(),
+        companyName: (selectedAr ? selectedAr.company_name ?? '' : form.companyName).trim() || undefined,
+        customerName: receiptCustomerName.trim(),
+        customerCode: receiptCustomerCode.trim() || undefined,
+        currencyCode: receiptCurrency,
         amountOriginal: Number(form.amountOriginal),
         ...(dedicated ? { flockInvoiceId:String(selectedAr?.id), paymentKey:crypto.randomUUID(),
-          ...(foreignFlockReceipt ? {} : { baseCurrency:form.currencyCode, exchangeRate:1 }) } : {}),
+          ...(foreignFlockReceipt ? {} : { baseCurrency:receiptCurrency, exchangeRate:1 }) } : {}),
         receiptDate: form.receiptDate,
         receiptMethod: form.receiptMethod || undefined,
         receivedAccountCode: form.receivedAccountCode || undefined,
@@ -617,17 +630,19 @@ function CreateReceiptModal({
     ? `${t('fin2.ar.receipt_for', '录入收款')} — ${selectedAr.ar_no}`
     : t('fin2.ar.new_receipt', '新建收款');
   return <ModalV2 open title={title} width={500} onClose={onClose} closeDisabled={saving}>
-        {selectedAr && <div className="bg-success/10 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2.5 mb-4 text-xs text-emerald-700 dark:text-emerald-300">
-            <strong>{selectedAr.customer_name}</strong>｜
-            {t('fin2.common.balance', '余额')} <strong>{fmtMoney(selectedAr.balance_amount_original, selectedAr.currency_code)}</strong>
-            {selectedAr.due_date && ` · ${t('fin2.ar.due', '到期')} ${fmtDate(selectedAr.due_date)}`}
-          </div>}
+        {selectedAr && <dl className={styles.receiptIdentity}>
+          <div><dt>{t('fin2.common.company', '公司')}</dt><dd>{companyDisplayName(selectedAr.company_name, receiptCompany)}</dd></div>
+          <div><dt>{t('fin2.common.customer', '客户')}</dt><dd>{receiptCustomerName}</dd></div>
+          <div><dt>{t('flockCash.receiptCurrency')}</dt><dd>{receiptCurrency}</dd></div>
+          <div><dt>{t('fin2.ar.kpi_balance', '待收余额')}</dt><dd>{formatMoneyWithCode(selectedAr.balance_amount_original, receiptCurrency)}</dd></div>
+          {selectedAr.due_date && <div><dt>{t('fin2.ar.due', '到期')}</dt><dd>{fmtDate(selectedAr.due_date)}</dd></div>}
+        </dl>}
         <div style={{
         display: 'flex',
         flexDirection: 'column',
         gap: 12
       }}>
-          <div style={{
+          {!selectedAr && <><div style={{
           display: 'grid',
           gridTemplateColumns: '1fr 1fr',
           gap: 10
@@ -639,26 +654,28 @@ function CreateReceiptModal({
             </div>
             <div>
               <label style={formLabel}>{t('fin2.ar.currency', '货币')}</label>
-              <DictSelect dictType="SYS_CURRENCY" value={form.currencyCode} onChange={v => set('currencyCode', v)} allowEmpty={false} />
+              <DictSelect dictType="SYS_CURRENCY" value={form.currencyCode} onChange={v => setForm(previous => ({
+                ...previous, currencyCode: v, receivedAccountCode: '',
+              }))} allowEmpty={false} />
             </div>
           </div>
           <div>
             <label style={formLabel}>{t('fin2.common.customer', '客户')} *</label>
             {/* G4-A：客户主数据，自动带出名称 */}
             <CustomerSelector value={form.customerCode} onChange={v => set('customerCode', v)} onPick={o => set('customerName', o?.raw?.name ?? o?.label ?? '')} />
-          </div>
+          </div></>}
           <div style={{
           display: 'grid',
           gridTemplateColumns: '1fr 1fr',
           gap: 10
         }}>
             <div>
-              <label style={formLabel}>{t('fin2.ar.receipt_amount', '收款金额')} *</label>
-              <input style={inputField} type="number" min="0.01" step="0.01" value={form.amountOriginal} onChange={e => set('amountOriginal', e.target.value)} />
+              <label style={formLabel} htmlFor={fieldId + '-amount'}>{t('fin2.ar.receipt_amount', '收款金额')} *</label>
+              <input id={fieldId + '-amount'} style={inputField} type="number" min="0.01" step="0.01" value={form.amountOriginal} onChange={e => set('amountOriginal', e.target.value)} />
             </div>
             <div>
-              <label style={formLabel}>{t('fin2.ar.receipt_date', '收款日期')} *</label>
-              <input style={inputField} type="date" value={form.receiptDate} onChange={e => set('receiptDate', e.target.value)} />
+              <label style={formLabel} htmlFor={fieldId + '-date'}>{t('fin2.ar.receipt_date', '收款日期')} *</label>
+              <input id={fieldId + '-date'} style={inputField} type="date" value={form.receiptDate} onChange={e => set('receiptDate', e.target.value)} />
             </div>
           </div>
           <div style={{
@@ -674,12 +691,12 @@ function CreateReceiptModal({
             <div>
               <label style={formLabel}>{t('fin2.ar.receipt_account', '收款账户')}</label>
               {/* G4-A：从资金账户主数据(仅ACTIVE)选择，value=account_code */}
-              <CashAccountSelector value={form.receivedAccountCode} onChange={v => set('receivedAccountCode', v)} currencyCode={form.currencyCode} companyCode={form.companyCode} refreshKey={refreshKey} />
+              <CashAccountSelector value={form.receivedAccountCode} onChange={v => set('receivedAccountCode', v)} currencyCode={receiptCurrency} companyCode={receiptCompany} refreshKey={refreshKey} />
             </div>
           </div>
           <div>
-            <label style={formLabel}>{t('fin2.ar.bank_ref', '银行流水号')}</label>
-            <input style={inputField} value={form.bankRef} onChange={e => set('bankRef', e.target.value)}
+            <label style={formLabel} htmlFor={fieldId + '-reference'}>{t('fin2.ar.bank_ref', '银行流水号')}</label>
+            <input id={fieldId + '-reference'} style={inputField} value={form.bankRef} onChange={e => set('bankRef', e.target.value)}
               required={foreignFlockReceipt} maxLength={100}
               placeholder={foreignFlockReceipt ? t('flockFx.paymentReferenceRequired') : t('fin2.common.optional', '可选')} />
           </div>
@@ -845,7 +862,7 @@ function ArDetailDrawer({
                   ? 'breeding.lifecycleWorkspace.copied' : 'breeding.lifecycleWorkspace.copyFailed')}</span>}
               </p>}
             </div>
-            {detail.flock_fx_quote_id && <p>{t('flockFx.baseAmount')} {fmtMoney(detail.amount_base, detail.base_currency)}
+            {detail.flock_fx_quote_id && <p>{t('flockCash.invoiceBase')} {fmtMoney(detail.amount_base, detail.base_currency)}
               {' · '}{t('flockFx.baseOutstanding')} {fmtMoney(detail.balance_amount_base, detail.base_currency)}
               {' · '}1 {detail.currency_code} = {detail.exchange_rate} {detail.base_currency}</p>}
 
@@ -972,11 +989,21 @@ type TabKey = 'invoices' | 'receipts' | 'aging';
 export default function Finance2ArPage() {
   const { user } = usePermission('MENU_FIN2_AR');
   const identity = JSON.stringify([user.userId ?? user.id ?? user.username, user.companyCode,
-    user.companyCodes, user.scopeLevel, user.projectCodes, user.permissions]);
-  return <ArWorkbench key={identity} />;
+    user.companyCodes, user.scopeLevel, user.projectCodes, user.permissions, user.impersonatedBy]);
+  return <Suspense fallback={<LoadingSkeleton variant="table" rows={4} />}>
+    <ArRoute identity={identity} />
+  </Suspense>;
 }
 
-function ArWorkbench() {
+function ArRoute({ identity }: { identity: string }) {
+  const params = useSearchParams();
+  const deliveryId = params.get('deliveryId') ?? undefined;
+  const requestedInvoice = params.get('invoiceId');
+  const invoiceId = deliveryId === undefined && requestedInvoice && /^[1-9][0-9]{0,18}$/.test(requestedInvoice) ? requestedInvoice : null;
+  return <ArWorkbench key={JSON.stringify([identity, deliveryId, invoiceId])} deliveryId={deliveryId} invoiceId={invoiceId} />;
+}
+
+function ArWorkbench({ deliveryId, invoiceId }: { deliveryId?: string; invoiceId: string | null }) {
   // 对齐后端守卫:fin-ar.controller 所有写操作守卫父码 MENU_FIN2_AR(发票/收款均父码),
   //   子码 _MASTER/_TXN 后端从不校验→FE 子码门控会与实际可达性不一致,故 gate 对齐到父码。
   //   注:确认收款(confirm)后端要 MENU_FIN2_AR:A,此处按钮仅控"录入"(:C),审批态由后端兜底。
@@ -1017,7 +1044,7 @@ function ArWorkbench() {
   // 模态框
   const [showCreate, setShowCreate] = useState(false);
   const [showReceipt, setShowReceipt] = useState(false);
-  const [selectedInvId, setSelectedInvId] = useState<string | null>(() => typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('invoiceId'));
+  const [selectedInvId, setSelectedInvId] = useState(invoiceId);
   const [cashRefreshKey, setCashRefreshKey] = useState(0);
   const [linkedInvoice, setLinkedInvoice] = useState<{ id: string; documentId: string }>();
   const [refreshedInvoice, setRefreshedInvoice] = useState<{ id: string; revision: number }>();
@@ -1145,12 +1172,24 @@ function ArWorkbench() {
         <KpiCard label={t('fin2.ar.kpi_partial', '部分收款')} value={String(summary?.partial_invoices ?? '—')} icon={TrendingUp} color="var(--status-info)" loading={sumLoading} />
         <KpiCard label={t('fin2.ar.kpi_received', '已收清')} value={String(summary?.received_invoices ?? '—')} icon={CheckCircle} color="var(--status-success)" loading={sumLoading} />
         <KpiCard label={t('fin2.ar.kpi_overdue', '逾期笔数')} value={String(summary?.overdue_invoices ?? '—')} icon={AlertTriangle} color="var(--status-danger)" loading={sumLoading} />
-        <KpiCard label={t('fin2.ar.kpi_balance', '待收余额')}
-          value={summary?.byCurrency?.length === 1 ? fmtMoney(summary.byCurrency[0].balance, summary.byCurrency[0].currency_code) : sumLoading ? '…' : '—'}
-          sub={summary?.byCurrency && summary.byCurrency.length > 1
-            ? summary.byCurrency.map(row => fmtMoney(row.balance, row.currency_code)).join(' · ') : undefined}
-          icon={Wallet} color="var(--status-danger)" loading={sumLoading} />
       </div>
+      {Boolean(summary?.byCurrency?.length) && <section aria-label={t('flockCash.currencySummary')} className={styles.currencySummary}>
+        <Panel title={t('flockCash.currencySummary')}>
+          <div className={styles.currencyGrid}>
+            {[...(summary?.byCurrency ?? [])].sort((a, b) => a.currency_code.localeCompare(b.currency_code)).map(row => (
+              <section key={row.currency_code} aria-label={row.currency_code} className={styles.currencyGroup}>
+                <h3>{row.currency_code}</h3>
+                <dl>
+                  <div><dt>{t('flockCash.currencyInvoiced')}</dt><dd>{formatMoneyWithCode(row.amount, row.currency_code)}</dd></div>
+                  <div><dt>{t('flockCash.currencyReceived')}</dt><dd>{formatMoneyWithCode(row.received, row.currency_code)}</dd></div>
+                  <div><dt>{t('fin2.ar.kpi_balance', '待收余额')}</dt><dd>{formatMoneyWithCode(row.balance, row.currency_code)}</dd></div>
+                  <div><dt>{t('flockCash.currencyCount')}</dt><dd>{row.count}</dd></div>
+                </dl>
+              </section>
+            ))}
+          </div>
+        </Panel>
+      </section>}
 
       {/* Tabs */}
       <div style={tabBar}>
@@ -1206,17 +1245,18 @@ function ArWorkbench() {
         ))}
             <div style={{ flex: 1 }} />
             <div style={{ display: 'flex', gap: 8 }}>
-              <input value={searchInput} onChange={e => setSearchInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && (setKeyword(searchInput.trim()), setInvPage(1))} placeholder={t('fin2.ar.search_ph', '应收编号 / 客户 / 发票号…')} style={toolbarSearchInput} />
+              <input aria-label={t('flockCash.searchInvoices')} value={searchInput} onChange={e => setSearchInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && (setKeyword(searchInput.trim()), setInvPage(1))} placeholder={t('fin2.ar.search_ph', '应收编号 / 客户 / 发票号…')} style={toolbarSearchInput} />
               <button onClick={() => {
             setKeyword(searchInput.trim());
             setInvPage(1);
           }} style={primaryActionButton}>
-                <Search size={13} /> {t('fin2.common.search', '搜索')}
+                <Search size={13} /> {t('flockCash.searchInvoices')}
               </button>
             </div>
           </div>
 
           <FlockDeliveryLookup
+            initialDocumentId={deliveryId}
             onOpenInvoice={setSelectedInvId}
             onClear={() => setLinkedInvoice(undefined)}
             onLinked={invoice => {
@@ -1256,9 +1296,17 @@ function ArWorkbench() {
                   padding: 40
                 }}>
                       {t(status || keyword ? 'fin2.ar.no_matches' : 'fin2.ar.no_invoices')}
-                    </td></tr> : invoices.map((r, i) => <tr key={r.id} onClick={() => setSelectedInvId(r.id)} className={`border-b border-border/30 cursor-pointer hover:bg-emerald-50 hover:bg-bg-muted/50 transition-colors ${i % 2 === 0 ? '' : 'bg-bg-muted/20'}`}>
+                    </td></tr> : invoices.map((r, i) => <tr key={r.id} onClick={() => setSelectedInvId(r.id)}
+                      data-linked-invoice={linkedInvoice?.id === String(r.id) || undefined}
+                      className={`border-b border-border/30 cursor-pointer hover:bg-bg-muted/50 transition-colors ${i % 2 === 0 ? '' : 'bg-bg-muted/20'} ${styles.invoiceRow}`}>
                       <td className={`font-mono text-emerald-600 dark:text-emerald-400 ${u.nowrap}`}>
-                        {r.ar_no}
+                        <button type="button" className={styles.invoiceLink} onClick={event => {
+                          event.stopPropagation();
+                          setSelectedInvId(r.id);
+                        }}>{r.ar_no}</button>
+                        {linkedInvoice?.id === String(r.id) && <span className={styles.linkedInvoiceLabel}>
+                          {t('flockCash.matchedInvoice')}
+                        </span>}
                       </td>
                       <td><SourceBadge invoice={r} /></td>
                       <td style={{
