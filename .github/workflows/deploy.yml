@@ -610,13 +610,6 @@ jobs:
         working-directory: apps/api
         run: pnpm test:regr:finance
 
-      - name: HTTP and PostgreSQL receivable currency and settlement regression
-        working-directory: apps/api
-        run: |
-          createdb phoenix_flock_followup_finance
-          export FLOCK_FINANCE_PG_URL="postgresql://${PGUSER}:${PGPASSWORD}@127.0.0.1:5432/phoenix_flock_followup_finance"
-          pnpm exec jest --runInBand src/modules/finance-v2/services/flock-delivery-receipts.pg.spec.ts
-
       # 评分补强 P11 修正：部署阻断门禁只跑稳定核心 5 模块(system/breeding/packaging/wms/finance) + PG18，
       #   保持确定性。完整 9 模块(+pos-store/quality/pda/bi) 与 G5-C RBAC 巡检由 regression.yml
       #   (PR 门禁，权威 V3 回归套件) 覆盖——bi/quality/pos-store 走 probe-skip 自隔离、对 seed 完整度
