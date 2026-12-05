@@ -15,13 +15,14 @@ export interface ConfirmDialogV2Props {
   cancelLabel?: string;
   danger?: boolean;
   loading?: boolean;
+  zIndex?: number;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
 export function ConfirmDialogV2({
   open, title, message, confirmLabel, cancelLabel,
-  danger, loading, onConfirm, onCancel,
+  danger, loading, zIndex, onConfirm, onCancel,
 }: ConfirmDialogV2Props) {
   const { t } = useLanguage();
   const titleResolved = title ?? t('ui.请确认', '请确认');
@@ -37,6 +38,7 @@ export function ConfirmDialogV2({
       open={open}
       title={titleResolved}
       width={420}
+      zIndex={zIndex}
       onClose={onCancel}
       closeDisabled={loading}
       footer={

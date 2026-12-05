@@ -11,6 +11,7 @@ import { usePermission } from '@/hooks/usePermission';
 import request, { type ApiError } from '@/lib/api-client';
 import { formatMoneyWithCode } from '@/lib/currency';
 import FlockFxControls from './FlockFxControls';
+import { AR_DIALOG_LAYER } from './overlay-layers';
 
 type Delivery = {
   document_id: string;
@@ -303,7 +304,7 @@ function DeliveryLookup({ editable, canApprove, onOpenInvoice, onLinked, refresh
           onChanged={() => void load(result.document_id, 'refresh')} />}
     </div>}
     </Panel>
-    <ConfirmDialogV2 open={Boolean(confirmId) && canIssue} title={t('flockCash.create')}
+    <ConfirmDialogV2 open={Boolean(confirmId) && canIssue} title={t('flockCash.create')} zIndex={AR_DIALOG_LAYER}
       message={t('flockCash.createExplanation')} loading={busy} onCancel={() => setConfirmId('')}
       onConfirm={() => { if (canIssue && id === confirmId) void load(confirmId, 'post'); }} />
   </section>;

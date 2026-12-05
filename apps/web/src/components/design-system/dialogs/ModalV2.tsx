@@ -21,9 +21,10 @@ export interface ModalV2Props {
   footer?: React.ReactNode;
   closeOnBackdrop?: boolean;
   closeDisabled?: boolean;
+  zIndex?: number;
 }
 
-export function ModalV2({ open, title, width = 520, onClose, children, footer, closeOnBackdrop = true, closeDisabled = false }: ModalV2Props) {
+export function ModalV2({ open, title, width = 520, onClose, children, footer, closeOnBackdrop = true, closeDisabled = false, zIndex = 1000 }: ModalV2Props) {
   const { t } = useLanguage();
   const mounted = useDialogPortalReady();
   const titleId = useId();
@@ -34,7 +35,7 @@ export function ModalV2({ open, title, width = 520, onClose, children, footer, c
       onClick={(e) => { if (closeOnBackdrop && e.target === e.currentTarget) requestClose(); }}
       style={{
         position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)',
-        zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24,
+        zIndex, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24,
         animation: 'phx-fade-in .15s ease',
       }}
     >

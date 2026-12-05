@@ -1072,8 +1072,8 @@ for (const device of ['desktop', 'mobile'] as const) {
           document_id: original, company_code: lak.company_code, customer_code: lak.customer_code, customer_name: lak.customer_name,
           business_date: '2026-12-05', receipt_reference: 'cs', settlement_amount: lak.amount_original,
           currency_code: 'LAK', base_currency: 'CNY', exchange_rate: '0.00035783', rate_date: '2026-12-05', amount_base: '178.92',
-          quote_revision: 1, creation_status: 'EXISTING', collection_status: 'UNRECEIVED', invoice_id: lak.id, ar_no: lak.ar_no,
-          received_amount: '0.00', outstanding_amount: lak.amount_original,
+          quote_revision: 1, creation_status: 'EXISTING', collection_status: lak.collection_status, invoice_id: lak.id, ar_no: lak.ar_no,
+          received_amount: lak.received_amount_original, outstanding_amount: lak.balance_amount_original,
         } : {
           document_id: cnyDelivery, company_code: cny.company_code, customer_code: cny.customer_code, customer_name: cny.customer_name,
           business_date: '2026-12-05', receipt_reference: 'CNY-SIGNED', settlement_amount: cny.amount_original,
@@ -1125,7 +1125,10 @@ for (const device of ['desktop', 'mobile'] as const) {
         && url.searchParams.get('company') === lak.company_code)).toBe(true);
 
       await page.keyboard.press('Escape');
-      await page.keyboard.press('Escape');
+      await receipt.getByRole('button', { name: '取消', exact: true }).click();
+      await expect(receipt).toBeHidden();
+      await detail.getByRole('button', { name: '关闭', exact: true }).click();
+      await expect(detail).toBeHidden();
       await lookup.getByRole('textbox', { name: '交付单号' }).fill(cnyDelivery);
       await lookup.getByRole('textbox', { name: '交付单号' }).press('Enter');
       await expect(lookup).toContainText('CNY-SIGNED');
@@ -1133,6 +1136,20 @@ for (const device of ['desktop', 'mobile'] as const) {
       await expect(lookup.getByText('孟赛报价与记账期间')).toHaveCount(0);
       await expect(lookup).not.toContainText('1 CNY =');
       expect(settlementReads).toContain(cnyDelivery);
+
+      Object.assign(lak, {
+        status: 'RECEIVED', collection_status: 'RECEIVED', received_amount_original: lak.amount_original,
+        balance_amount_original: '0.00', balance_amount_base: '0.00',
+      });
+      await lookup.getByRole('textbox', { name: '交付单号' }).fill(original);
+      await lookup.getByRole('textbox', { name: '交付单号' }).press('Enter');
+      await expect(lookup.getByRole('status')).toContainText('已收清');
+      await expect(lookup.getByRole('definition').filter({ hasText: /^500,000\.00 LAK$/ })).toHaveCount(2);
+      await expect(lookup.getByRole('definition').filter({ hasText: /^0\.00 LAK$/ })).toBeVisible();
+      await expect(lookup).toContainText('178.92 CNY');
+      await lookup.getByRole('button', { name: '查看应收' }).click();
+      await expect(page.getByRole('dialog')).toContainText(lak.ar_no);
+      await expect(page.getByRole('dialog').getByRole('button', { name: '录入收款' })).toHaveCount(0);
       expect(posts).toBe(0);
     });
 

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ConfirmDialogV2 } from '@/components/design-system';
 import { secondaryActionButton } from '@/components/design-system/cockpit-styles';
+import { AR_DIALOG_LAYER } from './overlay-layers';
 import { useLanguage } from '@/contexts/LanguageContext';
 import request from '@/lib/api-client';
 import css from './FlockDeliveryLookup.module.css';
@@ -117,7 +118,7 @@ export default function FlockFxControls({ onChanged }: { onChanged: () => void }
         {t('flockFx.refreshControls')}
       </button>}
     </div>
-    <ConfirmDialogV2 open={confirmClose} title={t('flockFx.closePeriod')} message={<>
+    <ConfirmDialogV2 open={confirmClose} title={t('flockFx.closePeriod')} zIndex={AR_DIALOG_LAYER} message={<>
       <strong>COMP-LAO-AGRI · {testDay.slice(0, 7)}</strong>
       <p>{t('flockFx.closePeriodConfirm')}</p>
     </>}

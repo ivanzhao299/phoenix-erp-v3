@@ -30,6 +30,7 @@ import { companyDisplayName } from '@/lib/company-display';
 import FlockDeliveryLookup from './FlockDeliveryLookup';
 import { documentIdPattern } from '@/components/breeding/flock-lifecycle-workspace';
 import styles from './ArWorkbench.module.css';
+import { AR_DETAIL_LAYER, AR_DIALOG_LAYER } from './overlay-layers';
 interface ArInvoice {
   id: string;
   ar_no: string;
@@ -616,7 +617,7 @@ function CreateReceiptModal({
       setErr(failure instanceof Error ? failure.message : t('flockCash.captureError'));
     } finally { setSaving(false); }
   };
-  if (pendingBody) return <ModalV2 open title={t('flockCash.pendingPayment')} onClose={onClose} closeDisabled={saving}
+  if (pendingBody) return <ModalV2 open title={t('flockCash.pendingPayment')} zIndex={AR_DIALOG_LAYER} onClose={onClose} closeDisabled={saving}
     footer={<>
       <button type="button" disabled={saving} onClick={() => void cancelPending()}>{t('flockCash.cancelPending')}</button>
       <button type="button" disabled={saving} onClick={() => void handleSubmit(Boolean(preparedFx))}>
@@ -629,7 +630,7 @@ function CreateReceiptModal({
   const title = selectedAr
     ? `${t('fin2.ar.receipt_for', '录入收款')} — ${selectedAr.ar_no}`
     : t('fin2.ar.new_receipt', '新建收款');
-  return <ModalV2 open title={title} width={500} onClose={onClose} closeDisabled={saving}>
+  return <ModalV2 open title={title} width={500} zIndex={AR_DIALOG_LAYER} onClose={onClose} closeDisabled={saving}>
         {selectedAr && <dl className={styles.receiptIdentity}>
           <div><dt>{t('fin2.common.company', '公司')}</dt><dd>{companyDisplayName(selectedAr.company_name, receiptCompany)}</dd></div>
           <div><dt>{t('fin2.common.customer', '客户')}</dt><dd>{receiptCustomerName}</dd></div>
@@ -821,7 +822,7 @@ function ArDetailDrawer({
   const recoverable = Boolean(typeof window!=='undefined' && pendingStorage && sessionStorage.getItem(pendingStorage));
   const canCancel = detail && !flockInvoice && !['RECEIVED', 'CANCELLED', 'WRITTEN_OFF'].includes(detail.status) && Number(detail.received_amount_original) === 0;
   return <>
-    <DrawerV2 open title={t('fin2.ar.detail_title', '应收发票详情')} width={480} onClose={onClose}>
+    <DrawerV2 open title={t('fin2.ar.detail_title', '应收发票详情')} width={480} zIndex={AR_DETAIL_LAYER} onClose={onClose}>
         {loading && <div className="text-text-muted" style={{ textAlign: 'center', padding: 40 }}>{t('fin2.common.loading', '加载中…')}</div>}
 
         {detailError && <div role="alert" style={inlineAlert('danger')}>
@@ -956,7 +957,7 @@ function ArDetailDrawer({
             )}
           </div>}
     </DrawerV2>
-    <ModalV2 open={Boolean(reverseTarget)} title={t('flockCash.reverse')} closeDisabled={reversing} onClose={() => setReverseTarget(undefined)}
+    <ModalV2 open={Boolean(reverseTarget)} title={t('flockCash.reverse')} zIndex={AR_DIALOG_LAYER} closeDisabled={reversing} onClose={() => setReverseTarget(undefined)}
         footer={<button type="button" style={actionPill('danger')} disabled={reversing || !reverseReason.trim() || refundEvidenceMissing}
           onClick={() => void reverseReceipt()}>{t('flockCash.reverseConfirm')}</button>}>
         <p>{reverseTarget?.receipt_no} · {reverseTarget && fmtMoney(reverseTarget.allocated_amount_original,reverseTarget.currency_code)}</p>
