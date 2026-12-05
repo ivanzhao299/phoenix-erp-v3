@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { assertDisconnectedOpenParticipant, assertStrandedFenceBinding } from './reconcile-background-control.mjs';
+import { assertDisconnectedOpenParticipant, assertFullStrandedRuntimeBinding, assertStrandedFenceBinding } from './reconcile-background-control.mjs';
 
 const script = fs.readFileSync(path.join(import.meta.dirname, 'reconcile-background-control.mjs'), 'utf8');
 const workflow = fs.readFileSync(path.join(import.meta.dirname, '..', '..', '.github', 'workflows', 'production-background-reconciliation.yml'), 'utf8');
@@ -66,6 +66,23 @@ test('stranded fence cleanup requires both approved values under the production 
   const checkout = script.indexOf("git(['merge', '--ff-only', targetSha]);");
   const clearHold = script.indexOf("mark('CLEAR_HOLD');", binding);
   assert.ok(lock !== -1 && lock < binding && binding < checkout && checkout < clearHold);
+});
+
+test('stranded full release retains separate prior API and Web runtime pins', () => {
+  const floor = 'a'.repeat(40), api = 'b'.repeat(40), web = 'c'.repeat(40), target = 'd'.repeat(40);
+  const record = { owner: '123-1', previousFloorSha: api, previousWebRevision: web, targetSha: target,
+    deployMode: 'full', configFloorSha: floor };
+  const active = { floorSha: floor, active: { api: { revision: api, imageId: 'sha256:' + '1'.repeat(64) },
+    web: { revision: web, imageId: 'sha256:' + '2'.repeat(64) } } };
+  const floorRecord = { floorSha: floor };
+  assert.equal(assertFullStrandedRuntimeBinding(record, floorRecord, active, structuredClone(active.active)), true);
+  assert.throws(() => assertFullStrandedRuntimeBinding({ ...record, previousWebRevision: api }, floorRecord, active, active.active), /FULL_SPLIT_WEB_BINDING/);
+  assert.throws(() => assertFullStrandedRuntimeBinding(record, floorRecord, active, { ...active.active,
+    web: { ...active.active.web, imageId: 'sha256:' + '3'.repeat(64) } }), /FULL_RUNTIME_BINDING/);
+  assert.throws(() => assertFullStrandedRuntimeBinding(record, { floorSha: 'e'.repeat(40) }, active, active.active), /FULL_RUNTIME_BINDING/);
+  const apiRecord = { owner: record.owner, previousFloorSha: api, targetSha: target, deployMode: 'api' };
+  assert.equal(assertFullStrandedRuntimeBinding(apiRecord, floorRecord, active, active.active), false);
+  assert.match(script, /if \(fullRecord\) assertFullStrandedRuntimeBinding\(record, floor, active, actual\)/);
 });
 
 test('participant revival is the only reset for an invisible generation watermark', () => {

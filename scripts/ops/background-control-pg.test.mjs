@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { BackgroundManifestPublisher } from './background-control-manifest.mjs';
 import { BackgroundFenceCoordinator } from './background-control-coordinator.mjs';
 const enabled = process.env.BACKGROUND_COORDINATOR_PG_FIXTURE === '1';
@@ -17,7 +18,7 @@ const old = 'a'.repeat(40), target = 'b'.repeat(40);
 const binding = { owner: '12345-1', previousFloorSha: old, targetSha: target };
 const participant = { bootId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', containerId: '1'.repeat(64), revision: old, allowedKinds: ['LOCAL'] };
 const options = port => ({ host: '127.0.0.1', port, user: 'fence_fixture', database: 'fence_coordinator_test', connectionTimeoutMillis: 3000 });
-async function fixture(port, releaseBinding = binding) {
+async function fixture(port, releaseBinding = binding, previousManifest = null) {
   const admin = new Client({ ...options(port), database: 'fence_test' }); await admin.connect();
   try { const exists = await admin.query("SELECT 1 FROM pg_database WHERE datname='fence_coordinator_test'"); if (!exists.rowCount) await admin.query('CREATE DATABASE fence_coordinator_test'); }
   finally { await admin.end(); }
@@ -33,7 +34,8 @@ async function fixture(port, releaseBinding = binding) {
       }
       return true;
     }, close: async () => { connected = false; await client.end(); } };
-  let record = null, manifest = null, active = 1, missing = false;
+  let manifest = previousManifest, active = 1, missing = false;
+  let record = manifest && { ...manifest, manifestDigest: createHash('sha256').update(JSON.stringify(manifest)).digest('hex') };
   let controlIdentity = (await client.query('SELECT pg_backend_pid() AS pid, (SELECT oid::int FROM pg_database WHERE datname=current_database()) AS oid, backend_start FROM pg_stat_activity WHERE pid=pg_backend_pid()')).rows[0];
   const publisher = new BackgroundManifestPublisher({}, { guard: () => {}, inspect: () => ({}), readPrivate: () => record, readPublic: () => manifest,
     writePrivate: value => { record = JSON.parse(JSON.stringify(value)); }, writePublic: value => { manifest = JSON.parse(JSON.stringify(value)); }, readHighWater: () => 0, writeHighWater: () => {} });
@@ -52,6 +54,31 @@ async function worker(port) {
 }
 const until = async predicate => { const deadline = Date.now() + 1500; while (!predicate()) { if (Date.now() > deadline) throw new Error('fixture wait timeout'); await new Promise(resolve => setTimeout(resolve, 5)); } };
 for (const [label, port] of [['PG16', 56416], ['PG18', 56418]]) {
+  test(`${label}: a split full release fences the running API and keeps the Web baseline in private proof`, {
+    skip: !enabled || Boolean(fixtureMajor && label !== 'PG'+fixtureMajor),
+  }, async () => {
+    const previousWebRevision = 'c'.repeat(40);
+    const pairedBinding = { ...binding, deployMode: 'full', configFloorSha: old };
+    const release = { ...pairedBinding, previousWebRevision };
+    const existing = { protocolVersion: 1, phase: 'OPEN', owner: '12344-1', generation: 42, targetSha: old, participants: [participant] };
+    const f = await fixture(port, release, existing);
+    const child = await worker(port);
+    f.identity(child.backgroundIdentity);
+    const drain = f.coordinator.fenceAndDrain();
+    try {
+      await until(() => f.manifest?.phase === 'FENCED');
+      f.zero();
+      const released = once(child, 'message');
+      child.send('release');
+      await released;
+      assert.equal((await drain).previousWebRevision, previousWebRevision);
+      assert.equal(f.record.previousWebRevision, previousWebRevision);
+      assert.equal(f.manifest.generation, existing.generation + 1);
+      assert.equal(f.manifest.participants[0].revision, old);
+      assert.equal(Object.hasOwn(f.manifest, 'previousWebRevision'), false);
+      assert.throws(() => f.publisher.assertOwned(pairedBinding), /OWNER_OR_TRANSACTION_MISMATCH/);
+    } finally { child.kill(); await f.coordinator.close(); }
+  });
   test(`${label}: descendant API drain keeps config authorization separate from the real execution session`, { skip: !enabled || Boolean(fixtureMajor && label !== 'PG'+fixtureMajor) }, async () => {
     const configFloorSha = 'e'.repeat(40), extended = { ...binding, deployMode: 'api', previousConfigFloorSha: configFloorSha };
     const f = await fixture(port, extended), child = await worker(port); f.identity(child.backgroundIdentity);

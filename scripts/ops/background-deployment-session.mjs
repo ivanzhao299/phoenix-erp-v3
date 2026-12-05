@@ -65,20 +65,46 @@ export function assertReanchorLineage(binding, { root = CONTRACT.repository, pro
   return true;
 }
 
+/** A split runtime full release keeps both live service revisions and the
+ * immutable configuration floor in the private release binding. */
+export function assertFullReleaseLineage(binding, {
+  root = CONTRACT.repository, probe = git, readScope = migrationScope,
+} = {}) {
+  validateBinding(binding);
+  if (!Object.hasOwn(binding, 'previousWebRevision')) return true;
+  try {
+    probe(root, ['merge-base', '--is-ancestor', binding.configFloorSha, binding.previousFloorSha]);
+    probe(root, ['merge-base', '--is-ancestor', binding.previousFloorSha, binding.previousWebRevision]);
+    probe(root, ['merge-base', '--is-ancestor', binding.previousWebRevision, binding.targetSha]);
+  } catch {
+    fail('FULL_SPLIT_LINEAGE_UNVERIFIED');
+  }
+  let scope;
+  try {
+    scope = readScope(root, binding.previousFloorSha, binding.targetSha);
+  } catch {
+    fail('FULL_SPLIT_MIGRATION_SCOPE_UNREADABLE');
+  }
+  if (!Array.isArray(scope?.changed) || scope.changed.length) fail('FULL_SPLIT_MIGRATION_SCOPE');
+  return true;
+}
+
 /** Full releases use the same fenced session and lock proof as API-only
  * releases, while keeping the existing floor unchanged.  Critical-file
- * changes still require the explicit floor re-anchor path; this binding only
- * authorizes a descendant release whose current runtime and floor agree. */
-export function fullDeploymentBinding(env, floor, active) {
+ * changes still require the explicit floor re-anchor path. Split runtimes
+ * bind each live revision and must prove their ordered history before fencing. */
+export function fullDeploymentBinding(env, floor, active, dependencies = {}) {
   if (env.DEPLOY_MODE !== 'full' || env.BUILD_API !== 'true' || env.BUILD_WEB !== 'true'
     || !['true', 'false'].includes(env.RUN_MIG || 'false')) fail('FULL_RELEASE_SCOPE');
   if (!/^[a-f0-9]{40}$/.test(env.TARGET_SHA || '') || !/^\d+-\d+$/.test(env.DEPLOY_RUN_ID || '')) fail('FULL_RELEASE_BINDING');
   const previousRuntimeSha = active.active?.api?.revision;
   if (floor.version !== 3 || floor.phase !== 'READY' || floor.chanjetPolicy !== 'HOLD' || floor.readonlyApproval !== null
     || active.version !== 3 || active.outcome !== 'SUCCESS' || active.floorSha !== floor.floorSha
-    || !/^[a-f0-9]{40}$/.test(previousRuntimeSha || '') || active.active?.web?.revision !== previousRuntimeSha) fail('FULL_FLOOR_RUNTIME_BINDING');
+    || !/^[a-f0-9]{40}$/.test(previousRuntimeSha || '') || !/^[a-f0-9]{40}$/.test(active.active?.web?.revision || '')) fail('FULL_FLOOR_RUNTIME_BINDING');
   if (env.APPROVED_CONFIG_FLOOR_SHA || env.APPROVED_PREVIOUS_FLOOR_SHA) fail('FULL_RELEASE_FLOOR_PROMOTION_CONFLICT');
   if (env.TARGET_SHA === previousRuntimeSha) fail('FULL_RELEASE_SAME_FLOOR');
+  const previousWebRevision = active.active.web.revision;
+  if (previousWebRevision !== previousRuntimeSha && env.RUN_MIG !== 'false') fail('FULL_SPLIT_MIGRATION_REQUIRED');
   if (env.RUN_MIG === 'true') {
     let scope;
     try { scope = migrationScope(CONTRACT.repository, previousRuntimeSha, env.TARGET_SHA); }
@@ -90,7 +116,11 @@ export function fullDeploymentBinding(env, floor, active) {
   }
   const binding = { owner: env.DEPLOY_RUN_ID, previousFloorSha: previousRuntimeSha, targetSha: env.TARGET_SHA,
     deployMode: 'full', configFloorSha: floor.floorSha };
+  if (previousWebRevision !== previousRuntimeSha) {
+    binding.previousWebRevision = previousWebRevision;
+  }
   validateBinding(binding);
+  assertFullReleaseLineage(binding, dependencies);
   return binding;
 }
 

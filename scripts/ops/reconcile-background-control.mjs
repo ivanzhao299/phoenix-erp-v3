@@ -73,6 +73,15 @@ export function assertReanchorStrandedRuntime(record, floor, active, actual) {
     || JSON.stringify(actual) !== JSON.stringify(active.active) || record.targetSha === floor.floorSha) hold('DESCENDANT_REANCHOR_RUNTIME_BINDING');
   return true;
 }
+export function assertFullStrandedRuntimeBinding(record, floor, active, actual) {
+  validateBinding(record);
+  if (record.deployMode !== 'full') return false;
+  if ((Object.hasOwn(record, 'configFloorSha') && (record.configFloorSha !== floor.floorSha || record.configFloorSha !== active.floorSha))
+    || record.previousFloorSha !== active.active?.api?.revision
+    || (record.previousWebRevision || record.previousFloorSha) !== active.active?.web?.revision
+    || JSON.stringify(actual) !== JSON.stringify(active.active)) hold('FULL_RUNTIME_BINDING');
+  return true;
+}
 
 export function assertStrandedFenceBinding(record, expectedOwner, expectedTargetSha) {
   if (!/^\d+-\d+$/.test(expectedOwner || '') || !/^[a-f0-9]{40}$/.test(expectedTargetSha || '')
@@ -402,6 +411,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     mark('RUNTIME_BINDING');
     const actual = captureRuntime();
     const fullRecord = record.deployMode === 'full';
+    if (fullRecord) assertFullStrandedRuntimeBinding(record, floor, active, actual);
     const descendantReanchor = assertReanchorStrandedRuntime(record, floor, active, actual);
     const expectedApi = fullRecord || descendantReanchor ? active.active.api.revision : floor.floorSha;
     const expectedWeb = fullRecord ? active.active.web.revision : active.active.web.revision;

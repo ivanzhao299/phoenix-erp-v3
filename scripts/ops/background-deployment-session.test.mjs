@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
-import { discoverParticipants, executeFencedDeployment, exactReanchorBinding, fullDeploymentBinding, spawnDeploymentBody, assertLatestMain, assertReanchorLineage } from './background-deployment-session.mjs';
+import { discoverParticipants, executeFencedDeployment, exactReanchorBinding, fullDeploymentBinding, spawnDeploymentBody, assertLatestMain, assertReanchorLineage, assertFullReleaseLineage } from './background-deployment-session.mjs';
 import { validateBinding, assertSameBinding, bindingFromPrivateRecord, BackgroundManifestPublisher } from './background-control-manifest.mjs';
 import { assertReanchorPromotion } from './background-control-coordinator.mjs';
 import { assertReanchorAbortRuntime, assertReanchorStrandedRuntime } from './reconcile-background-control.mjs';
@@ -41,6 +41,14 @@ test('descendant API authorization keeps old config floor and old runtime indepe
   assert.throws(() => exactReanchorBinding({ ...env, APPROVED_PREVIOUS_FLOOR_SHA: oldSha }, floor, active), /OLD_FLOOR_RUNTIME_BINDING/);
   assert.throws(() => exactReanchorBinding(env, floor, { ...active, active: { api: { revision: oldSha }, web: { revision: configFloorSha } } }), /REANCHOR_RUNTIME_PAIR_REQUIRED/);
   assert.throws(() => exactReanchorBinding(env, floor, { ...active, active: { api: { revision: targetSha }, web: { revision: targetSha } } }), /OLD_FLOOR_RUNTIME_BINDING/);
+});
+test('floor API re-anchor preserves an existing Web-only runtime revision', () => {
+  const env = { DEPLOY_MODE: 'api', BUILD_API: 'true', BUILD_WEB: 'false', RUN_MIG: 'false',
+    APPROVED_CONFIG_FLOOR_SHA: targetSha, APPROVED_PREVIOUS_FLOOR_SHA: oldSha, TARGET_SHA: targetSha, DEPLOY_RUN_ID: binding.owner };
+  const floor = { version: 3, phase: 'READY', chanjetPolicy: 'HOLD', readonlyApproval: null, floorSha: oldSha };
+  const active = { version: 3, outcome: 'SUCCESS', floorSha: oldSha,
+    active: { api: { revision: oldSha }, web: { revision: configFloorSha } } };
+  assert.deepEqual(exactReanchorBinding(env, floor, active), binding);
 });
 test('new private binding rejects malformed fields, missing transport fields and mode changes', () => {
   assert.deepEqual(bindingFromPrivateRecord(copy({ ...descendantBinding, phase: 'FENCED' })), descendantBinding);
@@ -222,6 +230,75 @@ test('full release binds the existing floor and rejects promotion or same-floor 
   assert.throws(() => fullDeploymentBinding({ ...env, TARGET_SHA: oldSha }, floor, active), /FULL_RELEASE_SAME_FLOOR/);
   assert.throws(() => fullDeploymentBinding({ ...env, APPROVED_CONFIG_FLOOR_SHA: targetSha }, floor, active), /FULL_RELEASE_FLOOR_PROMOTION_CONFLICT/);
   assert.throws(() => fullDeploymentBinding({ ...env, BUILD_WEB: 'false' }, floor, active), /FULL_RELEASE_SCOPE/);
+});
+test('split full release binds both live revisions and checks every ancestor edge before fencing', () => {
+  const runtimeWebSha = 'f'.repeat(40);
+  const floor = { version: 3, phase: 'READY', chanjetPolicy: 'HOLD', readonlyApproval: null, floorSha: oldSha };
+  const active = { version: 3, outcome: 'SUCCESS', floorSha: oldSha,
+    active: { api: { revision: oldSha }, web: { revision: runtimeWebSha } } };
+  const env = { DEPLOY_MODE: 'full', BUILD_API: 'true', BUILD_WEB: 'true', RUN_MIG: 'false',
+    TARGET_SHA: targetSha, DEPLOY_RUN_ID: binding.owner };
+  const calls = [];
+  const dependencies = {
+    probe: (_root, args) => calls.push(args),
+    readScope: (_root, baseline, target) => {
+      assert.equal(baseline, oldSha);
+      assert.equal(target, targetSha);
+      return { changed: [] };
+    },
+  };
+  const split = { ...binding, previousWebRevision: runtimeWebSha, deployMode: 'full', configFloorSha: oldSha };
+  assert.deepEqual(fullDeploymentBinding(env, floor, active, dependencies), split);
+  assert.deepEqual(calls, [
+    ['merge-base', '--is-ancestor', oldSha, oldSha],
+    ['merge-base', '--is-ancestor', oldSha, runtimeWebSha],
+    ['merge-base', '--is-ancestor', runtimeWebSha, targetSha],
+  ]);
+  assertFullReleaseLineage(split, dependencies);
+  for (const rejectedEdge of [0, 1, 2]) {
+    let edge = 0;
+    assert.throws(() => assertFullReleaseLineage(split, {
+      ...dependencies, probe: () => { if (edge++ === rejectedEdge) throw Error('private git output'); },
+    }), /FULL_SPLIT_LINEAGE_UNVERIFIED/);
+  }
+  assert.throws(() => fullDeploymentBinding({ ...env, RUN_MIG: 'true' }, floor, active, dependencies), /FULL_SPLIT_MIGRATION_REQUIRED/);
+  assert.throws(() => assertFullReleaseLineage(split, { ...dependencies, readScope: () => ({ changed: ['apps/api/migrations/new.sql'] }) }),
+    /FULL_SPLIT_MIGRATION_SCOPE/);
+  assert.throws(() => assertFullReleaseLineage(split, { ...dependencies, readScope: () => { throw Error('private scope error'); } }),
+    /FULL_SPLIT_MIGRATION_SCOPE_UNREADABLE/);
+  const source = fs.readFileSync(new URL('./background-deployment-session.mjs', import.meta.url), 'utf8');
+  assert.ok(source.indexOf('  assertFullReleaseLineage(binding, dependencies);') < source.indexOf('export function spawnDeploymentBody'));
+  assert.ok(source.indexOf("const binding = process.env.DEPLOY_MODE === 'full'") < source.indexOf('    const participants = discoverParticipants'));
+});
+test('split full binding is private, round-trips exactly, and rejects loss or substitution', () => {
+  const runtimeWebSha = 'f'.repeat(40);
+  const split = { ...binding, previousWebRevision: runtimeWebSha, deployMode: 'full', configFloorSha };
+  validateBinding(split);
+  assert.deepEqual(bindingFromPrivateRecord(copy({ ...split, phase: 'FENCED' })), split);
+  assert.throws(() => validateBinding({ ...split, previousWebRevision: 'invalid' }), /FULL_SPLIT_WEB_BINDING/);
+  assert.throws(() => validateBinding({ ...split, previousWebRevision: oldSha }), /FULL_SPLIT_WEB_BINDING/);
+  assert.throws(() => validateBinding({ ...split, previousWebRevision: targetSha }), /FULL_SPLIT_WEB_BINDING/);
+  assert.throws(() => validateBinding({ ...split, previousWebRevision: undefined }), /FULL_SPLIT_WEB_BINDING/);
+  assert.throws(() => validateBinding({ ...split, deployMode: 'api' }), /FULL_SPLIT_WEB_BINDING/);
+  assert.throws(() => validateBinding({ ...split, configFloorSha: undefined }), /FULL_SPLIT_WEB_BINDING/);
+  const missing = copy(split);
+  delete missing.previousWebRevision;
+  assert.throws(() => assertSameBinding(missing, split), /OWNER_OR_TRANSACTION/);
+  assert.throws(() => assertSameBinding({ ...split, previousWebRevision: 'd'.repeat(40) }, split), /OWNER_OR_TRANSACTION/);
+
+  let record = null, manifest = null;
+  const publisher = new BackgroundManifestPublisher({}, {
+    guard: () => {}, inspect: () => ({}), readPrivate: () => copy(record), readPublic: () => copy(manifest),
+    writePrivate: value => { record = copy(value); }, writePublic: value => { manifest = copy(value); },
+    readHighWater: () => 0, writeHighWater: () => {},
+  });
+  publisher.fence(split, [participant]);
+  assert.equal(record.previousWebRevision, runtimeWebSha);
+  assert.equal(manifest.targetSha, targetSha);
+  assert.equal(manifest.participants[0].revision, oldSha);
+  assert.equal(Object.hasOwn(manifest, 'previousWebRevision'), false);
+  assert.equal(JSON.stringify(manifest).includes(runtimeWebSha), false);
+  assertSameBinding(record, split);
 });
 test('consecutive full releases bind the previous runtime above an unchanged floor', () => {
   const runtimeOne = 'c'.repeat(40); const runtimeTwo = 'd'.repeat(40);

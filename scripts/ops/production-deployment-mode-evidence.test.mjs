@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { MODE_EVIDENCE_SCHEMA, compareSnapshots, verifyEvidenceFiles, verifyLiveSnapshot, summarizeStartupLogs, startupBundle } from './production-deployment-evidence.mjs';
 import * as verifier from './production-deployment-evidence.mjs';
 import { deploymentMode, beginState } from './production-deployment-state.mjs';
-import { completedDeploymentEvidenceBinding } from './background-control-coordinator.mjs';
+import { assertFullDeploymentPreviousEvidence, assertSplitFullMigrationScope, completedDeploymentEvidenceBinding } from './background-control-coordinator.mjs';
 import { readFormalDeploymentEvidence } from './chanjet-readonly-production-audit.mjs';
 const target = 'a'.repeat(40), previous = 'b'.repeat(40);
 const image = c => `sha256:${c.repeat(64)}`;
@@ -221,6 +221,44 @@ test('coordinator accepts full mode and refuses web or malformed typed records',
     assert.throws(() => completedDeploymentEvidenceBinding(state, { owner: '123-1', targetSha: target }), /DEPLOY_SUCCESS_MODE_BINDING/);
   }
   assert.throws(() => completedDeploymentEvidenceBinding({ deployMode: 'full' }, { owner: '123-1', targetSha: target, previousFloorSha: previous, deployMode: 'api' }), /DEPLOY_SUCCESS_MODE_BINDING/);
+});
+test('full completion binds both PRE revisions and image pins to its recorded previous runtime', () => {
+  const f = fixture('full');
+  const splitWebRevision = 'c'.repeat(40);
+  const deployment = {
+    deployMode: 'full',
+    previous: {
+      api: { revision: previous, imageId: f.pre.containers.api.image },
+      web: { revision: splitWebRevision, imageId: f.pre.containers.web.image },
+    },
+  };
+  const binding = { previousFloorSha: previous, previousWebRevision: splitWebRevision };
+  f.pre.containers.web.ociRevision = splitWebRevision;
+  assert.equal(assertFullDeploymentPreviousEvidence(deployment, binding, f.pre), true);
+
+  const wrongRevision = clone(f.pre);
+  wrongRevision.containers.web.ociRevision = previous;
+  assert.throws(() => assertFullDeploymentPreviousEvidence(deployment, binding, wrongRevision), /FULL_PREVIOUS_RUNTIME_EVIDENCE/);
+  const wrongImage = clone(f.pre);
+  wrongImage.containers.api.image = image('9');
+  assert.throws(() => assertFullDeploymentPreviousEvidence(deployment, binding, wrongImage), /FULL_PREVIOUS_RUNTIME_EVIDENCE/);
+});
+test('aligned full and API-only historical receipts retain their prior-runtime contract', () => {
+  const f = fixture('full');
+  const deployment = { deployMode: 'full', previous: {
+    api: { revision: previous, imageId: f.pre.containers.api.image },
+    web: { revision: previous, imageId: f.pre.containers.web.image },
+  } };
+  assert.equal(assertFullDeploymentPreviousEvidence(deployment, { previousFloorSha: previous }, f.pre), true);
+  assert.equal(assertFullDeploymentPreviousEvidence({ deployMode: 'api' }, { previousFloorSha: previous }, {}), true);
+});
+test('split full completion requires the separately approved no-migration scope', () => {
+  const binding = { previousWebRevision: 'c'.repeat(40) };
+  assert.equal(assertSplitFullMigrationScope({ migrationPaths: [] }, binding), true);
+  assert.throws(() => assertSplitFullMigrationScope({ migrationPaths: ['apps/api/src/database/migrations/new.ts'] }, binding),
+    /FULL_SPLIT_MIGRATION_SCOPE/);
+  assert.throws(() => assertSplitFullMigrationScope({}, binding), /FULL_SPLIT_MIGRATION_SCOPE/);
+  assert.equal(assertSplitFullMigrationScope({ migrationPaths: ['apps/api/src/database/migrations/new.ts'] }, {}), true);
 });
 test('coordinator preserves only genuinely unbound historical API evidence', () => {
   const expected = completedDeploymentEvidenceBinding({}, { owner: '123-1', targetSha: target });
