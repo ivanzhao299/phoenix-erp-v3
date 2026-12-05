@@ -94,6 +94,9 @@ export class FinArInvoiceEntity {
   @Column({ name: 'exchange_rate', type: 'numeric', precision: 18, scale: 8, default: 1 })
   exchangeRate: number;
 
+  @Column({ name: 'flock_fx_quote_id', type: 'bigint', nullable: true })
+  flockFxQuoteId: string | null;
+
   @Column({ name: 'amount_base', type: 'numeric', precision: 18, scale: 2, default: 0 })
   amountBase: number;
 
