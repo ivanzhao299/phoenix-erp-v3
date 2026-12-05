@@ -27,3 +27,11 @@ export function formatMoney(value: number | string | null | undefined, currency 
     maximumFractionDigits: 2,
   })}`;
 }
+
+/** Format a stored two-decimal amount without losing precision through Number. */
+export function formatMoneyWithCode(value: string | number | null | undefined, currency?: string): string {
+  const amount = /^(-?\d+)(?:\.(\d{1,2}))?$/.exec(String(value ?? ''));
+  if (!amount || !currency) return '—';
+  const whole = amount[1].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${whole}.${(amount[2] ?? '').padEnd(2, '0')} ${currency}`;
+}
