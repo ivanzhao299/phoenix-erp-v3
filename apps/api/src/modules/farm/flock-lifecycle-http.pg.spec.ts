@@ -76,6 +76,7 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
    ALTER TABLE brd_houses ADD COLUMN IF NOT EXISTS capacity int;
    CREATE TABLE IF NOT EXISTS brd_flocks(flock_no text PRIMARY KEY,house_code text,farm_code text,company_code text,site_code text,breed_code text,strain text,breed_type text,start_date date,placement_date date,placement_age int,initial_qty int,current_qty int,status text,elimination_date date,current_lay_rate numeric,updated_at timestamptz DEFAULT now());
    CREATE TABLE IF NOT EXISTS brd_daily_logs(id serial PRIMARY KEY,flock_no text,house_code text,log_date date,shift text);
+   CREATE TABLE IF NOT EXISTS brd_medication_records(flock_no text,status text,end_date date,withdraw_until date);
    ALTER TABLE brd_daily_logs ADD COLUMN IF NOT EXISTS mortality_qty integer DEFAULT 0,ADD COLUMN IF NOT EXISTS elimination_qty integer DEFAULT 0,
     ADD COLUMN IF NOT EXISTS opening_qty integer,ADD COLUMN IF NOT EXISTS closing_qty integer,ADD COLUMN IF NOT EXISTS eggs_produced integer DEFAULT 0,ADD COLUMN IF NOT EXISTS lay_rate numeric,ADD COLUMN IF NOT EXISTS eggs_by_grade jsonb,ADD COLUMN IF NOT EXISTS feed_consumed numeric,ADD COLUMN IF NOT EXISTS water_consumed numeric,ADD COLUMN IF NOT EXISTS note text,ADD COLUMN IF NOT EXISTS dirty_eggs integer,ADD COLUMN IF NOT EXISTS broken_eggs integer,ADD COLUMN IF NOT EXISTS farm_code text,ADD COLUMN IF NOT EXISTS company_code text,ADD COLUMN IF NOT EXISTS site_code text,ADD COLUMN IF NOT EXISTS business_date date,ADD COLUMN IF NOT EXISTS operator text;
    ALTER TABLE brd_flocks ADD COLUMN IF NOT EXISTS farm_name text,ADD COLUMN IF NOT EXISTS source_farm text,ADD COLUMN IF NOT EXISTS cost numeric,ADD COLUMN IF NOT EXISTS target_weeks int,ADD COLUMN IF NOT EXISTS peak_lay_rate numeric,ADD COLUMN IF NOT EXISTS feed_conversion_ratio numeric;
@@ -141,6 +142,7 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
  },30000);
  beforeEach(async()=>{
   await db.query(`TRUNCATE brd_flock_admission_receipts,brd_flock_activity_sources,brd_flock_sales_settlements,inv_flock_source_links,brd_egg_source_receipts,brd_egg_day_routes,brd_flock_events,brd_flock_document_audits,brd_flock_daily_balances,brd_flock_held_balances,brd_flock_house_states,brd_flock_balances,brd_flock_occupancies,brd_flock_documents,brd_daily_logs,brd_flocks CASCADE;
+    TRUNCATE brd_medication_records;
     DELETE FROM sys_audit_log WHERE action='CONFIRM_BREED';
     INSERT INTO brd_flocks(flock_no,house_code,farm_code,company_code,site_code,breed_code,start_date,placement_date,initial_qty,current_qty,status) VALUES('FA','HA','A','CA','SA','BREED','2026-01-01','2026-01-01',100,100,'LAYING');`);
   for(let id=1;id<=8;id++)scopeService.invalidate(String(id));
@@ -177,6 +179,56 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
     expect(deliveries.map((doc:{id:string})=>doc.id).sort()).toEqual([first.id,second.id].sort());
     expect((await api(1,'get','/documents/'+cull.id).expect(200)).body.data.held_batch.quantity).toBe(0);
     expect((await api(1,'get','/documents/'+previous.id).expect(200)).body.data.held_batch.quantity).toBe(500);
+
+    // A later delivery in LAK is valid as a flock fact, but the CNY-only
+    // company policy must keep it out of dedicated AR. Preview is additive:
+    // legacy calls without currencyCode keep their old response shape.
+    const lakCull=await make({kind:'CULL',quantity:500,positionCode:'LAK-STORE',expectedVersion:4,businessDate:'2026-11-12'});
+    const lakHeld=(await api(1,'get','/documents/'+lakCull.id).expect(200)).body.data.held_batch;
+    const blockersPath=`/held/${lakHeld.id}/delivery-blockers`;
+    const legacyBlockers=(await api(1,'get',blockersPath).query({businessDate:'2026-11-13'}).expect(200)).body.data;
+    expect(legacyBlockers).not.toHaveProperty('financePreview');
+    expect((await api(1,'get',blockersPath).query({businessDate:'2026-11-13',currencyCode:'CNY'}).expect(200)).body.data)
+      .toMatchObject({financePreview:{status:'SUPPORTED',reasonCode:null,allowedCurrencyCodes:['CNY']}});
+    expect((await api(1,'get',blockersPath).query({businessDate:'2026-11-13',currencyCode:'LAK'}).expect(200)).body.data)
+      .toMatchObject({financePreview:{status:'OUT_OF_SCOPE',reasonCode:'CURRENCY_MISMATCH',allowedCurrencyCodes:['CNY']}});
+    await api(1,'get',blockersPath).query({businessDate:'2026-11-13',currencyCode:'invalid'}).expect(400);
+    await api(4,'get',blockersPath).query({businessDate:'2026-11-13',currencyCode:'LAK'}).expect(404);
+    await api(9,'get',blockersPath).query({businessDate:'2026-11-13',currencyCode:'LAK'}).expect(403);
+    expect((await api(1,'get',blockersPath).query({businessDate:'2026-11-13',currencyCode:'USD'}).expect(200)).body.data)
+      .toMatchObject({financePreview:{status:'OUT_OF_SCOPE',reasonCode:'CURRENCY_INACTIVE',allowedCurrencyCodes:['CNY']}});
+    expect((await api(1,'get',blockersPath).query({businessDate:'2026-12-01',currencyCode:'CNY'}).expect(200)).body.data)
+      .toEqual({blocked:false,reason:null,financePreview:{status:'OUT_OF_SCOPE',reasonCode:'POLICY_MISSING'}});
+    await db.query("INSERT INTO brd_medication_records VALUES('FA','COMPLETED','2026-11-12','2026-11-14')");
+    expect((await api(1,'get',blockersPath).query({businessDate:'2026-11-13',currencyCode:'LAK'}).expect(200)).body.data)
+      .toEqual({blocked:true,reason:'FLOCK_WITHDRAWAL_HOLD'});
+    await db.query("DELETE FROM brd_medication_records WHERE flock_no='FA'");
+    const lakDelivery=await make({kind:'SELL_HELD',heldId:lakHeld.id,customerCode:'HTTP-665',currencyCode:'LAK',unitPrice:1000,
+      receiver:'signed LAK customer',businessDate:'2026-11-13',quantity:500,salesRef:'HTTP-LAK-500K',expectedVersion:5,expectedHeldVersion:0});
+    const lakSettlementPath='/flock-settlements/'+lakDelivery.id;
+    const lakSettlementBefore=await db.query('SELECT * FROM brd_flock_sales_settlements WHERE document_id=$1',[lakDelivery.id]);
+    expect(lakSettlementBefore).toHaveLength(1);
+    expect(lakSettlementBefore[0]).toMatchObject({currency_code:'LAK',quantity:500,unit_price:'1000.000000',amount:'500000.00',receipt_reference:'HTTP-LAK-500K'});
+    expect((await api(1,'get','/documents/'+lakCull.id).expect(200)).body.data.held_batch.quantity).toBe(0);
+    await finance(1,'get',lakSettlementPath).expect(403);
+    await finance(11,'get',lakSettlementPath).expect(404);
+    const lakFinance=(await finance(10,'get',lakSettlementPath).expect(200)).body;
+    expect(lakFinance).not.toHaveProperty('financePreview');
+    expect(lakFinance).not.toHaveProperty('invoice_id');
+    expect(lakFinance).toMatchObject({creation_status:'OUT_OF_SCOPE',reason_code:'CURRENCY_MISMATCH',allowed_currency_codes:['CNY'],
+      quantity:500,settlement_amount:'500000.00',receipt_reference:'HTTP-LAK-500K'});
+    const invoicesBeforeLak=(await db.query('SELECT COUNT(*)::int AS n FROM fin_ar_invoices'))[0].n;
+    const cashBeforeLak=(await db.query('SELECT COUNT(*)::int AS n FROM fin_cash_transactions'))[0].n;
+    const accountBeforeLak=await db.query('SELECT current_balance FROM fin_cash_accounts ORDER BY id');
+    const allocationsBeforeLak=(await db.query('SELECT COUNT(*)::int AS n FROM fin_ar_receipt_allocations'))[0].n;
+    await finance(9,'post',lakSettlementPath+'?workbench=true').send({}).expect(409);
+    await finance(9,'post',lakSettlementPath).send({}).expect(409);
+    expect((await db.query('SELECT COUNT(*)::int AS n FROM fin_ar_invoices'))[0].n).toBe(invoicesBeforeLak);
+    expect((await db.query('SELECT COUNT(*)::int AS n FROM fin_cash_transactions'))[0].n).toBe(cashBeforeLak);
+    expect(await db.query('SELECT current_balance FROM fin_cash_accounts ORDER BY id')).toEqual(accountBeforeLak);
+    expect((await db.query('SELECT COUNT(*)::int AS n FROM fin_ar_receipt_allocations'))[0].n).toBe(allocationsBeforeLak);
+    expect(await db.query('SELECT * FROM brd_flock_sales_settlements WHERE document_id=$1',[lakDelivery.id])).toEqual(lakSettlementBefore);
+
     const settlement='/flock-settlements/'+first.id;
     await finance(1,'get',settlement).expect(403);
     await finance(11,'get',settlement).expect(404);
@@ -213,7 +265,7 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
     await finance(9,'post',`/receipts/${payments[0]}/reverse-flock`).send({reason:'Owned fixture reversal'}).expect(201);
     expect((await finance(10,'get',settlement).expect(200)).body).toMatchObject({received_amount:'4000.00',outstanding_amount:'1000.00'});
     expect((await finance(9,'get',`/invoices/${invoice.invoice_id}`).expect(200)).body.balance_amount_original).toBe('1000.00');
-    expect(await db.query('SELECT quantity FROM brd_flock_balances')).toEqual([{quantity:3800}]);
+    expect(await db.query('SELECT quantity FROM brd_flock_balances')).toEqual([{quantity:3300}]);
     expect((await db.query(`SELECT direction FROM fin_cash_transactions WHERE source_type='AR_RECEIPT'
       AND source_id=ANY($1::bigint[]) ORDER BY id`,[payments])).map((row:{direction:string})=>row.direction)).toEqual(['IN','IN','OUT']);
   } finally {
@@ -577,6 +629,8 @@ suite('flock lifecycle real JWT, persisted roles, DataScope, uploads and Postgre
   const delivery=`/held/${held}/delivery-blockers`;
   expect((await api(1,'get',delivery).query({businessDate:'2026-11-11'}).expect(200)).body.data)
     .toEqual({blocked:true,reason:'FLOCK_REQUIRED_HOUSE_SCOPE'});
-  await api(4,'get',delivery).query({businessDate:'2026-11-11'}).expect(404);
+  expect((await api(1,'get',delivery).query({businessDate:'2026-11-11',currencyCode:'LAK'}).expect(200)).body.data)
+    .toEqual({blocked:true,reason:'FLOCK_REQUIRED_HOUSE_SCOPE'});
+  await api(4,'get',delivery).query({businessDate:'2026-11-11',currencyCode:'LAK'}).expect(404);
  });
 });

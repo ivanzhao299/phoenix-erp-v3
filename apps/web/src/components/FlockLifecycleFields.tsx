@@ -5,7 +5,14 @@ import { useLanguage } from '@/contexts/LanguageContext';
 import { DictSelect } from '@/components/shared-selectors/DictSelect';
 import { CustomerSelector, FarmSelector, GradeSelector, SupplierSelector, UserSelector } from '@/components/shared-selectors/MasterDataSelectors';
 import { flockCountKinds, flockDifferenceKinds, flockEvidenceKinds, flockReverseKinds, type FlockLifecycleKind, type FlockRow } from './flock-lifecycle-form';
+import { flockSettlementReasonLabel } from './breeding/flock-settlement-labels';
 import css from './FlockLifecycleForm.module.css';
+
+export interface FinancePreview {
+  status: 'SUPPORTED' | 'OUT_OF_SCOPE';
+  reasonCode: string | null;
+  allowedCurrencyCodes?: string[];
+}
 
 export interface FlockLifecycleInput {
   reportHash?: string;
@@ -51,9 +58,10 @@ interface Props {
   originalHeldId?: string;
   companyCode?: string;
   transferTargets: FlockRow[];
+  financePreview?: { loading: boolean; blocked: boolean; value?: FinancePreview };
 }
 
-export function FlockLifecycleFields({ kind, value, edit, setSourceKind, originalReport, originalHeldId, companyCode, transferTargets }: Props) {
+export function FlockLifecycleFields({ kind, value, edit, setSourceKind, originalReport, originalHeldId, companyCode, transferTargets, financePreview }: Props) {
   const { t } = useLanguage();
   const label = (key: string) => t(formLabelKey(key));
   const text = (key: TextField, required = true, type = 'text', options?: { min?: string; step?: string; max?: string; hint?: string }) =>
@@ -103,6 +111,19 @@ export function FlockLifecycleFields({ kind, value, edit, setSourceKind, origina
           disabled={!companyCode} onChange={next => edit('customerCode', next)} />
       </label>
       {dict('currencyCode', 'SYS_CURRENCY')}
+      {!financePreview?.blocked && <section className={css.callout} aria-label={t('flockForm.financePreviewTitle')}>
+        <strong>{t('flockForm.financePreviewTitle')}</strong>
+        {!value.currencyCode ? <p role="status">{t('flockForm.financePreviewChooseCurrency')}</p>
+          : financePreview?.loading ? <p role="status">{t('flockForm.financePreviewLoading')}</p>
+            : financePreview?.value?.status === 'SUPPORTED' ? <p role="status">{t('flockForm.financePreviewSupported')}</p>
+              : financePreview?.value?.status === 'OUT_OF_SCOPE' ? <>
+                <p role="status">{t('flockForm.financePreviewOutOfScope')}</p>
+                {financePreview.value.reasonCode && <p>{t(flockSettlementReasonLabel(financePreview.value.reasonCode))}</p>}
+                {financePreview.value.allowedCurrencyCodes?.length ? <p>
+                  {t('flockForm.financePreviewCurrencies')}: {financePreview.value.allowedCurrencyCodes.join(', ')}
+                </p> : null}
+              </> : <p role="status">{t('flockForm.financePreviewUnavailable')}</p>}
+      </section>}
       {text('unitPrice', true, 'number', { min: '0.000001', step: '0.000001', max: '999999999', hint: 'unitPriceScale' })}
       {text('salesRef')}{text('receiver')}
     </>,

@@ -53,8 +53,9 @@ export class FlockLifecycleController {
   @Get('balances') async balances(@Req() req: any) { return {code:200,data:await this.service.balances(deriveOrgScope(req))}; }
   @Get('held') async held(@Req() req: any) { return {code:200,data:await this.service.held(deriveOrgScope(req))}; }
   @Get('held/:id/delivery-blockers')
-  async deliveryBlockers(@Param('id') id: string, @Query('businessDate') date: string, @Req() req: any) {
-    return {code:200,data:await readFlockDeliveryBlockers(this.db,deriveOrgScope(req),id,date)};
+  async deliveryBlockers(@Param('id') id: string, @Query('businessDate') date: string,
+    @Query('currencyCode') currencyCode: string | undefined, @Req() req: any) {
+    return {code:200,data:await readFlockDeliveryBlockers(this.db,deriveOrgScope(req),id,date,currencyCode)};
   }
   @Get('flocks/:flockNo/cycle')
   async flockCycle(@Param('flockNo') flockNo: string, @Req() req: any) {

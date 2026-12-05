@@ -3,9 +3,10 @@ const reasonLabels: Readonly<Record<string, string>> = {
   POLICY_MISSING: 'flockCash.reason.POLICY_MISSING',
   POLICY_DISABLED: 'flockCash.reason.POLICY_DISABLED',
   CURRENCY_MISMATCH: 'flockCash.reason.CURRENCY_MISMATCH',
+  CURRENCY_INACTIVE: 'flockCash.reason.CURRENCY_INACTIVE',
   MODE_UNVERIFIED: 'flockCash.reason.MODE_UNVERIFIED',
 };
 
-export function flockSettlementReasonLabel(reason: string | undefined) {
+export function flockSettlementReasonLabel(reason?: string | null) {
   return (reason && Object.hasOwn(reasonLabels, reason) ? reasonLabels[reason] : undefined) ?? 'flockCash.OUT_OF_SCOPE';
 }

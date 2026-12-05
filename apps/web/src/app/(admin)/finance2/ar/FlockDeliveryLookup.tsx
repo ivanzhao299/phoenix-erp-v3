@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
-import { flockSettlementReasonLabel } from '@/components/breeding/flock-settlement-labels';
+import FlockSettlementRestriction from '@/components/breeding/FlockSettlementRestriction';
 import { documentIdPattern } from '@/components/breeding/flock-lifecycle-workspace';
 import { ConfirmDialogV2 } from '@/components/design-system';
 import { useLanguage } from '@/contexts/LanguageContext';
@@ -25,7 +25,8 @@ type Delivery = {
   received_amount?: string;
   outstanding_amount?: string;
   creation_status?: 'READY' | 'EXISTING' | 'REVIEW_REQUIRED' | 'OUT_OF_SCOPE';
-  reason_code?: string;
+  reason_code?: string | null;
+  allowed_currency_codes?: string[];
   collection_status?: 'UNRECEIVED' | 'PARTIAL' | 'RECEIVED' | 'REVIEW_REQUIRED' | 'PENDING_FINANCE';
 };
 
@@ -169,9 +170,8 @@ function DeliveryLookup({ editable, onOpenInvoice, onLinked, refreshedInvoice, o
       <dl>{fields.filter(([, value]) => value != null).map(([label, value]) =>
         <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       {result.creation_status === 'REVIEW_REQUIRED' && <p role="status">{t('flockCash.REVIEW_REQUIRED')}</p>}
-      {result.creation_status === 'OUT_OF_SCOPE' && <p role="status">
-        {t(flockSettlementReasonLabel(result.reason_code))}
-      </p>}
+      {result.creation_status === 'OUT_OF_SCOPE' && <FlockSettlementRestriction
+        reason={result.reason_code} currency={result.currency_code} allowedCurrencies={result.allowed_currency_codes} />}
       {!result.creation_status && !result.invoice_id && <p role="status">{t('flockCash.OUT_OF_SCOPE')}</p>}
       {result.invoice_id && <>
         <p role="status">{t('flockCash.linked')} · {result.ar_no ?? result.invoice_id}
