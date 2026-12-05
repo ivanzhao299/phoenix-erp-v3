@@ -657,7 +657,7 @@ for (const mobile of [false, true]) {
   test.describe('LAK delivery finance preview on ' + (mobile ? 'mobile' : 'desktop'), () => {
     if (mobile) test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
-    async function openDeliveryForm(page: Page) {
+    async function openDeliveryForm(page: Page, setup?: () => Promise<void>) {
       const heldId = '30000000-0000-4000-8000-000000000677';
       await workspaceFixture(page);
       await page.route('**/api/v3/farm/flock-lifecycle/held', route => route.fulfill({ json: { code: 200, data: [
@@ -675,6 +675,7 @@ for (const mobile of [false, true]) {
       await page.route('**/api/lookup/users**', route => route.fulfill({ json: { code: 200, data: [
         { username: 'fixture', real_name_zh: 'Fixture', status: 'ACTIVE' },
       ] } }));
+      await setup?.();
       const base = mobile ? '/mobile/flock-lifecycle/held-deliveries' : '/breeding/flock-lifecycle/held-deliveries';
       await page.goto(`${base}?kind=SELL_HELD&heldId=${heldId}`);
       const form = mobile ? page.locator('section').filter({
@@ -770,13 +771,12 @@ for (const mobile of [false, true]) {
 
     test('reports a failed LAK preview and keeps the withdrawal result separate on retry', async ({ page }) => {
       let retryReturnsWithdrawal = false;
-      await page.route('**/api/v3/farm/flock-lifecycle/held/*/delivery-blockers?**', route => {
+      const form = await openDeliveryForm(page, () => page.route('**/api/v3/farm/flock-lifecycle/held/*/delivery-blockers?**', route => {
         const currency = new URL(route.request().url()).searchParams.get('currencyCode');
         if (!currency) return route.fulfill({ json: { code: 200, data: { blocked: false, reason: null } } });
         if (!retryReturnsWithdrawal) return route.fulfill({ status: 503, json: { message: 'Preview temporarily unavailable' } });
         return route.fulfill({ json: { code: 200, data: { blocked: true, reason: 'FLOCK_WITHDRAWAL_HOLD' } } });
-      });
-      const form = await openDeliveryForm(page);
+      }));
       await expect(form.getByRole('status').filter({ hasText: '当前无休药阻断' })).toBeVisible();
       await expect(form.getByRole('button', { name: '保存草稿' })).toBeEnabled();
       await form.getByLabel('币种').selectOption('LAK');
