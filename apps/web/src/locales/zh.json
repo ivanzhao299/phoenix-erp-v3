@@ -16101,6 +16101,8 @@
   "flockForm.financePreviewUnavailable": "暂不能确认应收资格，交付可继续办理，请按原交付号交财务核对。",
   "flockCash.reason.CURRENCY_INACTIVE": "所选交付币种未启用。",
   "flockCash.postedFinanceReview": "已过账 · 待财务核对",
+  "flockCash.updatePageFirst": "系统有新版本，请刷新页面后重新核对。",
+  "flockCash.reloadPage": "刷新页面",
   "flockCash.deliveryCurrency": "交付币种",
   "flockCash.checkOriginalReferences": "请凭原交付号和签收回执核对已有应收或收款，再按原币处理。",
   "flockCash.reason.MODE_UNVERIFIED": "本笔业务的直售范围尚未核实。",

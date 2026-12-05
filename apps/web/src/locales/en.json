@@ -16101,6 +16101,8 @@
   "flockForm.financePreviewUnavailable": "Receivable eligibility is unavailable. You can continue the delivery and give finance the original number for review.",
   "flockCash.reason.CURRENCY_INACTIVE": "The selected delivery currency is inactive.",
   "flockCash.postedFinanceReview": "Posted · Finance review required",
+  "flockCash.updatePageFirst": "A new version is available. Refresh the page and look up the delivery again.",
+  "flockCash.reloadPage": "Refresh page",
   "flockCash.deliveryCurrency": "Delivery currency",
   "flockCash.checkOriginalReferences": "Check for existing receivables or payments using the original delivery and signed receipt references. Keep the original currency.",
   "flockCash.reason.MODE_UNVERIFIED": "The direct-sale scope is unverified for this delivery.",

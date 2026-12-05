@@ -31,6 +31,22 @@ type Delivery = {
 };
 
 const lookupPath = (id: string) => '/v2/finance/ar/flock-settlements/' + encodeURIComponent(id);
+
+async function hasNewWebRevision(signal: AbortSignal) {
+  try {
+    const response = await fetch('/finance2/ar/client-revision', {
+      method: 'HEAD',
+      headers: { 'X-Phoenix-Web-Revision': process.env.NEXT_PUBLIC_BUILD_SHA ?? '' },
+      cache: 'no-store',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
+    });
+    return response.status === 409;
+  } catch {
+    // The authoritative finance lookup remains available if the version check cannot run.
+    return false;
+  }
+}
+
 type Props = {
   onOpenInvoice: (id: string) => void;
   onLinked: (invoice: { id: string; documentId: string }) => void;
@@ -53,6 +69,7 @@ function DeliveryLookup({ editable, onOpenInvoice, onLinked, refreshedInvoice, o
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  const [updateRequired, setUpdateRequired] = useState(false);
   const active = useRef<AbortController>(null);
   const posting = useRef(false);
   useEffect(() => () => active.current?.abort(), []);
@@ -84,6 +101,15 @@ function DeliveryLookup({ editable, onOpenInvoice, onLinked, refreshedInvoice, o
     setError('');
     let readAfterConflict = false;
     try {
+      const outdated = await hasNewWebRevision(controller.signal);
+      if (controller.signal.aborted) return;
+      if (outdated) {
+        setResult(undefined);
+        setPending(false);
+        setUpdateRequired(true);
+        if (action !== 'read') onClear?.();
+        return;
+      }
       const data = await request<Delivery>(lookupPath(documentId) + (create ? '?workbench=true' : ''), {
         method: create ? 'POST' : 'GET', signal: controller.signal, silent: true, cache: 'no-store',
         ...(create ? { bindSession: true, retry: false } : {}),
@@ -135,10 +161,10 @@ function DeliveryLookup({ editable, onOpenInvoice, onLinked, refreshedInvoice, o
 
   function search(event: FormEvent) {
     event.preventDefault();
-    if (documentIdPattern.test(id) && !busy) void load(id, pending ? 'recover' : 'read');
+    if (documentIdPattern.test(id) && !busy && !updateRequired) void load(id, pending ? 'recover' : 'read');
   }
 
-  const canIssue = editable && !busy && result?.document_id === id && result.creation_status === 'READY';
+  const canIssue = editable && !busy && !updateRequired && result?.document_id === id && result.creation_status === 'READY';
   const lookupLabel = t('flockCash.lookup');
   const fields = result && [
     [t('flockCash.deliveryId'), result.document_id],
@@ -157,8 +183,11 @@ function DeliveryLookup({ editable, onOpenInvoice, onLinked, refreshedInvoice, o
     <form onSubmit={search}>
       <label>{t('flockCash.deliveryId')} <input value={input} size={38} maxLength={100} disabled={busy && posting.current}
         onChange={event => { if (!posting.current) { clear(); setInput(event.target.value); } }} /></label>{' '}
-      <button type="submit" disabled={busy || !documentIdPattern.test(id)}>{pending ? t('flockCash.recover') : t('fin2.common.search', '查询')}</button>
+      <button type="submit" disabled={busy || updateRequired || !documentIdPattern.test(id)}>{pending ? t('flockCash.recover') : t('fin2.common.search', '查询')}</button>
     </form>
+    {updateRequired && <p role="alert">{t('flockCash.updatePageFirst')}{' '}
+      <button type="button" onClick={() => window.location.reload()}>{t('flockCash.reloadPage')}</button>
+    </p>}
     {busy && <p role="status">{t('flockForm.loading')}</p>}
     {pending && <p role="status">{t('flockCash.resultPending')}</p>}
     {error && <p role="alert">{error}{' '}
