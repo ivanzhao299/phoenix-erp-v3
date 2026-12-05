@@ -62,9 +62,10 @@ type Props = {
 
 export default function FlockDeliveryLookup(props: Props) {
   const { canView, canEdit, canApprove, user } = usePermission('MENU_FIN2_AR');
+  const ledgerPermission = usePermission('MENU_FIN2_AR_LEDGER');
   if (!canView) return null;
   const identity = JSON.stringify([user.userId ?? user.id ?? user.username, user.companyCode, user.companyCodes]);
-  return <DeliveryLookup key={identity} {...props} editable={canEdit} canApprove={canApprove} />;
+  return <DeliveryLookup key={identity} {...props} editable={canEdit} canApprove={canApprove && ledgerPermission.canEdit} />;
 }
 
 function DeliveryLookup({ editable, canApprove, onOpenInvoice, onLinked, refreshedInvoice, onClear }: Props & {
@@ -226,7 +227,7 @@ function DeliveryLookup({ editable, canApprove, onOpenInvoice, onLinked, refresh
       {canIssue && <button type="button" onClick={() => setConfirmId(id)}>{t(pending ? 'flockCash.retryCreate' : 'flockCash.create')}</button>}
       {canApprove && result.company_code === 'COMP-LAO-AGRI' && result.currency_code === 'LAK' && result.business_date
         && (result.base_currency === 'CNY' || result.reason_code?.startsWith('FX_')) &&
-        <FlockFxControls key={result.document_id} day={result.business_date}
+        <FlockFxControls key={result.document_id}
           onChanged={() => void load(result.document_id, 'refresh')} />}
     </div>}
     <ConfirmDialogV2 open={Boolean(confirmId) && canIssue} title={t('flockCash.create')}

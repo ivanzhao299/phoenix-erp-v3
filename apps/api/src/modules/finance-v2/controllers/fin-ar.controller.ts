@@ -71,19 +71,19 @@ export class FinArController {
   }
 
   @Get('flock-fx/controls')
-  @RequireMenu('MENU_FIN2_AR', 'A')
+  @RequireMenu('MENU_FIN2_AR_LEDGER', 'E')
   readFlockFxControls(@Query('date') date: string) {
     return this.arInvoicesSvc.readFlockFxControls(date);
   }
 
   @Post('flock-fx/quotes')
-  @RequireMenu('MENU_FIN2_AR', 'A')
+  @RequireMenu('MENU_FIN2_AR_LEDGER', 'E')
   approveFlockFxQuote(@Body() dto: ApproveFlockFxQuoteDto) {
     return this.arInvoicesSvc.approveFlockFxQuote(dto);
   }
 
   @Post('flock-fx/periods')
-  @RequireMenu('MENU_FIN2_AR', 'A')
+  @RequireMenu('MENU_FIN2_AR_LEDGER', 'E')
   setFlockFxPeriod(@Body() dto: SetFlockFxPeriodDto) {
     return this.arInvoicesSvc.setFlockFxPeriod(dto);
   }

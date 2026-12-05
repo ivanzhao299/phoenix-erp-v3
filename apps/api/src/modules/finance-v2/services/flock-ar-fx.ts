@@ -4,6 +4,7 @@ import type { EntityManager } from 'typeorm';
 export const flockFxCompany = 'COMP-LAO-AGRI';
 export const flockFxCurrency = 'LAK';
 export const flockFxBase = 'CNY';
+export const authorizedFlockFxTestReference = 'ISSUE-677-SYNTHETIC-2026-12-05';
 
 export function canUseFlockFx(company: string, currency: string, base: string) {
   return company === flockFxCompany && currency === flockFxCurrency && base === flockFxBase;

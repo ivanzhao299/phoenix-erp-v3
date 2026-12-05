@@ -528,7 +528,7 @@ export class FinancialReportsService {
         // 报销待处理
         run(`SELECT COUNT(*) AS cnt, COALESCE(SUM(reimb_amount_base),0) AS v FROM fin_reimbursements WHERE status IN ('PENDING','PENDING_APPROVAL','APPROVED') ${sf}`),
         // 今日现金流
-        run(`SELECT direction,currency_code, COALESCE(SUM(amount),0) AS v FROM fin_cash_transactions WHERE DATE(created_at)=CURRENT_DATE ${sf} GROUP BY direction,currency_code`),
+        run(`SELECT direction,currency_code, COALESCE(SUM(amount),0) AS v FROM fin_cash_transactions WHERE (txn_date AT TIME ZONE 'Asia/Vientiane')::date=(now() AT TIME ZONE 'Asia/Vientiane')::date ${sf} GROUP BY direction,currency_code`),
         // 按币种现金余额
         run(`SELECT currency_code, COALESCE(SUM(current_balance),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${sf} GROUP BY currency_code ORDER BY v DESC`),
         // 按公司现金余额
@@ -918,18 +918,18 @@ export class FinancialReportsService {
     const to   = dateTo   ?? new Date().toISOString().slice(0, 10);
 
     const rows: any[] = await this.ds.query(
-      `SELECT DATE(created_at) AS txn_date, direction,currency_code, COALESCE(SUM(amount),0) AS v
+      `SELECT (txn_date AT TIME ZONE 'Asia/Vientiane')::date::text AS txn_day, direction,currency_code, COALESCE(SUM(amount),0) AS v
        FROM fin_cash_transactions
-       WHERE DATE(created_at) BETWEEN $1 AND $2
+       WHERE (txn_date AT TIME ZONE 'Asia/Vientiane')::date BETWEEN $1::date AND $2::date
        ${filter}
-       GROUP BY DATE(created_at),direction,currency_code
-       ORDER BY txn_date ASC,currency_code`,
+       GROUP BY txn_day,direction,currency_code
+       ORDER BY txn_day ASC,currency_code`,
       [from, to, ...scopeParams],
     );
 
     const pivot: Record<string, { date: string; currencyCode: string; inflow: number; outflow: number }> = {};
     rows.forEach((r: any) => {
-      const d = String(r.txn_date).slice(0, 10);
+      const d = r.txn_day as string;
       const index = d + ':' + r.currency_code;
       if (!pivot[index]) pivot[index] = { date: d, currencyCode: r.currency_code, inflow: 0, outflow: 0 };
       if (r.direction === 'IN') pivot[index].inflow += Number(r.v);
@@ -1148,7 +1148,7 @@ export class FinancialReportsService {
         params,
       ),
       this.ds.query(
-        `SELECT company_code, COALESCE(SUM(current_balance) FILTER (WHERE currency_code='CNY'),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${filter} GROUP BY company_code`,
+        `SELECT company_code,currency_code, COALESCE(SUM(current_balance),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${filter} GROUP BY company_code,currency_code`,
         params,
       ),
       this.ds.query(
@@ -1163,14 +1163,19 @@ export class FinancialReportsService {
 
     const companies: Record<string, {
       companyCode: string;
-      apOpen: number; arOpen: number; cashBalance: number; shBalance: number; expenseTotal: number;
+      apOpen: number; arOpen: number; cashBalance: number; cashByCurrency: { currencyCode: string; cashBalance: number }[]; shBalance: number; expenseTotal: number;
     }> = {};
     const ensure = (cc: string) => {
-      if (!companies[cc]) companies[cc] = { companyCode: cc, apOpen: 0, arOpen: 0, cashBalance: 0, shBalance: 0, expenseTotal: 0 };
+      if (!companies[cc]) companies[cc] = { companyCode: cc, apOpen: 0, arOpen: 0, cashBalance: 0, cashByCurrency: [], shBalance: 0, expenseTotal: 0 };
     };
     apRows.forEach((r: any)  => { ensure(r.company_code); companies[r.company_code].apOpen       = Number(r.v); });
     arRows.forEach((r: any)  => { ensure(r.company_code); companies[r.company_code].arOpen       = Number(r.v); });
-    cashRows.forEach((r: any) => { ensure(r.company_code); companies[r.company_code].cashBalance  = Number(r.v); });
+    cashRows.forEach((r: any) => {
+      ensure(r.company_code);
+      const company = companies[r.company_code];
+      company.cashByCurrency.push({ currencyCode: r.currency_code, cashBalance: Number(r.v) });
+      if (r.currency_code === 'CNY') company.cashBalance = Number(r.v);
+    });
     shRows.forEach((r: any)  => { ensure(r.company_code); companies[r.company_code].shBalance    = Number(r.v); });
     expRows.forEach((r: any) => { ensure(r.company_code); companies[r.company_code].expenseTotal = Number(r.v); });
 

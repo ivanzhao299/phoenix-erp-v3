@@ -948,7 +948,8 @@ for (const device of ['desktop', 'mobile'] as const) {
 
     test('shows approved quote and opens the same original-currency receivable', async ({ page }) => {
       await workspaceFixture(page, {
-        username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'], permissions: ['MENU_FIN2_AR:V,E,A'],
+        username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'],
+        permissions: ['MENU_FIN2_AR:V,E,A','MENU_FIN2_AR_LEDGER:V,E'],
       });
       const ar = {
         id: '677', source_type: 'MANUAL', source_no: id, ar_no: 'AR-FLOCK-' + id, company_code: 'COMP-LAO-AGRI',

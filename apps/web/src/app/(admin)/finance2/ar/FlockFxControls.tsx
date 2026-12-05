@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useState } from 'react';
 import { useLanguage } from '@/contexts/LanguageContext';
 import request from '@/lib/api-client';
 
@@ -10,21 +10,19 @@ interface Controls {
 }
 
 const controlsPath = '/v2/finance/ar/flock-fx/';
+const testDay = '2026-12-05';
+const testRate = '0.00035783';
+const testReference = 'ISSUE-677-SYNTHETIC-2026-12-05';
 
-export default function FlockFxControls({ day, onChanged }: { day: string; onChanged: () => void }) {
+export default function FlockFxControls({ onChanged }: { onChanged: () => void }) {
   const { t } = useLanguage();
-  const [date, setDate] = useState(day);
-  const [loaded, setLoaded] = useState<{ date: string; values: Controls }>();
-  const [rate, setRate] = useState('');
-  const [quoteReference, setQuoteReference] = useState('');
-  const [periodReference, setPeriodReference] = useState('');
+  const [values, setValues] = useState<Controls>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const values = loaded?.date === date ? loaded.values : undefined;
 
-  async function readDate() {
-    const result = await request<Controls>(controlsPath + 'controls?' + new URLSearchParams({ date }), { cache: 'no-store' });
-    setLoaded({ date, values: result });
+  async function readControls() {
+    setValues(await request<Controls>(controlsPath + 'controls?' + new URLSearchParams({ date: testDay }),
+      { cache: 'no-store' }));
   }
 
   async function act(action: () => Promise<void>) {
@@ -40,33 +38,29 @@ export default function FlockFxControls({ day, onChanged }: { day: string; onCha
     }
   }
 
-  async function saveQuote(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!values || !quoteReference.trim()) return;
+  async function saveQuote() {
+    if (!values || values.quote) return;
     await act(async () => {
       await request(controlsPath + 'quotes', {
         method: 'POST', retry: false, bindSession: true,
-        body: JSON.stringify({ rateDate: date, rate, expectedRevision: values.quote?.revision ?? 0, sourceReference: quoteReference.trim() }),
+        body: JSON.stringify({ rateDate: testDay, rate: testRate, expectedRevision: 0, sourceReference: testReference }),
       });
-      setRate('');
-      setQuoteReference('');
-      await readDate();
+      await readControls();
       onChanged();
     });
   }
 
-  async function changePeriod(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!values || !periodReference.trim() || values.period?.state === 'CLOSED') return;
+  async function changePeriod() {
+    if (!values || values.period?.state === 'CLOSED') return;
     const state = values.period ? 'CLOSED' : 'OPEN';
     if (state === 'CLOSED' && !window.confirm(t('flockFx.closePeriodConfirm'))) return;
     await act(async () => {
       await request(controlsPath + 'periods', {
         method: 'POST', retry: false, bindSession: true,
-        body: JSON.stringify({ month: date.slice(0, 7), state, expectedVersion: values.period?.version ?? 0, sourceReference: periodReference.trim() }),
+        body: JSON.stringify({ month: testDay.slice(0, 7), state, expectedVersion: values.period?.version ?? 0,
+          sourceReference: testReference }),
       });
-      setPeriodReference('');
-      await readDate();
+      await readControls();
       onChanged();
     });
   }
@@ -74,29 +68,22 @@ export default function FlockFxControls({ day, onChanged }: { day: string; onCha
   return <details>
     <summary>{t('flockFx.controls')}</summary>
     <div style={{ display: 'grid', gap: 10, paddingBlock: 8 }}>
-      <div>
-        <label>{t('flockFx.quoteDate')} <input type="date" value={date} disabled={busy}
-          onChange={event => { setDate(event.target.value); setLoaded(undefined); }} /></label>{' '}
-        <button type="button" disabled={busy || !date} onClick={() => void act(readDate)}>{t('fin2.common.search', '查询')}</button>
-      </div>
+      <p>{t('flockFx.syntheticQuote')} · {testDay} · {testRate} CNY/LAK</p>
+      {!values && <button type="button" disabled={busy} onClick={() => void act(readControls)}>
+        {t('fin2.common.search', '查询')}
+      </button>}
       {values && <>
-        <form onSubmit={saveQuote}>
-          <p>{values.quote ? <>1 LAK = {values.quote.rate} CNY · #{values.quote.revision} · {values.quote.source_reference}</>
-            : t('flockFx.quoteMissing')}</p>
-          <label>LAK → CNY <input required inputMode="decimal" value={rate} disabled={busy} onChange={event => setRate(event.target.value)} /></label>{' '}
-          <label>{t('flockFx.sourceReference')} <input required value={quoteReference} maxLength={250} disabled={busy}
-            onChange={event => setQuoteReference(event.target.value)} /></label>{' '}
-          <button type="submit" disabled={busy}>{t('flockFx.approveQuote')}</button>
-        </form>
-        <form onSubmit={changePeriod}>
-          <p>{date.slice(0, 7)} · {t(values.period?.state === 'OPEN' ? 'flockFx.periodOpen' : 'flockFx.periodClosed')}
-            {values.period && <> · {values.period.source_reference}</>}</p>
-          {values.period?.state !== 'CLOSED' && <>
-            <label>{t('flockFx.sourceReference')} <input required value={periodReference} maxLength={250} disabled={busy}
-              onChange={event => setPeriodReference(event.target.value)} /></label>{' '}
-            <button type="submit" disabled={busy}>{t(values.period ? 'flockFx.closePeriod' : 'flockFx.openPeriod')}</button>
-          </>}
-        </form>
+        <div>
+          {values.quote
+            ? <p>1 LAK = {values.quote.rate} CNY · #{values.quote.revision}</p>
+            : <button type="button" disabled={busy} onClick={() => void saveQuote()}>{t('flockFx.approveQuote')}</button>}
+        </div>
+        <div>
+          <p>{testDay.slice(0, 7)} · {t(values.period?.state === 'OPEN' ? 'flockFx.periodOpen' : 'flockFx.periodClosed')}</p>
+          {values.period?.state !== 'CLOSED' && <button type="button" disabled={busy} onClick={() => void changePeriod()}>
+            {t(values.period ? 'flockFx.closePeriod' : 'flockFx.syntheticPeriod')}
+          </button>}
+        </div>
       </>}
       {error && <p role="alert">{error}</p>}
     </div>

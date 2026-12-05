@@ -5,9 +5,10 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { ClsService }       from 'nestjs-cls';
+import { hasPerm } from '../../../auth/permissions.util';
 import { flockArNumber, flockMoneyCents, isFlockArNumber } from './flock-ar-receipts';
 import { readFlockArCompanyEligibility, flockArCompanyPolicies } from './flock-ar-company-policy';
-import { canUseFlockFx, findFlockFxPeriod, findFlockFxQuote, flockFxBase, flockFxCompany, flockFxToday,
+import { authorizedFlockFxTestReference, canUseFlockFx, findFlockFxPeriod, findFlockFxQuote, flockFxBase, flockFxCompany, flockFxToday,
   isFlockFxSchemaReady, lockFlockFxPeriodChange, lockFlockFxQuote, normalizeFlockFxRate,
   requireFlockFxDate, requireFlockFxSchema } from './flock-ar-fx';
 import type { ApproveFlockFxQuoteDto, SetFlockFxPeriodDto } from '../dto/ar-receipt.dto';
@@ -273,16 +274,20 @@ export class ArInvoicesService {
   }
 
   async approveFlockFxQuote(dto: ApproveFlockFxQuoteDto) {
-    const actor = this.assertFlockFxManager();
+    const actor = this.assertFlockFxManager(true);
     const day = requireFlockFxDate(dto.rateDate);
     const rate = normalizeFlockFxRate(dto.rate);
     const reference = dto.sourceReference.trim();
     if (!reference) throw new BadRequestException('请填写报价来源或审批凭据编号');
     return this.ds.transaction(async manager => {
       await requireFlockFxSchema(manager);
+      if (reference !== authorizedFlockFxTestReference || day !== '2026-12-05' || rate !== '0.00035783') {
+        throw new ConflictException('本次只授权孟赛 2026-12-05 的合成测试报价');
+      }
       await lockFlockFxQuote(manager, flockFxCompany, day);
       const previous = await findFlockFxQuote(manager, flockFxCompany, day);
-      if ((previous?.revision ?? 0) !== dto.expectedRevision) throw new ConflictException('报价版本已变化，请重新核对');
+      if (previous?.source_reference === reference && previous.rate === rate) return previous;
+      if (previous || dto.expectedRevision !== 0) throw new ConflictException('该日报价已存在，请交财务核对');
       const [quote] = await manager.query(`INSERT INTO fin_flock_ar_fx_quotes
         (company_code,rate_date,rate,revision,source_reference,approved_by) VALUES($1,$2,$3,$4,$5,$6)
         RETURNING id::text,rate_date::text,rate::text,revision,source_reference`,
@@ -292,12 +297,15 @@ export class ArInvoicesService {
   }
 
   async setFlockFxPeriod(dto: SetFlockFxPeriodDto) {
-    const actor = this.assertFlockFxManager();
+    const actor = this.assertFlockFxManager(true);
     const month = requireFlockFxDate(dto.month + '-01');
     const reference = dto.sourceReference.trim();
     if (!reference) throw new BadRequestException('请填写会计期间依据');
     return this.ds.transaction(async manager => {
       await requireFlockFxSchema(manager);
+      if (reference !== authorizedFlockFxTestReference || month !== '2026-12-01') {
+        throw new ConflictException('本次只授权孟赛 2026 年 12 月测试期间');
+      }
       await lockFlockFxPeriodChange(manager, flockFxCompany, month);
       const [previous] = await manager.query(`SELECT version,state FROM fin_flock_ar_fx_periods
         WHERE company_code=$1 AND period_month=$2 ORDER BY version DESC LIMIT 1`, [flockFxCompany, month]);
@@ -321,8 +329,13 @@ export class ArInvoicesService {
     });
   }
 
-  private assertFlockFxManager() {
+  private assertFlockFxManager(writing = false) {
     const user = this.currentUser();
+    const actor = this.cls.get('user');
+    if (!hasPerm(actor?.permissions, 'MENU_FIN2_AR', 'A') || !hasPerm(actor?.permissions, 'MENU_FIN2_AR_LEDGER', 'E')
+      || (writing && actor?.impersonatedBy)) {
+      throw new ForbiddenException('汇率及期间配置须由同时有应收审批和总账编辑权限的财务本人办理');
+    }
     if (!user.scopeAll && user.scopeLevel === 'PROJECT') throw new ForbiddenException('汇率及期间须由公司范围财务办理');
     this.assertWritableOwnership(flockFxCompany);
     return user.userId;
