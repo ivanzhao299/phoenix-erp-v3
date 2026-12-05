@@ -4,6 +4,9 @@ import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { DataSource } from 'typeorm';
 import type { ClsService } from 'nestjs-cls';
+import { Test } from '@nestjs/testing';
+import { ExecutionContext, ValidationPipe } from '@nestjs/common';
+import request = require('supertest');
 import { ArInvoicesService } from './ar-invoices.service';
 import { ArReceiptsService } from './ar-receipts.service';
 import * as companyPolicy from './flock-ar-company-policy';
@@ -11,6 +14,10 @@ import { flockMoneyNumber } from './flock-ar-receipts';
 import { CashAccountsService } from './cash-accounts.service';
 import { CashTransactionsService } from './cash-transactions.service';
 import { RestoreFinanceSourceTypeChecks1787304000000 } from '../../../database/migrations/1787304000000-RestoreFinanceSourceTypeChecks';
+import { FlockArFxPilot1796475600000 } from '../../../database/migrations/1796475600000-FlockArFxPilot';
+import { FinArController } from '../controllers/fin-ar.controller';
+import { MenuGuard, REQUIRE_MENU_KEY } from '../../../common/guards/menu.guard';
+import { DataScopeGuard } from '../../org/guards/data-scope.guard';
 
 const url=process.env.FLOCK_FINANCE_PG_URL;
 const suite=url?describe:describe.skip;
@@ -23,6 +30,7 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
   let receipts:ArReceiptsService;
   let companies=['CA'];
   let scopeLevel='COMPANY';
+  let ledgerEditor = true;
   let accounts:CashAccountsService;
   let transactions:CashTransactionsService;
   beforeAll(async()=>{
@@ -50,7 +58,9 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
       INSERT INTO brd_flock_sales_settlements(document_id,company_code,customer_code,currency_code,amount,receipt_reference) VALUES('${delivery}','CA','K','LAK',100.00,'SIGNED-FLOCK-1');
       INSERT INTO fin_cash_accounts(account_code,account_name,company_code,currency_code) VALUES
         ('CA-LAK','Local fixture','CA','LAK'),('CA-CNY','Wrong currency','CA','CNY'),('OTHER-LAK','Fixture other','CA','LAK')`);
-    const cls={get:(key:string)=>key==='user'?{userId:'1'}:{allowedCompanyCodes:companies,scopeLevel,isGlobal:false}} as unknown as ClsService;
+    const cls={get:(key:string)=>key==='user'?{userId:'1',
+      permissions:['MENU_FIN2_AR:V,E,A', ...(ledgerEditor ? ['MENU_FIN2_AR_LEDGER:E'] : [])]}:
+      {allowedCompanyCodes:companies,scopeLevel,isGlobal:false}} as unknown as ClsService;
     invoices=new ArInvoicesService(db,cls);
     accounts=new CashAccountsService({findOne:async({where}:{where:{id:string}})=>{
       const [account]=await db.query(`SELECT id,account_code AS "accountCode",account_name AS "accountName",
@@ -62,7 +72,10 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
   });
   afterAll(async()=>{ if (db?.isInitialized) { await db.query('DROP SCHEMA ' + schema + ' CASCADE'); await db.destroy(); } });
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
 
   it('links one receivable, recognizes two cash-backed receipts and restores cash and AR upon one controlled reversal',async()=>{
     jest.replaceProperty(companyPolicy, 'flockArCompanyPolicies', null);
@@ -270,4 +283,133 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
       .toEqual([{ current_balance: '1000.00' }]);
   });
 
+  it('posts, partially settles, and reverses the pilot LAK receivable through HTTP and PostgreSQL', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick','setImmediate','clearImmediate','setTimeout','clearTimeout',
+      'setInterval','clearInterval','performance','hrtime','queueMicrotask'] });
+    jest.setSystemTime(new Date('2026-12-10T11:00:00+07:00'));
+    const migration = db.createQueryRunner();
+    try {
+      await new FlockArFxPilot1796475600000().up(migration);
+    } finally {
+      await migration.release();
+    }
+    const company = 'COMP-LAO-AGRI';
+    const customer = 'PILOT-COMP-LAO-AGRI';
+    companies = [company];
+    scopeLevel = 'COMPANY';
+    const id = randomUUID();
+    await db.query("INSERT INTO brd_flock_documents VALUES($1,$2,'SELL_HELD','POSTED','2026-12-04')", [id, company]);
+    await db.query("INSERT INTO brd_flock_sales_settlements VALUES($1,$2,$3,'LAK',500000,'TEST-SIGNED','held',500,1000)", [id, company, customer]);
+    await db.query(`INSERT INTO fin_cash_accounts(account_code,account_name,company_code,currency_code) VALUES
+      ('MONG-LAK-TEST','Fixture LAK', $1,'LAK'),('MONG-CNY-TEST','Fixture CNY', $1,'CNY')`, [company]);
+
+    const mod = await Test.createTestingModule({
+      controllers: [FinArController],
+      providers: [{ provide: ArInvoicesService, useValue: invoices }, { provide: ArReceiptsService, useValue: receipts }],
+    }).overrideGuard(MenuGuard).useValue({ canActivate: (context: ExecutionContext) => {
+      // The fixture supplies permissions, while the HTTP route still declares its actual operation type.
+      const menu = Reflect.getMetadata(REQUIRE_MENU_KEY, context.getHandler());
+      return context.switchToHttp().getRequest().headers['x-test-operation'] ===
+        (menu?.menu === 'MENU_FIN2_AR_LEDGER' && menu?.perm === 'E' ? 'M' : menu?.perm);
+    } }).overrideGuard(DataScopeGuard).useValue({ canActivate: () => true }).compile();
+    const app = mod.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+    await app.init();
+    const api = request(app.getHttpServer());
+    const base = '/api/v2/finance/ar';
+    const original = base + '/flock-settlements/' + id;
+    const get = (path: string) => api.get(path).set('x-test-operation','V');
+    const post = (path: string, role: 'E' | 'A' | 'M' = 'E') => api.post(base + path).set('x-test-operation',role);
+    const testReference = 'ISSUE-677-SYNTHETIC-2026-12-05';
+    // Isolated scenario quotes exercise the accounting paths independently of the production test-only approval route.
+    const quote = (date: string, rate: string, revision: number) => db.query(`INSERT INTO fin_flock_ar_fx_quotes
+      (company_code,rate_date,rate,revision,source_reference,approved_by) VALUES($1,$2,$3,$4,'isolated scenario','fixture')`,
+    [company, date, rate, revision]);
+    const period = (state: string, version: number) => ({
+      month: '2026-12', state, expectedVersion: version, sourceReference: testReference,
+    });
+    try {
+      expect((await get(original).expect(200)).body).toMatchObject({ reason_code: 'FX_PERIOD_NOT_OPEN', currency_code: 'LAK' });
+      await post('/flock-fx/periods','A').send(period('OPEN',0)).expect(403);
+      ledgerEditor = false;
+      await post('/flock-fx/periods','M').send(period('OPEN',0)).expect(403);
+      ledgerEditor = true;
+      await post('/flock-fx/periods','M').send({ ...period('OPEN',0), sourceReference: 'UNVERIFIED' }).expect(409);
+      await post('/flock-fx/periods','M').send({ ...period('OPEN',0), month: '2027-01' }).expect(409);
+      await post('/flock-fx/periods','M').send(period('OPEN',0)).expect(201);
+      expect((await get(original).expect(200)).body.reason_code).toBe('FX_QUOTE_MISSING');
+      const testQuote = { rateDate: '2026-12-05', rate: '0.00035783', expectedRevision: 0, sourceReference: testReference };
+      await post('/flock-fx/quotes','M').send({ ...testQuote, rate: '0.00040000' }).expect(409);
+      await post('/flock-fx/quotes','M').send(testQuote).expect(201);
+      await quote('2026-12-04', '0.00035783', 1);
+      await post('/flock-settlements/' + id).send({}).expect(409);
+      const ready = (await get(original).expect(200)).body;
+      expect(ready).toMatchObject({ creation_status: 'READY', base_currency: 'CNY', quote_revision: 1 });
+      const issued = (await post('/flock-settlements/' + id + '?quoteRevision=1').send({}).expect(201)).body;
+      expect(issued).toMatchObject({ settlement_amount: '500000.00', currency_code: 'LAK', base_currency: 'CNY', amount_base: '178.92' });
+      const ar = issued.invoice_id;
+      const draftBody = (amount: number, account: string, reference: string, key = randomUUID()) => ({
+        flockInvoiceId: ar, paymentKey: key, companyCode: company, customerCode: customer, customerName: 'Fixture customer',
+        currencyCode: 'LAK', amountOriginal: amount, receiptDate: '2026-12-05', receivedAccountCode: account, bankRef: reference,
+      });
+      const confirm = (receiptId: number, amount: number, role: 'E' | 'A' = 'A') =>
+        post('/receipts/' + receiptId + '/confirm',role).send({ allocations: [{ arInvoiceId: ar, allocatedAmountOriginal: amount }] });
+      await post('/receipts').send({ ...draftBody(100001, 'MONG-LAK-TEST', 'unquoted'), receiptDate: '2026-12-07' }).expect(409);
+      await quote('2026-12-05', '0.00036129', 2);
+      const wrong = (await post('/receipts').send(draftBody(100001, 'MONG-CNY-TEST', 'wrong')).expect(201)).body;
+      await confirm(wrong.id,100001).expect(400);
+      await post('/receipts/' + wrong.id + '/cancel').send({}).expect(201);
+      const firstBody = draftBody(100001, 'MONG-LAK-TEST', 'payment-1');
+      const first = (await post('/receipts').send(firstBody).expect(201)).body;
+      expect(first.amount_base).toBe('36.13');
+      await confirm(first.id,100001,'E').expect(403);
+      const attempts = await Promise.all([confirm(first.id,100001).expect(201),confirm(first.id,100001).expect(201)]);
+      expect(attempts[0].body.fxEvents).toEqual([expect.objectContaining({ cash_base: '36.13', ar_release_base: '35.78', fx_difference: '0.35' })]);
+      await post('/receipts').send({ ...firstBody, amountOriginal: 100002 }).expect(409);
+      const stale = (await post('/receipts').send(draftBody(399999, 'MONG-LAK-TEST', 'payment-2')).expect(201)).body;
+      await quote('2026-12-05', '0.00034567', 3);
+      await confirm(stale.id,399999).expect(409);
+      await post('/receipts/' + stale.id + '/cancel').send({}).expect(201);
+      await quote('2026-12-06', '0.00034567', 1);
+      const second = (await post('/receipts').send({
+        ...draftBody(399999, 'MONG-LAK-TEST', 'payment-2'), receiptDate: '2026-12-06',
+      }).expect(201)).body;
+      expect((await confirm(second.id,399999).expect(201)).body.fxEvents).toEqual([
+        expect.objectContaining({ cash_base: '138.27', ar_release_base: '143.14', fx_difference: '-4.87' }),
+      ]);
+      expect((await get(original).expect(200)).body.outstanding_amount).toBe('0.00');
+      const refund = { reason: 'Fixture refund', refundReference: 'refund-1', refundDate: '2026-12-06' };
+      await post('/receipts/' + first.id + '/reverse-flock','A').send({ reason: refund.reason }).expect(400);
+      await post('/receipts/' + first.id + '/reverse-flock','A').send({ ...refund, refundDate: '2026-12-05' }).expect(409);
+      await post('/receipts/' + first.id + '/reverse-flock','A').send(refund).expect(201);
+      await post('/receipts/' + first.id + '/reverse-flock','A').send(refund).expect(201);
+      await post('/receipts/' + first.id + '/reverse-flock','A').send({ ...refund, refundReference: 'changed' }).expect(409);
+      expect((await get(original).expect(200)).body).toMatchObject({ invoice_id: ar, outstanding_amount: '100001.00', collection_status: 'PARTIAL' });
+      expect((await get(base + '/invoices/' + ar).expect(200)).body).toMatchObject({ id: ar, balance_amount_base: '35.78' });
+      expect((await get(base + '/invoices').expect(200)).body.items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: ar, balance_amount_original: '100001.00' }),
+      ]));
+      expect(await db.query("SELECT current_balance FROM fin_cash_accounts WHERE account_code='MONG-LAK-TEST'"))
+        .toEqual([{ current_balance: '399999.00' }]);
+      expect(await db.query(`SELECT cash_base,ar_release_base,fx_difference,refund_cash_base,refund_cash_delta FROM fin_flock_ar_fx_events
+        WHERE receipt_id=$1 AND direction='OUT'`, [first.id]))
+        .toEqual([{ cash_base: '-36.13', ar_release_base: '-35.78', fx_difference: '-0.35',
+          refund_cash_base: '-34.57', refund_cash_delta: '1.56' }]);
+      await post('/flock-fx/periods','M').send(period('CLOSED',1)).expect(409);
+      await quote('2026-12-06', '0.00036000', 2);
+      const third = (await post('/receipts').send({
+        ...draftBody(100001, 'MONG-LAK-TEST', 'payment-3'), receiptDate: '2026-12-06',
+      }).expect(201)).body;
+      expect((await confirm(third.id,100001).expect(201)).body.fxEvents).toEqual([
+        expect.objectContaining({ cash_base: '36.00', ar_release_base: '35.78', fx_difference: '0.22' }),
+      ]);
+      expect((await get(base + '/invoices/' + ar).expect(200)).body).toMatchObject({ balance_amount_base: '0.00' });
+      await post('/flock-fx/periods','M').send(period('CLOSED',1)).expect(201);
+      await post('/receipts').send(draftBody(100001, 'MONG-LAK-TEST', 'closed')).expect(409);
+      await post('/receipts/' + second.id + '/reverse-flock','A').send({ ...refund, refundReference: 'refund-closed' }).expect(409);
+    } finally {
+      ledgerEditor = true;
+      await app.close();
+    }
+  }, 20000);
 });

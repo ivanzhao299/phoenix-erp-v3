@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const pendingByScope = {
+  'flock-ar-fx-1205': /^1796475600000-FlockArFxPilot$/,
   'feed-ledger-1202': /^1796131000000-FarmFeedCutoverControl 1796131100000-FeedOutboundSnapshots 1796131200000-RetireLegacyFarmFeedLedger$/,
   'egg-inventory-daily-1202': /^1796130000000-EggInventoryDaily$/,
   'egg-test-case-1203': /^1796302800000-EggTestCaseCorrection$/,
