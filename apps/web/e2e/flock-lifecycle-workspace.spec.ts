@@ -769,12 +769,16 @@ for (const mobile of [false, true]) {
     });
 
     test('reports a failed LAK preview and keeps the withdrawal result separate on retry', async ({ page }) => {
-      const form = await openDeliveryForm(page);
       let retryReturnsWithdrawal = false;
       await page.route('**/api/v3/farm/flock-lifecycle/held/*/delivery-blockers?**', route => {
+        const currency = new URL(route.request().url()).searchParams.get('currencyCode');
+        if (!currency) return route.fulfill({ json: { code: 200, data: { blocked: false, reason: null } } });
         if (!retryReturnsWithdrawal) return route.fulfill({ status: 503, json: { message: 'Preview temporarily unavailable' } });
         return route.fulfill({ json: { code: 200, data: { blocked: true, reason: 'FLOCK_WITHDRAWAL_HOLD' } } });
       });
+      const form = await openDeliveryForm(page);
+      await expect(form.getByRole('status').filter({ hasText: '当前无休药阻断' })).toBeVisible();
+      await expect(form.getByRole('button', { name: '保存草稿' })).toBeEnabled();
       await form.getByLabel('币种').selectOption('LAK');
       const preview = form.getByRole('region', { name: '财务试点预检' });
       await expect(preview).toContainText('暂不能确认应收资格');
