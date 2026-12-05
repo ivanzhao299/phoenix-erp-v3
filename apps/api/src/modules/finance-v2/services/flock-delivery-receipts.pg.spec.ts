@@ -31,6 +31,7 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
   let companies=['CA'];
   let scopeLevel='COMPANY';
   let ledgerEditor = true;
+  let shadow = false;
   let accounts:CashAccountsService;
   let transactions:CashTransactionsService;
   beforeAll(async()=>{
@@ -58,7 +59,7 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
       INSERT INTO brd_flock_sales_settlements(document_id,company_code,customer_code,currency_code,amount,receipt_reference) VALUES('${delivery}','CA','K','LAK',100.00,'SIGNED-FLOCK-1');
       INSERT INTO fin_cash_accounts(account_code,account_name,company_code,currency_code) VALUES
         ('CA-LAK','Local fixture','CA','LAK'),('CA-CNY','Wrong currency','CA','CNY'),('OTHER-LAK','Fixture other','CA','LAK')`);
-    const cls={get:(key:string)=>key==='user'?{userId:'1',
+    const cls={get:(key:string)=>key==='user'?{userId:'1', ...(shadow ? { impersonatedBy: { userId: '2' } } : {}),
       permissions:['MENU_FIN2_AR:V,E,A', ...(ledgerEditor ? ['MENU_FIN2_AR_LEDGER:E'] : [])]}:
       {allowedCompanyCodes:companies,scopeLevel,isGlobal:false}} as unknown as ClsService;
     invoices=new ArInvoicesService(db,cls);
@@ -75,6 +76,7 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
   afterEach(() => {
     jest.useRealTimers();
     jest.restoreAllMocks();
+    shadow = false;
   });
 
   it('links one receivable, recognizes two cash-backed receipts and restores cash and AR upon one controlled reversal',async()=>{
@@ -298,8 +300,11 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     companies = [company];
     scopeLevel = 'COMPANY';
     const id = randomUUID();
+    const readinessId = randomUUID();
     await db.query("INSERT INTO brd_flock_documents VALUES($1,$2,'SELL_HELD','POSTED','2026-12-04')", [id, company]);
     await db.query("INSERT INTO brd_flock_sales_settlements VALUES($1,$2,$3,'LAK',500000,'TEST-SIGNED','held',500,1000)", [id, company, customer]);
+    await db.query("INSERT INTO brd_flock_documents VALUES($1,$2,'SELL_HELD','POSTED','2026-12-05')", [readinessId, company]);
+    await db.query("INSERT INTO brd_flock_sales_settlements VALUES($1,$2,$3,'LAK',500000,'cs','held',500,1000)", [readinessId, company, customer]);
     await db.query(`INSERT INTO fin_cash_accounts(account_code,account_name,company_code,currency_code) VALUES
       ('MONG-LAK-TEST','Fixture LAK', $1,'LAK'),('MONG-CNY-TEST','Fixture CNY', $1,'CNY')`, [company]);
 
@@ -318,6 +323,8 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     const api = request(app.getHttpServer());
     const base = '/api/v2/finance/ar';
     const original = base + '/flock-settlements/' + id;
+    const readiness = base + '/flock-settlements/' + readinessId;
+    const controls = () => api.get(base + '/flock-fx/controls?date=2026-12-05').set('x-test-operation','M');
     const get = (path: string) => api.get(path).set('x-test-operation','V');
     const post = (path: string, role: 'E' | 'A' | 'M' = 'E') => api.post(base + path).set('x-test-operation',role);
     const testReference = 'ISSUE-677-SYNTHETIC-2026-12-05';
@@ -328,19 +335,41 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     const period = (state: string, version: number) => ({
       month: '2026-12', state, expectedVersion: version, sourceReference: testReference,
     });
+    const testQuote = { rateDate: '2026-12-05', rate: '0.00035783', expectedRevision: 0, sourceReference: testReference };
     try {
-      expect((await get(original).expect(200)).body).toMatchObject({ reason_code: 'FX_PERIOD_NOT_OPEN', currency_code: 'LAK' });
+      expect((await get(original).expect(200)).body).toMatchObject({ reason_code: 'FX_PERIOD_NOT_CONFIGURED', currency_code: 'LAK' });
       await post('/flock-fx/periods','A').send(period('OPEN',0)).expect(403);
+      shadow = true;
+      expect((await controls().expect(200)).body).toEqual({ quote: null, period: null, can_manage: false });
+      await post('/flock-fx/periods','M').send(period('OPEN',0)).expect(403);
+      await post('/flock-fx/quotes','M').send(testQuote).expect(403);
+      expect((await controls().expect(200)).body).toEqual({ quote: null, period: null, can_manage: false });
+      shadow = false;
       ledgerEditor = false;
       await post('/flock-fx/periods','M').send(period('OPEN',0)).expect(403);
       ledgerEditor = true;
       await post('/flock-fx/periods','M').send({ ...period('OPEN',0), sourceReference: 'UNVERIFIED' }).expect(409);
       await post('/flock-fx/periods','M').send({ ...period('OPEN',0), month: '2027-01' }).expect(409);
-      await post('/flock-fx/periods','M').send(period('OPEN',0)).expect(201);
-      expect((await get(original).expect(200)).body.reason_code).toBe('FX_QUOTE_MISSING');
-      const testQuote = { rateDate: '2026-12-05', rate: '0.00035783', expectedRevision: 0, sourceReference: testReference };
       await post('/flock-fx/quotes','M').send({ ...testQuote, rate: '0.00040000' }).expect(409);
       await post('/flock-fx/quotes','M').send(testQuote).expect(201);
+      expect((await controls().expect(200)).body).toMatchObject({ period: null, quote: { rate: testQuote.rate } });
+      expect((await get(readiness).expect(200)).body.reason_code).toBe('FX_PERIOD_NOT_CONFIGURED');
+      await post('/flock-fx/periods','M').send(period('OPEN',0)).expect(201);
+      expect((await get(original).expect(200)).body.reason_code).toBe('FX_QUOTE_MISSING');
+      expect((await controls().expect(200)).body).toMatchObject({ can_manage: true,
+        period: { state: 'OPEN', version: 1 }, quote: { rate: testQuote.rate, revision: 1 } });
+      jest.setSystemTime(new Date('2026-12-04T16:59:00Z'));
+      expect((await get(readiness).expect(200)).body.reason_code).toBe('FX_DELIVERY_DATE_IN_FUTURE');
+      jest.setSystemTime(new Date('2026-12-04T17:00:00Z'));
+      shadow = true;
+      const preview = (await get(readiness).expect(200)).body;
+      expect(preview).toMatchObject({ document_id: readinessId, receipt_reference: 'cs', settlement_amount: '500000.00',
+        currency_code: 'LAK', base_currency: 'CNY', exchange_rate: testQuote.rate, amount_base: '178.92',
+        creation_status: 'READY', collection_status: 'PENDING_FINANCE', quote_revision: 1, reason_code: null });
+      expect(preview).not.toHaveProperty('invoice_id');
+      expect(await db.query('SELECT id FROM fin_ar_invoices WHERE source_no=$1', [readinessId])).toEqual([]);
+      shadow = false;
+      jest.setSystemTime(new Date('2026-12-10T11:00:00+07:00'));
       await quote('2026-12-04', '0.00035783', 1);
       await post('/flock-settlements/' + id).send({}).expect(409);
       const ready = (await get(original).expect(200)).body;
@@ -405,6 +434,8 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
       ]);
       expect((await get(base + '/invoices/' + ar).expect(200)).body).toMatchObject({ balance_amount_base: '0.00' });
       await post('/flock-fx/periods','M').send(period('CLOSED',1)).expect(201);
+      expect((await controls().expect(200)).body.period).toMatchObject({ state: 'CLOSED', version: 2 });
+      expect((await get(readiness).expect(200)).body.reason_code).toBe('FX_PERIOD_NOT_OPEN');
       await post('/receipts').send(draftBody(100001, 'MONG-LAK-TEST', 'closed')).expect(409);
       await post('/receipts/' + second.id + '/reverse-flock','A').send({ ...refund, refundReference: 'refund-closed' }).expect(409);
     } finally {
