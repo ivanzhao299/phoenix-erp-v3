@@ -730,6 +730,7 @@ export class ArInvoicesService {
       this.ds.query(
         `SELECT currency_code,
                 SUM(amount_original) AS amount,
+                COALESCE(SUM(received_amount_original),0) AS received,
                 COALESCE(SUM(balance_amount_original) FILTER (WHERE status NOT IN ('RECEIVED','CANCELLED','WRITTEN_OFF')),0) AS balance,
                 COUNT(*) AS count
          FROM fin_ar_invoices ${where}

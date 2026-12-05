@@ -438,6 +438,123 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
       expect((await get(readiness).expect(200)).body.reason_code).toBe('FX_PERIOD_NOT_OPEN');
       await post('/receipts').send(draftBody(100001, 'MONG-LAK-TEST', 'closed')).expect(409);
       await post('/receipts/' + second.id + '/reverse-flock','A').send({ ...refund, refundReference: 'refund-closed' }).expect(409);
+
+      // Ordinary AR is multi-currency at the company level, while each receipt and
+      // allocation must stay in the invoice's original currency.
+      const makeInvoice = async (currencyCode: 'CNY' | 'LAK', amountOriginal = 100,
+        owner = company, customerCode = customer) =>
+        (await post('/invoices').send({ companyCode: owner, customerCode, customerName: 'Fixture customer',
+          currencyCode, amountOriginal, exchangeRate: currencyCode === 'LAK' ? 0.00035783 : 1,
+          amountBase: currencyCode === 'LAK' ? 0.04 : amountOriginal, baseCurrency: 'CNY',
+          invoiceDate: '2026-12-05' }).expect(201)).body;
+      const cnyInvoice = await makeInvoice('CNY');
+      const lakInvoice = await makeInvoice('LAK');
+      const legacyCnyInvoice = await makeInvoice('CNY', 20);
+      await db.query('UPDATE fin_ar_invoices SET customer_code=NULL WHERE id=$1', [legacyCnyInvoice.id]);
+      const wrongCustomerInvoice = await makeInvoice('CNY', 100, company, 'WRONG-CUSTOMER');
+      companies = [company, 'CB'];
+      const wrongCompanyInvoice = await makeInvoice('CNY', 100, 'CB');
+      companies = [company];
+      const [cnyAccount] = await db.query("SELECT id FROM fin_cash_accounts WHERE account_code='MONG-CNY-TEST'");
+      const makeOrdinaryReceipt = async (currencyCode: 'CNY' | 'LAK', amountOriginal: number,
+        accountCode: string, reference: string) => (await post('/receipts').send({
+          companyCode: company, customerCode: customer, customerName: 'Fixture customer',
+          receiptDate: '2026-12-07', currencyCode, amountOriginal, baseCurrency: 'CNY',
+          exchangeRate: currencyCode === 'LAK' ? 0.00035783 : 1,
+          amountBase: currencyCode === 'LAK' ? Math.round(amountOriginal * 0.00035783 * 100) / 100 : amountOriginal,
+          receivedAccountCode: accountCode, bankRef: reference,
+        }).expect(201)).body;
+      const confirmOrdinary = (receiptId: number, allocations: Array<{ arInvoiceId: number; allocatedAmountOriginal: number }>,
+        receiveAccountId?: string) => post('/receipts/' + receiptId + '/confirm', 'A').send({
+        allocations: allocations.map(allocation => ({ ...allocation, arInvoiceId: String(allocation.arInvoiceId) })),
+        receiveAccountId,
+      });
+      const beforeSummary = (await get(base + '/summary').expect(200)).body;
+      const initialCash = await db.query("SELECT account_code,current_balance FROM fin_cash_accounts WHERE account_code IN ('MONG-CNY-TEST','MONG-LAK-TEST') ORDER BY account_code");
+      const initialTransactions = Number((await db.query("SELECT count(*)::int AS n FROM fin_cash_transactions WHERE source_type='AR_RECEIPT'"))[0].n);
+      const initialAllocations = Number((await db.query('SELECT count(*)::int AS n FROM fin_ar_receipt_allocations'))[0].n);
+      const invoiceState = async (id: string) => db.query('SELECT received_amount_original,balance_amount_original,status FROM fin_ar_invoices WHERE id=$1',[id]);
+      const cnyBeforeReject = await invoiceState(cnyInvoice.id);
+      const lakBeforeReject = await invoiceState(lakInvoice.id);
+      const wrongCustomerBeforeReject = await invoiceState(wrongCustomerInvoice.id);
+      const wrongCompanyBeforeReject = await invoiceState(wrongCompanyInvoice.id);
+
+      const lakToCny = await makeOrdinaryReceipt('LAK', 1000, 'MONG-LAK-TEST', 'ordinary-lak-to-cny');
+      await confirmOrdinary(lakToCny.id, [{ arInvoiceId: cnyInvoice.id, allocatedAmountOriginal: 10 }]).expect(400);
+      const cnyToLak = await makeOrdinaryReceipt('CNY', 10, 'MONG-CNY-TEST', 'ordinary-cny-to-lak');
+      await confirmOrdinary(cnyToLak.id, [{ arInvoiceId: lakInvoice.id, allocatedAmountOriginal: 10 }]).expect(400);
+      const wrongCustomer = await makeOrdinaryReceipt('CNY', 10, 'MONG-CNY-TEST', 'ordinary-wrong-customer');
+      await confirmOrdinary(wrongCustomer.id, [{ arInvoiceId: wrongCustomerInvoice.id, allocatedAmountOriginal: 10 }]).expect(400);
+      companies = [company, 'CB'];
+      const wrongCompany = await makeOrdinaryReceipt('CNY', 10, 'MONG-CNY-TEST', 'ordinary-wrong-company');
+      await confirmOrdinary(wrongCompany.id, [{ arInvoiceId: wrongCompanyInvoice.id, allocatedAmountOriginal: 10 }]).expect(400);
+      companies = [company];
+      const accountCodeMismatch = await makeOrdinaryReceipt('LAK', 1000, 'MONG-CNY-TEST', 'ordinary-wrong-account-code');
+      await confirmOrdinary(accountCodeMismatch.id, [], undefined).expect(400);
+      const accountCompanyMismatch = await makeOrdinaryReceipt('LAK', 1000, 'OTHER-LAK', 'ordinary-wrong-account-company');
+      await confirmOrdinary(accountCompanyMismatch.id, [], undefined).expect(403);
+      const accountIdMismatch = await makeOrdinaryReceipt('LAK', 1000, 'MONG-LAK-TEST', 'ordinary-wrong-account-id');
+      await confirmOrdinary(accountIdMismatch.id, [], String(cnyAccount.id)).expect(400);
+      const mixed = await makeOrdinaryReceipt('CNY', 120, 'MONG-CNY-TEST', 'ordinary-mixed-allocation');
+      await confirmOrdinary(mixed.id, [
+        { arInvoiceId: cnyInvoice.id, allocatedAmountOriginal: 10 },
+        { arInvoiceId: lakInvoice.id, allocatedAmountOriginal: 10 },
+      ]).expect(400);
+      const overAllocated = await makeOrdinaryReceipt('CNY', 120, 'MONG-CNY-TEST', 'ordinary-cumulative-overage');
+      await confirmOrdinary(overAllocated.id, [
+        { arInvoiceId: cnyInvoice.id, allocatedAmountOriginal: 60 },
+        { arInvoiceId: cnyInvoice.id, allocatedAmountOriginal: 50 },
+      ]).expect(400);
+      const invalidPrecision = await makeOrdinaryReceipt('CNY', 10, 'MONG-CNY-TEST', 'ordinary-invalid-precision');
+      await confirmOrdinary(invalidPrecision.id, [{ arInvoiceId: cnyInvoice.id, allocatedAmountOriginal: 1.005 }]).expect(400);
+      for (const receipt of [lakToCny, cnyToLak, wrongCustomer, wrongCompany, accountCodeMismatch, accountCompanyMismatch, accountIdMismatch, mixed, overAllocated, invalidPrecision]) {
+        expect((await get(base + '/receipts/' + receipt.id).expect(200)).body.status).toBe('DRAFT');
+        expect(await db.query('SELECT id FROM fin_ar_receipt_allocations WHERE receipt_id=$1',[receipt.id])).toEqual([]);
+        expect(await db.query("SELECT id FROM fin_cash_transactions WHERE source_type='AR_RECEIPT' AND source_id=$1",[receipt.id])).toEqual([]);
+      }
+      expect(await invoiceState(cnyInvoice.id)).toEqual(cnyBeforeReject);
+      expect(await invoiceState(lakInvoice.id)).toEqual(lakBeforeReject);
+      expect(await invoiceState(wrongCustomerInvoice.id)).toEqual(wrongCustomerBeforeReject);
+      expect(await invoiceState(wrongCompanyInvoice.id)).toEqual(wrongCompanyBeforeReject);
+      expect(await db.query("SELECT account_code,current_balance FROM fin_cash_accounts WHERE account_code IN ('MONG-CNY-TEST','MONG-LAK-TEST') ORDER BY account_code")).toEqual(initialCash);
+      expect(Number((await db.query("SELECT count(*)::int AS n FROM fin_cash_transactions WHERE source_type='AR_RECEIPT'"))[0].n)).toBe(initialTransactions);
+      expect(Number((await db.query('SELECT count(*)::int AS n FROM fin_ar_receipt_allocations'))[0].n)).toBe(initialAllocations);
+
+      const successful = await makeOrdinaryReceipt('CNY', 10, 'MONG-CNY-TEST', 'ordinary-same-currency');
+      await confirmOrdinary(successful.id, [{ arInvoiceId: cnyInvoice.id, allocatedAmountOriginal: 0.01 },
+        { arInvoiceId: cnyInvoice.id, allocatedAmountOriginal: 9.99 }]).expect(201);
+      const legacyCnyReceipt = await makeOrdinaryReceipt('CNY', 5, 'MONG-CNY-TEST', 'ordinary-legacy-cny-customer');
+      await confirmOrdinary(legacyCnyReceipt.id, [{ arInvoiceId: legacyCnyInvoice.id, allocatedAmountOriginal: 5 }]).expect(201);
+      const lakSuccess = await makeOrdinaryReceipt('LAK', 1000, 'MONG-LAK-TEST', 'ordinary-same-currency-lak');
+      await confirmOrdinary(lakSuccess.id, [{ arInvoiceId: lakInvoice.id, allocatedAmountOriginal: 20 }]).expect(201);
+      const beforeUnallocatedSummary = (await get(base + '/summary').expect(200)).body;
+      const unallocated = await makeOrdinaryReceipt('LAK', 1000, 'MONG-LAK-TEST', 'ordinary-unallocated');
+      await confirmOrdinary(unallocated.id, []).expect(201);
+      const afterSummary = (await get(base + '/summary').expect(200)).body;
+      const currencyRow = (summary: any, code: string) => summary.byCurrency.find((row: any) => row.currency_code === code);
+      expect(currencyRow(afterSummary, 'CNY')).toMatchObject({
+        amount: currencyRow(beforeSummary, 'CNY').amount,
+        balance: (Number(currencyRow(beforeSummary, 'CNY').balance) - 15).toFixed(2),
+        count: currencyRow(beforeSummary, 'CNY').count,
+        received: (Number(currencyRow(beforeSummary, 'CNY').received ?? 0) + 15).toFixed(2),
+      });
+      expect(currencyRow(afterSummary, 'LAK')).toMatchObject({
+        amount: currencyRow(beforeSummary, 'LAK').amount,
+        balance: (Number(currencyRow(beforeSummary, 'LAK').balance) - 20).toFixed(2),
+        count: currencyRow(beforeSummary, 'LAK').count,
+        received: (Number(currencyRow(beforeSummary, 'LAK').received ?? 0) + 20).toFixed(2),
+      });
+      expect(afterSummary.byCurrency).toEqual(beforeUnallocatedSummary.byCurrency);
+      expect(afterSummary.byStatus.reduce((sum: number, row: { count: string }) => sum + Number(row.count), 0))
+        .toBe(afterSummary.total_invoices);
+      expect((await get(base + '/receipts/' + unallocated.id).expect(200)).body.status).toBe('CONFIRMED');
+      expect(await db.query('SELECT id FROM fin_ar_receipt_allocations WHERE receipt_id=$1',[unallocated.id])).toEqual([]);
+      expect((await get(base + '/invoices/' + cnyInvoice.id).expect(200)).body).toMatchObject({
+        received_amount_original: '10.00', balance_amount_original: '90.00', status: 'PARTIALLY_RECEIVED',
+      });
+      expect((await get(base + '/invoices/' + legacyCnyInvoice.id).expect(200)).body).toMatchObject({
+        received_amount_original: '5.00', balance_amount_original: '15.00', status: 'PARTIALLY_RECEIVED',
+      });
     } finally {
       ledgerEditor = true;
       await app.close();
