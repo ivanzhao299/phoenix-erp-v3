@@ -7,6 +7,7 @@ import { ConfirmDialogV2 } from '@/components/design-system';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { usePermission } from '@/hooks/usePermission';
 import request, { type ApiError } from '@/lib/api-client';
+import FlockFxControls from './FlockFxControls';
 
 type Delivery = {
   document_id: string;
@@ -24,6 +25,11 @@ type Delivery = {
   ar_no?: string;
   received_amount?: string;
   outstanding_amount?: string;
+  base_currency?: string;
+  amount_base?: string;
+  exchange_rate?: string;
+  rate_date?: string;
+  quote_revision?: number;
   creation_status?: 'READY' | 'EXISTING' | 'REVIEW_REQUIRED' | 'OUT_OF_SCOPE';
   reason_code?: string | null;
   allowed_currency_codes?: string[];
@@ -55,13 +61,17 @@ type Props = {
 };
 
 export default function FlockDeliveryLookup(props: Props) {
-  const { canView, canEdit, user } = usePermission('MENU_FIN2_AR');
+  const { canView, canEdit, canApprove, user } = usePermission('MENU_FIN2_AR');
+  const ledgerPermission = usePermission('MENU_FIN2_AR_LEDGER');
   if (!canView) return null;
   const identity = JSON.stringify([user.userId ?? user.id ?? user.username, user.companyCode, user.companyCodes]);
-  return <DeliveryLookup key={identity} {...props} editable={canEdit} />;
+  return <DeliveryLookup key={identity} {...props} editable={canEdit} canApprove={canApprove && ledgerPermission.canEdit} />;
 }
 
-function DeliveryLookup({ editable, onOpenInvoice, onLinked, refreshedInvoice, onClear }: Props & { editable: boolean }) {
+function DeliveryLookup({ editable, canApprove, onOpenInvoice, onLinked, refreshedInvoice, onClear }: Props & {
+  editable: boolean;
+  canApprove: boolean;
+}) {
   const { t } = useLanguage();
   const [input, setInput] = useState('');
   const [result, setResult] = useState<Delivery>();
@@ -110,7 +120,9 @@ function DeliveryLookup({ editable, onOpenInvoice, onLinked, refreshedInvoice, o
         if (action !== 'read') onClear?.();
         return;
       }
-      const data = await request<Delivery>(lookupPath(documentId) + (create ? '?workbench=true' : ''), {
+      const params = new URLSearchParams({ workbench: 'true' });
+      if (result?.quote_revision) params.set('quoteRevision', String(result.quote_revision));
+      const data = await request<Delivery>(lookupPath(documentId) + (create ? '?' + params.toString() : ''), {
         method: create ? 'POST' : 'GET', signal: controller.signal, silent: true, cache: 'no-store',
         ...(create ? { bindSession: true, retry: false } : {}),
       });
@@ -177,6 +189,8 @@ function DeliveryLookup({ editable, onOpenInvoice, onLinked, refreshedInvoice, o
     [t('flockCash.unitPrice'), result.unit_price && result.unit_price + ' ' + result.currency_code],
     [t('flockCash.receiptRef'), result.receipt_reference],
     [t('flockCash.total'), result.settlement_amount + ' ' + result.currency_code],
+    [t('flockFx.quote'), result.exchange_rate && ('1 ' + result.currency_code + ' = ' + result.exchange_rate + ' ' + result.base_currency + ' · ' + result.rate_date)],
+    [t('flockFx.baseAmount'), result.amount_base && result.amount_base + ' ' + result.base_currency],
   ];
   return <section aria-label={lookupLabel} style={{ marginBottom: 16 }}>
     <h3>{lookupLabel}</h3>
@@ -211,6 +225,10 @@ function DeliveryLookup({ editable, onOpenInvoice, onLinked, refreshedInvoice, o
           {t('flockCash.outstanding')} {result.outstanding_amount} {result.currency_code}</p>
       </>}
       {canIssue && <button type="button" onClick={() => setConfirmId(id)}>{t(pending ? 'flockCash.retryCreate' : 'flockCash.create')}</button>}
+      {canApprove && result.company_code === 'COMP-LAO-AGRI' && result.currency_code === 'LAK' && result.business_date
+        && (result.base_currency === 'CNY' || result.reason_code?.startsWith('FX_')) &&
+        <FlockFxControls key={result.document_id}
+          onChanged={() => void load(result.document_id, 'refresh')} />}
     </div>}
     <ConfirmDialogV2 open={Boolean(confirmId) && canIssue} title={t('flockCash.create')}
       message={t('flockCash.createExplanation')} loading={busy} onCancel={() => setConfirmId('')}

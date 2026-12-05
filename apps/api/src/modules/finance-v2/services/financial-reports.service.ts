@@ -520,7 +520,7 @@ export class FinancialReportsService {
         // AR 未收款余额
         run(`SELECT COALESCE(SUM(balance_amount_base),0) AS v FROM fin_ar_invoices WHERE status NOT IN ('RECEIVED','CANCELLED') ${sf}`),
         // 现金账户总余额
-        run(`SELECT COALESCE(SUM(current_balance),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${sf}`),
+        run(`SELECT COALESCE(SUM(current_balance) FILTER (WHERE currency_code='CNY'),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${sf}`),
         // 股东出资余额
         run(`SELECT COALESCE(SUM(balance_amount_base),0) AS v FROM fin_shareholder_contributions WHERE status NOT IN ('SETTLED','CANCELLED') ${sf}`),
         // 费用申请（未结束状态）
@@ -528,11 +528,11 @@ export class FinancialReportsService {
         // 报销待处理
         run(`SELECT COUNT(*) AS cnt, COALESCE(SUM(reimb_amount_base),0) AS v FROM fin_reimbursements WHERE status IN ('PENDING','PENDING_APPROVAL','APPROVED') ${sf}`),
         // 今日现金流
-        run(`SELECT direction, COALESCE(SUM(amount),0) AS v FROM fin_cash_transactions WHERE DATE(created_at)=CURRENT_DATE ${sf} GROUP BY direction`),
+        run(`SELECT direction,currency_code, COALESCE(SUM(amount),0) AS v FROM fin_cash_transactions WHERE (txn_date AT TIME ZONE 'Asia/Vientiane')::date=(now() AT TIME ZONE 'Asia/Vientiane')::date ${sf} GROUP BY direction,currency_code`),
         // 按币种现金余额
         run(`SELECT currency_code, COALESCE(SUM(current_balance),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${sf} GROUP BY currency_code ORDER BY v DESC`),
         // 按公司现金余额
-        run(`SELECT company_code, COALESCE(SUM(current_balance),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${sf} GROUP BY company_code ORDER BY v DESC`),
+        run(`SELECT company_code,currency_code, COALESCE(SUM(current_balance),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${sf} GROUP BY company_code,currency_code ORDER BY v DESC`),
         // G61：应收总账(OCR快照) — 每客户最新期间期末本币(CNY)，并入应收待收（fin_ar_invoices 之外的应收来源）
         run(`SELECT COALESCE(SUM(closing_amount_base),0) AS v FROM (
                SELECT DISTINCT ON (farm_code, counterparty_code) closing_amount_base
@@ -548,8 +548,8 @@ export class FinancialReportsService {
     const shBal     = Number(shRow[0]?.v   ?? 0);
     const reimbPend = Number(reimbRow[0]?.v ?? 0);
 
-    const erpTodayIn  = Number(todayRows.find((r: any) => r.direction === 'IN')?.v  ?? 0);
-    const erpTodayOut = Number(todayRows.find((r: any) => r.direction === 'OUT')?.v ?? 0);
+    const erpTodayIn  = Number(todayRows.find((r: any) => r.direction === 'IN' && r.currency_code === 'CNY')?.v  ?? 0);
+    const erpTodayOut = Number(todayRows.find((r: any) => r.direction === 'OUT' && r.currency_code === 'CNY')?.v ?? 0);
     const chanjetAlignment = await this.getChanjetFinanceAuthority(user, {
       apOpen: erpApOpen,
       arOpen: erpArOpen,
@@ -579,7 +579,8 @@ export class FinancialReportsService {
       todayInflow:  todayIn,
       todayOutflow: todayOut,
       byCurrency: byCurrRows.map((r: any) => ({ currencyCode: r.currency_code, cashBalance: Number(r.v) })),
-      byCompany:  byCompRows.map((r: any) => ({ companyCode: r.company_code,   cashBalance: Number(r.v) })),
+      byCompany: byCompRows.map((r: any) => ({ companyCode: r.company_code, currencyCode: r.currency_code, cashBalance: Number(r.v) })),
+      todayFlowByCurrency: todayRows.map((r: any) => ({ currencyCode: r.currency_code, direction: r.direction, amount: Number(r.v) })),
       sourceAuthority: {
         apOpen: chanjetAlignment.metrics.apOpen.source,
         arOpen: chanjetAlignment.metrics.arOpen.source,
@@ -885,7 +886,7 @@ export class FinancialReportsService {
         params,
       ),
       this.ds.query(
-        `SELECT account_type, COUNT(*) AS cnt, COALESCE(SUM(current_balance),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${filter} GROUP BY account_type ORDER BY v DESC`,
+        `SELECT account_type,currency_code, COUNT(*) AS cnt, COALESCE(SUM(current_balance),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${filter} GROUP BY account_type,currency_code ORDER BY v DESC`,
         params,
       ),
       this.ds.query(
@@ -893,17 +894,17 @@ export class FinancialReportsService {
         params,
       ),
       this.ds.query(
-        `SELECT company_code, COUNT(*) AS cnt, COALESCE(SUM(current_balance),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${filter} GROUP BY company_code ORDER BY v DESC`,
+        `SELECT company_code,currency_code, COUNT(*) AS cnt, COALESCE(SUM(current_balance),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${filter} GROUP BY company_code,currency_code ORDER BY v DESC`,
         params,
       ),
     ]);
 
     return {
-      totalBalance:   Number(totRow[0]?.v   ?? 0),
+      totalBalance: byCurrRows.length > 1 ? null : Number(totRow[0]?.v ?? 0),
       activeAccounts: Number(totRow[0]?.cnt ?? 0),
-      byAccountType:  byTypeRows.map((r: any) => ({ accountType: r.account_type, count: Number(r.cnt), balance: Number(r.v) })),
+      byAccountType:  byTypeRows.map((r: any) => ({ accountType: r.account_type, currencyCode: r.currency_code, count: Number(r.cnt), balance: Number(r.v) })),
       byCurrency:     byCurrRows.map((r: any) => ({ currencyCode: r.currency_code, count: Number(r.cnt), balance: Number(r.v) })),
-      byCompany:      byCompRows.map((r: any) => ({ companyCode: r.company_code,   count: Number(r.cnt), balance: Number(r.v) })),
+      byCompany:      byCompRows.map((r: any) => ({ companyCode: r.company_code, currencyCode: r.currency_code, count: Number(r.cnt), balance: Number(r.v) })),
     };
   }
 
@@ -917,21 +918,22 @@ export class FinancialReportsService {
     const to   = dateTo   ?? new Date().toISOString().slice(0, 10);
 
     const rows: any[] = await this.ds.query(
-      `SELECT DATE(created_at) AS txn_date, direction, COALESCE(SUM(amount),0) AS v
+      `SELECT (txn_date AT TIME ZONE 'Asia/Vientiane')::date::text AS txn_day, direction,currency_code, COALESCE(SUM(amount),0) AS v
        FROM fin_cash_transactions
-       WHERE DATE(created_at) BETWEEN $1 AND $2
+       WHERE (txn_date AT TIME ZONE 'Asia/Vientiane')::date BETWEEN $1::date AND $2::date
        ${filter}
-       GROUP BY DATE(created_at), direction
-       ORDER BY txn_date ASC`,
+       GROUP BY txn_day,direction,currency_code
+       ORDER BY txn_day ASC,currency_code`,
       [from, to, ...scopeParams],
     );
 
-    const pivot: Record<string, { date: string; inflow: number; outflow: number }> = {};
+    const pivot: Record<string, { date: string; currencyCode: string; inflow: number; outflow: number }> = {};
     rows.forEach((r: any) => {
-      const d = String(r.txn_date).slice(0, 10);
-      if (!pivot[d]) pivot[d] = { date: d, inflow: 0, outflow: 0 };
-      if (r.direction === 'IN')  pivot[d].inflow  += Number(r.v);
-      if (r.direction === 'OUT') pivot[d].outflow += Number(r.v);
+      const d = r.txn_day as string;
+      const index = d + ':' + r.currency_code;
+      if (!pivot[index]) pivot[index] = { date: d, currencyCode: r.currency_code, inflow: 0, outflow: 0 };
+      if (r.direction === 'IN') pivot[index].inflow += Number(r.v);
+      if (r.direction === 'OUT') pivot[index].outflow += Number(r.v);
     });
 
     return {
@@ -1146,7 +1148,7 @@ export class FinancialReportsService {
         params,
       ),
       this.ds.query(
-        `SELECT company_code, COALESCE(SUM(current_balance),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${filter} GROUP BY company_code`,
+        `SELECT company_code,currency_code, COALESCE(SUM(current_balance),0) AS v FROM fin_cash_accounts WHERE status='ACTIVE' ${filter} GROUP BY company_code,currency_code`,
         params,
       ),
       this.ds.query(
@@ -1161,14 +1163,19 @@ export class FinancialReportsService {
 
     const companies: Record<string, {
       companyCode: string;
-      apOpen: number; arOpen: number; cashBalance: number; shBalance: number; expenseTotal: number;
+      apOpen: number; arOpen: number; cashBalance: number; cashByCurrency: { currencyCode: string; cashBalance: number }[]; shBalance: number; expenseTotal: number;
     }> = {};
     const ensure = (cc: string) => {
-      if (!companies[cc]) companies[cc] = { companyCode: cc, apOpen: 0, arOpen: 0, cashBalance: 0, shBalance: 0, expenseTotal: 0 };
+      if (!companies[cc]) companies[cc] = { companyCode: cc, apOpen: 0, arOpen: 0, cashBalance: 0, cashByCurrency: [], shBalance: 0, expenseTotal: 0 };
     };
     apRows.forEach((r: any)  => { ensure(r.company_code); companies[r.company_code].apOpen       = Number(r.v); });
     arRows.forEach((r: any)  => { ensure(r.company_code); companies[r.company_code].arOpen       = Number(r.v); });
-    cashRows.forEach((r: any) => { ensure(r.company_code); companies[r.company_code].cashBalance  = Number(r.v); });
+    cashRows.forEach((r: any) => {
+      ensure(r.company_code);
+      const company = companies[r.company_code];
+      company.cashByCurrency.push({ currencyCode: r.currency_code, cashBalance: Number(r.v) });
+      if (r.currency_code === 'CNY') company.cashBalance = Number(r.v);
+    });
     shRows.forEach((r: any)  => { ensure(r.company_code); companies[r.company_code].shBalance    = Number(r.v); });
     expRows.forEach((r: any) => { ensure(r.company_code); companies[r.company_code].expenseTotal = Number(r.v); });
 

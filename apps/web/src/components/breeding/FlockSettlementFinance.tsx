@@ -18,6 +18,9 @@ type FinanceSummary = {
   creation_status?: 'READY' | 'EXISTING' | 'REVIEW_REQUIRED' | 'OUT_OF_SCOPE';
   reason_code?: string | null;
   allowed_currency_codes?: string[];
+  quote_revision?: number;
+  exchange_rate?: string;
+  base_currency?: string;
 };
 
 export default function FlockSettlementFinance({ documentId }: { documentId: string }) {
@@ -50,7 +53,8 @@ function FinanceSummaryPanel({ documentId, editable }: { documentId: string; edi
     setError('');
     try {
       const version = requestVersion.current;
-      const result = await request<FinanceSummary>(path,{ method:'POST',body:'{}',silent:true });
+      const target = path + (summary?.quote_revision ? '?quoteRevision=' + summary.quote_revision : '');
+      const result = await request<FinanceSummary>(target,{ method:'POST',body:'{}',silent:true });
       if (version === requestVersion.current) setSummary(result);
       setConfirm(false);
     } catch (failure) {
@@ -65,6 +69,7 @@ function FinanceSummaryPanel({ documentId, editable }: { documentId: string; edi
   const label = (status: string) => t(String('flockCash.' + status),status);
   return <section aria-label={t('flockCash.title')}>
     <h4>{t('flockCash.title')}</h4>
+    {summary?.exchange_rate && <p>{t('flockFx.quote')} · 1 {summary.currency_code} = {summary.exchange_rate} {summary.base_currency}</p>}
     {error && <p role="alert">{translateLiteral(error)} <button type="button" disabled={busy} onClick={() => {
       setError('');
       setRevision(value=>value+1);

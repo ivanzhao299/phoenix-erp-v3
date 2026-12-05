@@ -17,6 +17,8 @@ import {
   ConfirmArReceiptDto,
   CancelArReceiptDto,
   QueryArReceiptDto,
+  ApproveFlockFxQuoteDto,
+  SetFlockFxPeriodDto,
 } from '../dto/ar-receipt.dto';
 
 /**
@@ -64,8 +66,26 @@ export class FinArController {
 
   @Post('flock-settlements/:id')
   @RequireMenu('MENU_FIN2_AR', 'E')
-  createFlockInvoice(@Param('id') id: string, @Query('workbench') workbench?: string) {
-    return this.arInvoicesSvc.flockSettlement(id, true, workbench === 'true');
+  createFlockInvoice(@Param('id') id: string, @Query('workbench') workbench?: string, @Query('quoteRevision') quoteRevision?: string) {
+    return this.arInvoicesSvc.flockSettlement(id, true, workbench === 'true', quoteRevision);
+  }
+
+  @Get('flock-fx/controls')
+  @RequireMenu('MENU_FIN2_AR_LEDGER', 'E')
+  readFlockFxControls(@Query('date') date: string) {
+    return this.arInvoicesSvc.readFlockFxControls(date);
+  }
+
+  @Post('flock-fx/quotes')
+  @RequireMenu('MENU_FIN2_AR_LEDGER', 'E')
+  approveFlockFxQuote(@Body() dto: ApproveFlockFxQuoteDto) {
+    return this.arInvoicesSvc.approveFlockFxQuote(dto);
+  }
+
+  @Post('flock-fx/periods')
+  @RequireMenu('MENU_FIN2_AR_LEDGER', 'E')
+  setFlockFxPeriod(@Body() dto: SetFlockFxPeriodDto) {
+    return this.arInvoicesSvc.setFlockFxPeriod(dto);
   }
 
   @Get('invoices')
@@ -138,7 +158,7 @@ export class FinArController {
   @Post('receipts/:id/reverse-flock')
   @RequireMenu('MENU_FIN2_AR', 'A')
   reverseFlockReceipt(@Param('id') id: string, @Body() dto: CancelArReceiptDto) {
-    return this.arReceiptsSvc.reverseFlockReceipt(id,dto.reason);
+    return this.arReceiptsSvc.reverseFlockReceipt(id, dto.reason, dto.refundReference, dto.refundDate);
   }
 
   @Post('receipts/:id/cancel')

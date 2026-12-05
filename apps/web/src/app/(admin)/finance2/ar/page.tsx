@@ -42,6 +42,11 @@ interface ArInvoice {
   invoice_date: string | null;
   due_date: string | null;
   currency_code: string;
+  base_currency?: string;
+  amount_base?: string;
+  balance_amount_base?: string;
+  exchange_rate?: string;
+  flock_fx_quote_id?: string;
   amount_original: string;
   received_amount_original: string;
   balance_amount_original: string;
@@ -56,6 +61,9 @@ interface ArAllocation {
   receipt_no: string;
   receipt_id: string;
   allocated_amount_original: string;
+  allocated_amount_base?: string;
+  receipt_amount_base?: string;
+  fx_difference?: string | null;
   currency_code: string;
   receipt_date: string;
   receipt_method: string | null;
@@ -126,7 +134,7 @@ async function apiFetch<T>(url: string, opts?: RequestInit): Promise<T> {
     }
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((body as any)?.message ?? `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error((body as any)?.message ?? `HTTP ${res.status}`), { status: res.status });
   return body as T;
 }
 function fmtMoney(val: string | number | null | undefined, currency = 'CNY') {
@@ -459,6 +467,7 @@ function CreateReceiptModal({
   const { user } = usePermission('MENU_FIN2_AR');
   const owner = String(user.userId ?? user.username ?? '');
   const dedicated = Boolean(selectedAr?.ar_no.startsWith('AR-FLOCK-'));
+  const foreignFlockReceipt = dedicated && Boolean(selectedAr?.flock_fx_quote_id);
   const paymentStorage = flockPaymentStorage(selectedAr,owner);
   const [pendingBody,setPendingBody] = useState(() => typeof window!=='undefined' && paymentStorage
     ? sessionStorage.getItem(paymentStorage) ?? '' : '');
@@ -478,11 +487,12 @@ function CreateReceiptModal({
   });
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
+  const [preparedFx, setPreparedFx] = useState<{ id: string; rate: string; base: string }>();
   const set = (k: string, v: string) => setForm(f => ({
     ...f,
     [k]: v
   }));
-  const handleSubmit = async () => {
+  const handleSubmit = async (confirmFx = false) => {
     if (saving) return;
     if (!pendingBody) {
       if (!form.companyCode.trim()) {
@@ -505,9 +515,14 @@ function CreateReceiptModal({
         setErr(t('fin2.ar.err_select_receipt_account', '请选择收款账户'));
         return;
       }
+      if (foreignFlockReceipt && !form.bankRef.trim()) {
+        setErr(t('flockFx.paymentReferenceRequired'));
+        return;
+      }
     }
     setSaving(true);
     setErr('');
+    let recoveredReceipt = false;
     try {
       const body = pendingBody || JSON.stringify({
         companyCode: form.companyCode.trim(),
@@ -516,7 +531,8 @@ function CreateReceiptModal({
         customerCode: form.customerCode.trim() || undefined,
         currencyCode: form.currencyCode,
         amountOriginal: Number(form.amountOriginal),
-        ...(dedicated ? {baseCurrency:form.currencyCode,exchangeRate:1,flockInvoiceId:String(selectedAr?.id),paymentKey:crypto.randomUUID()} : {}),
+        ...(dedicated ? { flockInvoiceId:String(selectedAr?.id), paymentKey:crypto.randomUUID(),
+          ...(foreignFlockReceipt ? {} : { baseCurrency:form.currencyCode, exchangeRate:1 }) } : {}),
         receiptDate: form.receiptDate,
         receiptMethod: form.receiptMethod || undefined,
         receivedAccountCode: form.receivedAccountCode || undefined,
@@ -527,11 +543,17 @@ function CreateReceiptModal({
         if (!paymentStorage) throw new Error(t('flockCash.captureError'));
         if (!pendingBody) { sessionStorage.setItem(paymentStorage,body); setPendingBody(body); }
       }
-      const receipt = await apiFetch<{id:string|number;status?:string}>('/api/v2/finance/ar/receipts',{method:'POST',body});
+      const receipt = await apiFetch<{id:string|number;status?:string;exchange_rate:string;amount_base:string}>('/api/v2/finance/ar/receipts',{method:'POST',body});
+      recoveredReceipt = Boolean(receipt?.id);
       if (dedicated && receipt?.status === 'CANCELLED') {
         if (paymentStorage) sessionStorage.removeItem(paymentStorage);
         setPendingBody('');
         setErr(t('flockCash.paymentCancelled'));
+        return;
+      }
+      if (foreignFlockReceipt && receipt?.status === 'DRAFT'
+        && (!confirmFx || preparedFx?.id !== String(receipt.id) || preparedFx.rate !== receipt.exchange_rate)) {
+        setPreparedFx({ id: String(receipt.id), rate: receipt.exchange_rate, base: receipt.amount_base });
         return;
       }
       // confirm 才会进入资金账户流水/余额更新路径；有指定 AR 时同时核销到发票。
@@ -555,6 +577,10 @@ function CreateReceiptModal({
       onCreated();
       onClose();
     } catch (e: any) {
+      if (foreignFlockReceipt && !recoveredReceipt && !pendingBody && (e.status === 400 || e.status === 409)) {
+        if (paymentStorage) sessionStorage.removeItem(paymentStorage);
+        setPendingBody('');
+      }
       setErr(e.message ?? t('fin2.common.create_failed', '创建失败'));
     } finally {
       setSaving(false);
@@ -572,6 +598,7 @@ function CreateReceiptModal({
       }
       sessionStorage.removeItem(paymentStorage);
       setPendingBody('');
+      setPreparedFx(undefined);
     } catch (failure) {
       setErr(failure instanceof Error ? failure.message : t('flockCash.captureError'));
     } finally { setSaving(false); }
@@ -579,9 +606,12 @@ function CreateReceiptModal({
   if (pendingBody) return <ModalV2 open title={t('flockCash.pendingPayment')} onClose={onClose} closeDisabled={saving}
     footer={<>
       <button type="button" disabled={saving} onClick={() => void cancelPending()}>{t('flockCash.cancelPending')}</button>
-      <button type="button" disabled={saving} onClick={() => void handleSubmit()}>{t('flockCash.retryPayment')}</button>
+      <button type="button" disabled={saving} onClick={() => void handleSubmit(Boolean(preparedFx))}>
+        {preparedFx ? t('fin2.ar.confirm_receipt', '确认收款') : t('flockCash.retryPayment')}
+      </button>
     </>}>
-    <p>{t('flockCash.pendingExplanation')}</p>{err && <p role="alert">{err}</p>}
+    {preparedFx ? <p>{t('flockFx.quote')} · 1 LAK = {preparedFx.rate} CNY · {t('flockFx.cashBase')} {fmtMoney(preparedFx.base)}</p>
+      : <p>{t('flockCash.pendingExplanation')}</p>}{err && <p role="alert">{err}</p>}
   </ModalV2>;
   const title = selectedAr
     ? `${t('fin2.ar.receipt_for', '录入收款')} — ${selectedAr.ar_no}`
@@ -649,7 +679,9 @@ function CreateReceiptModal({
           </div>
           <div>
             <label style={formLabel}>{t('fin2.ar.bank_ref', '银行流水号')}</label>
-            <input style={inputField} value={form.bankRef} onChange={e => set('bankRef', e.target.value)} placeholder={t('fin2.common.optional', '可选')} />
+            <input style={inputField} value={form.bankRef} onChange={e => set('bankRef', e.target.value)}
+              required={foreignFlockReceipt} maxLength={100}
+              placeholder={foreignFlockReceipt ? t('flockFx.paymentReferenceRequired') : t('fin2.common.optional', '可选')} />
           </div>
           <div>
             <label style={formLabel}>{t('fin2.common.remark', '备注')}</label>
@@ -657,7 +689,8 @@ function CreateReceiptModal({
             height: 52 }} value={form.remark} onChange={e => set('remark', e.target.value)} />
           </div>
           {selectedAr && <div className="bg-info/10 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2 text-xs text-blue-700 dark:text-blue-300">
-              {t('fin2.ar.auto_allocate_1', '提交后将自动核销到')} <strong>{selectedAr.ar_no}</strong>（{t('fin2.ar.auto_allocate_2', '草稿 → 立即确认')}）
+              {foreignFlockReceipt ? t('flockFx.reviewCashQuote') : t('fin2.ar.auto_allocate_1', '提交后将自动核销到')}{' '}
+              <strong>{selectedAr.ar_no}</strong>
             </div>}
           {err && <div className="bg-danger/10 border border-danger/20 rounded-xl px-4 py-3 text-sm text-danger flex items-center gap-2">
               <AlertCircle size={13} /> {err}
@@ -670,8 +703,8 @@ function CreateReceiptModal({
             <button onClick={onClose} style={secondaryActionButton}>
               {t('fin2.common.cancel', '取消')}
             </button>
-            <button onClick={handleSubmit} disabled={saving} style={{ ...primaryActionButton, ...(saving ? { opacity: 0.6, cursor: 'not-allowed' } : {}) }}>
-              {saving ? t('fin2.common.processing', '处理中…') : t('fin2.ar.confirm_receipt', '确认收款')}
+            <button onClick={() => void handleSubmit()} disabled={saving} style={{ ...primaryActionButton, ...(saving ? { opacity: 0.6, cursor: 'not-allowed' } : {}) }}>
+              {saving ? t('fin2.common.processing', '处理中…') : foreignFlockReceipt ? t('flockFx.reviewCashQuote') : t('fin2.ar.confirm_receipt', '确认收款')}
             </button>
           </div>
         </div>
@@ -705,13 +738,17 @@ function ArDetailDrawer({
   const [reverseTarget, setReverseTarget] = useState<ArAllocation>();
   const [reverseReason, setReverseReason] = useState('');
   const [reverseError, setReverseError] = useState('');
+  const [refundReference, setRefundReference] = useState('');
+  const [refundDate, setRefundDate] = useState('');
+  const refundEvidenceMissing = Boolean(detail?.flock_fx_quote_id) && (!refundReference.trim() || !refundDate);
   async function reverseReceipt() {
-    if (!reverseTarget || !reverseReason.trim() || reversing) return;
+    if (!reverseTarget || !reverseReason.trim() || reversing || refundEvidenceMissing) return;
     setReversing(true);
     setReverseError('');
     try {
       await apiFetch('/api/v2/finance/ar/receipts/' + encodeURIComponent(reverseTarget.receipt_id) + '/reverse-flock',
-        {method:'POST',body:JSON.stringify({reason:reverseReason.trim()})});
+        {method:'POST',body:JSON.stringify({reason:reverseReason.trim(),
+          ...(detail?.flock_fx_quote_id ? { refundReference: refundReference.trim(), refundDate } : {})})});
       invalidateCashAccountLookups();
       setReverseTarget(undefined);
       load();
@@ -808,6 +845,9 @@ function ArDetailDrawer({
                   ? 'breeding.lifecycleWorkspace.copied' : 'breeding.lifecycleWorkspace.copyFailed')}</span>}
               </p>}
             </div>
+            {detail.flock_fx_quote_id && <p>{t('flockFx.baseAmount')} {fmtMoney(detail.amount_base, detail.base_currency)}
+              {' · '}{t('flockFx.baseOutstanding')} {fmtMoney(detail.balance_amount_base, detail.base_currency)}
+              {' · '}1 {detail.currency_code} = {detail.exchange_rate} {detail.base_currency}</p>}
 
             {/* 3 金额卡 — moneyCell + tone,放大字号 */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
@@ -847,12 +887,15 @@ function ArDetailDrawer({
                       {a.receipt_method && <span> · {a.receipt_method}</span>}
                       {a.bank_ref && <span> · {a.bank_ref}</span>}
                       <span style={{ marginLeft: 6 }}><StatusBadge status={a.receipt_status} size="sm" /></span>
+                      {a.fx_difference != null && <span> · {t('flockFx.cashBase')} {fmtMoney(a.receipt_amount_base)}
+                        {' · '}{t('flockFx.arRelease')} {fmtMoney(a.allocated_amount_base)}
+                        {' · '}{t('flockFx.difference')} {fmtMoney(a.fx_difference)}</span>}
                     </div>
                   </div>
                   <div style={moneyCell('success', 'md')}>
                     {fmtMoney(a.allocated_amount_original, a.currency_code)}
                     {flockInvoice && canApprove && a.receipt_status==='CONFIRMED' && <button type="button" style={actionPill('danger')}
-                      onClick={() => { setReverseTarget(a); setReverseReason(''); setReverseError(''); }}>{t('flockCash.reverse')}</button>}
+                      onClick={() => { setReverseTarget(a); setReverseReason(''); setReverseError(''); setRefundReference(''); setRefundDate(''); }}>{t('flockCash.reverse')}</button>}
                   </div>
                 </div>
               ))}
@@ -897,11 +940,16 @@ function ArDetailDrawer({
           </div>}
     </DrawerV2>
     <ModalV2 open={Boolean(reverseTarget)} title={t('flockCash.reverse')} closeDisabled={reversing} onClose={() => setReverseTarget(undefined)}
-        footer={<button type="button" style={actionPill('danger')} disabled={reversing || !reverseReason.trim()}
+        footer={<button type="button" style={actionPill('danger')} disabled={reversing || !reverseReason.trim() || refundEvidenceMissing}
           onClick={() => void reverseReceipt()}>{t('flockCash.reverseConfirm')}</button>}>
         <p>{reverseTarget?.receipt_no} · {reverseTarget && fmtMoney(reverseTarget.allocated_amount_original,reverseTarget.currency_code)}</p>
         <label>{t('flockCash.reverseReason')}<textarea value={reverseReason} maxLength={500}
           disabled={reversing} onChange={event=>setReverseReason(event.target.value)} style={inputField} /></label>
+        {detail?.flock_fx_quote_id && <>
+          <label>{t('flockFx.refundDate')}<input type="date" style={inputField} value={refundDate} onChange={event => setRefundDate(event.target.value)} /></label>
+          <label>{t('flockFx.refundReference')}<input style={inputField} value={refundReference} maxLength={100}
+            onChange={event => setRefundReference(event.target.value)} /></label>
+        </>}
         {reverseError && <p role="alert">{reverseError}</p>}
       </ModalV2>
 
@@ -1097,7 +1145,11 @@ function ArWorkbench() {
         <KpiCard label={t('fin2.ar.kpi_partial', '部分收款')} value={String(summary?.partial_invoices ?? '—')} icon={TrendingUp} color="var(--status-info)" loading={sumLoading} />
         <KpiCard label={t('fin2.ar.kpi_received', '已收清')} value={String(summary?.received_invoices ?? '—')} icon={CheckCircle} color="var(--status-success)" loading={sumLoading} />
         <KpiCard label={t('fin2.ar.kpi_overdue', '逾期笔数')} value={String(summary?.overdue_invoices ?? '—')} icon={AlertTriangle} color="var(--status-danger)" loading={sumLoading} />
-        <KpiCard label={t('fin2.ar.kpi_balance', '待收余额')} value={summary?.byCurrency?.[0] ? fmtMoney(summary.balance_amount_original, summary.byCurrency[0].currency_code) : sumLoading ? '…' : '—'} sub={(summary?.byCurrency?.length ?? 0) > 1 ? `${summary!.byCurrency.length} ${t('fin2.common.currencies_unit', '个币种')}` : undefined} icon={Wallet} color="var(--status-danger)" loading={sumLoading} />
+        <KpiCard label={t('fin2.ar.kpi_balance', '待收余额')}
+          value={summary?.byCurrency?.length === 1 ? fmtMoney(summary.byCurrency[0].balance, summary.byCurrency[0].currency_code) : sumLoading ? '…' : '—'}
+          sub={summary?.byCurrency && summary.byCurrency.length > 1
+            ? summary.byCurrency.map(row => fmtMoney(row.balance, row.currency_code)).join(' · ') : undefined}
+          icon={Wallet} color="var(--status-danger)" loading={sumLoading} />
       </div>
 
       {/* Tabs */}
@@ -1333,7 +1385,10 @@ function ArWorkbench() {
         padding: 40
       }}>{t('fin2.common.loading', '加载中…')}</div> : !aging ? null : <>
               {/* 汇总桶 */}
-              <div style={{
+              {Array.isArray(aging.byCurrency) && aging.byCurrency.length > 1 && <p>{t('flockFx.separateCurrencies')} ·{' '}
+                {aging.byCurrency.map((row: { currencyCode: string; totalBalance: number }) =>
+                  fmtMoney(row.totalBalance, row.currencyCode)).join(' · ')}</p>}
+              {(!Array.isArray(aging.byCurrency) || aging.byCurrency.length <= 1) && <div style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
           gap: 10,
@@ -1379,7 +1434,7 @@ function ArWorkbench() {
               })}
                     </div>
                   </div>)}
-              </div>
+              </div>}
 
               {/* 客户明细 */}
               <div style={tableContainer}>

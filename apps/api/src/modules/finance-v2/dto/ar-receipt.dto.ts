@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsNumber, IsDateString, IsIn, IsArray, Min, ValidateNested } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsDateString, IsIn, IsArray, IsInt, Min, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 
 // ── 单条核销分摊 ──────────────────────────────────────────────────────────
@@ -110,6 +110,40 @@ export class ConfirmArReceiptDto {
 export class CancelArReceiptDto {
   @IsOptional() @IsString()
   reason?: string;
+
+  @IsOptional() @IsString() @MaxLength(100)
+  refundReference?: string;
+
+  @IsOptional() @IsDateString()
+  refundDate?: string;
+}
+
+export class ApproveFlockFxQuoteDto {
+  @IsString()
+  rateDate: string;
+
+  @IsString()
+  rate: string;
+
+  @IsInt() @Min(0)
+  expectedRevision: number;
+
+  @IsString() @MaxLength(250)
+  sourceReference: string;
+}
+
+export class SetFlockFxPeriodDto {
+  @IsString()
+  month: string;
+
+  @IsIn(['OPEN', 'CLOSED'])
+  state: 'OPEN' | 'CLOSED';
+
+  @IsInt() @Min(0)
+  expectedVersion: number;
+
+  @IsString() @MaxLength(250)
+  sourceReference: string;
 }
 
 // ── 查询收款 ──────────────────────────────────────────────────────────────

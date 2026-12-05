@@ -22,6 +22,8 @@ interface WriteTransactionParams {
   balanceAfter: number;
   remark?: string | null;
   createdBy?: string | null;
+  transactionNumber?: string;
+  transactionDate?: string;
 }
 
 /**
@@ -56,15 +58,16 @@ export class CashTransactionsService {
   async writeTransaction(p: WriteTransactionParams): Promise<FinCashTransactionEntity> {
     const amount = finiteCashNumber(p.amount, 'amount');
     const balanceAfter = finiteCashNumber(p.balanceAfter, 'balance_after');
-    const txnNo = await this.genTxnNo(p.qr);
+    const txnNo = p.transactionNumber ?? await this.genTxnNo(p.qr);
 
     const raw = await p.qr.query(
       `INSERT INTO fin_cash_transactions
          (txn_no, account_id, account_code, account_name,
           company_code, company_name,
           direction, source_type, source_id, source_no,
-          currency_code, amount, balance_after, remark, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+          currency_code, amount, balance_after, remark, created_by, txn_date)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
+         COALESCE($16::date::timestamp AT TIME ZONE 'Asia/Vientiane',now()))
        RETURNING *`,
       [
         txnNo,
@@ -74,7 +77,7 @@ export class CashTransactionsService {
         p.sourceId ?? null, p.sourceNo ?? null,
         p.currencyCode,
         amount, balanceAfter,
-        p.remark ?? null, p.createdBy ?? null,
+        p.remark ?? null, p.createdBy ?? null, p.transactionDate ?? null,
       ],
     );
 

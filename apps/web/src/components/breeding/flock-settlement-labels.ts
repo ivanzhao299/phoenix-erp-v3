@@ -5,6 +5,9 @@ const reasonLabels: Readonly<Record<string, string>> = {
   CURRENCY_MISMATCH: 'flockCash.reason.CURRENCY_MISMATCH',
   CURRENCY_INACTIVE: 'flockCash.reason.CURRENCY_INACTIVE',
   MODE_UNVERIFIED: 'flockCash.reason.MODE_UNVERIFIED',
+  FX_PERIOD_NOT_OPEN: 'flockFx.periodClosed',
+  FX_QUOTE_MISSING: 'flockFx.quoteMissing',
+  FX_QUOTE_CHANGED: 'flockFx.quoteChanged',
 };
 
 export function flockSettlementReasonLabel(reason?: string | null) {
