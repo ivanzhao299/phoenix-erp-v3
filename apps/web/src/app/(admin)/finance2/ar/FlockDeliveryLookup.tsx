@@ -64,7 +64,7 @@ export default function FlockDeliveryLookup(props: Props) {
   const { canView, canEdit, canApprove, user } = usePermission('MENU_FIN2_AR');
   const ledgerPermission = usePermission('MENU_FIN2_AR_LEDGER');
   if (!canView) return null;
-  const identity = JSON.stringify([user.userId ?? user.id ?? user.username, user.companyCode, user.companyCodes]);
+  const identity = JSON.stringify([user.userId ?? user.id ?? user.username, user.companyCode, user.companyCodes, user.impersonatedBy]);
   return <DeliveryLookup key={identity} {...props} editable={canEdit} canApprove={canApprove && ledgerPermission.canEdit} />;
 }
 
@@ -215,6 +215,7 @@ function DeliveryLookup({ editable, canApprove, onOpenInvoice, onLinked, refresh
       {result.creation_status === 'REVIEW_REQUIRED' && <p role="status">{t('flockCash.REVIEW_REQUIRED')}</p>}
       {result.creation_status === 'OUT_OF_SCOPE' && <FlockSettlementRestriction
         reason={result.reason_code} currency={result.currency_code} allowedCurrencies={result.allowed_currency_codes} />}
+      {result.creation_status === 'READY' && result.quote_revision && <p role="status">{t('flockFx.ready')}</p>}
       {!result.creation_status && !result.invoice_id && <p role="status">{t('flockCash.OUT_OF_SCOPE')}</p>}
       {result.invoice_id && <>
         <p role="status">{t('flockCash.linked')} · {result.ar_no ?? result.invoice_id}

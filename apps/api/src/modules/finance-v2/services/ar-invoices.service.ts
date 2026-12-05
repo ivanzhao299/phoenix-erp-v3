@@ -8,9 +8,9 @@ import { ClsService }       from 'nestjs-cls';
 import { hasPerm } from '../../../auth/permissions.util';
 import { flockArNumber, flockMoneyCents, isFlockArNumber } from './flock-ar-receipts';
 import { readFlockArCompanyEligibility, flockArCompanyPolicies } from './flock-ar-company-policy';
-import { authorizedFlockFxTestReference, canUseFlockFx, findFlockFxPeriod, findFlockFxQuote, flockFxBase, flockFxCompany, flockFxToday,
+import { authorizedFlockFxTestReference, canUseFlockFx, findFlockFxQuote, flockFxBase, flockFxCompany, flockFxToday,
   isFlockFxSchemaReady, lockFlockFxPeriodChange, lockFlockFxQuote, normalizeFlockFxRate,
-  requireFlockFxDate, requireFlockFxSchema } from './flock-ar-fx';
+  readFlockFxPeriod, requireFlockFxDate, requireFlockFxSchema } from './flock-ar-fx';
 import type { ApproveFlockFxQuoteDto, SetFlockFxPeriodDto } from '../dto/ar-receipt.dto';
 import type { DataScopeContext } from '../../org/services/data-scope.service';
 import {
@@ -268,9 +268,8 @@ export class ArInvoicesService {
     const day = requireFlockFxDate(date);
     await requireFlockFxSchema(this.ds.manager);
     const quote = await findFlockFxQuote(this.ds.manager, flockFxCompany, day);
-    const [period] = await this.ds.query(`SELECT version,state,source_reference FROM fin_flock_ar_fx_periods
-      WHERE company_code=$1 AND period_month=$2 ORDER BY version DESC LIMIT 1`, [flockFxCompany, day.slice(0, 7) + '-01']);
-    return { quote: quote ?? null, period: period ?? null };
+    const period = await readFlockFxPeriod(this.ds.manager, flockFxCompany, day);
+    return { quote: quote ?? null, period: period ?? null, can_manage: !this.cls.get('user')?.impersonatedBy };
   }
 
   async approveFlockFxQuote(dto: ApproveFlockFxQuoteDto) {
@@ -368,6 +367,7 @@ export class ArInvoicesService {
       let reason: string | undefined;
       let allowedCurrencyCodes: string[] | undefined;
       let quote: Awaited<ReturnType<typeof findFlockFxQuote>> | undefined;
+      let amountBase: string | undefined;
       if (occupied && !summary) reason = 'AR_IDENTITY_CONFLICT';
       if (!reason) {
         const [conflict] = await manager.query(`SELECT 1 FROM fin_ar_invoices
@@ -386,15 +386,23 @@ export class ArInvoicesService {
         if (!reason && decision.baseCurrency !== settlement.currency_code) {
           if (!canUseFlockFx(settlement.company_code, settlement.currency_code, decision.baseCurrency ?? '')) {
             reason = 'CURRENCY_MISMATCH';
-          } else if (settlement.business_date > flockFxToday()
-            || !await findFlockFxPeriod(manager, settlement.company_code, settlement.business_date, create)) {
-            reason = 'FX_PERIOD_NOT_OPEN';
+          } else if (settlement.business_date > flockFxToday()) {
+            reason = 'FX_DELIVERY_DATE_IN_FUTURE';
           } else {
-            if (create) await lockFlockFxQuote(manager, settlement.company_code, settlement.business_date);
-            quote = await findFlockFxQuote(manager, settlement.company_code, settlement.business_date);
-            if (!quote) reason = 'FX_QUOTE_MISSING';
-            else if (create && String(quote.revision) !== quoteRevision) {
-              reason = 'FX_QUOTE_CHANGED';
+            const period = await readFlockFxPeriod(manager, settlement.company_code, settlement.business_date, create);
+            if (!period) reason = 'FX_PERIOD_NOT_CONFIGURED';
+            else if (period.state !== 'OPEN') reason = 'FX_PERIOD_NOT_OPEN';
+            else {
+              if (create) await lockFlockFxQuote(manager, settlement.company_code, settlement.business_date);
+              quote = await findFlockFxQuote(manager, settlement.company_code, settlement.business_date);
+              if (!quote) reason = 'FX_QUOTE_MISSING';
+              else if (create && String(quote.revision) !== quoteRevision) {
+                reason = 'FX_QUOTE_CHANGED';
+              } else {
+                const [amount] = await manager.query('SELECT round($1::numeric*$2::numeric,2)::text AS base', [settlement.amount, quote.rate]);
+                amountBase = amount.base;
+                if (flockMoneyCents(settlement.amount) === 0n || flockMoneyCents(amount.base) === 0n) reason = 'FX_AMOUNT_ROUNDS_TO_ZERO';
+              }
             }
           }
           if (reason) creationStatus = 'OUT_OF_SCOPE';
@@ -408,16 +416,13 @@ export class ArInvoicesService {
       }
       if (create && !summary) {
         if (quote) {
-          const [amount] = await manager.query('SELECT round($1::numeric*$2::numeric,2)::text AS base', [settlement.amount, quote.rate]);
-          if (flockMoneyCents(settlement.amount) === 0n || flockMoneyCents(amount.base) === 0n)
-            throw new ConflictException('交付折算后为零，请交财务核对');
           await manager.query(`INSERT INTO fin_ar_invoices (ar_no,source_type,source_no,company_code,customer_code,customer_name,
             invoice_date,currency_code,base_currency,amount_original,amount_base,exchange_rate,balance_amount_original,balance_amount_base,
             status,collection_status,created_by,updated_by,flock_fx_quote_id)
             VALUES($1,'MANUAL',$2,$3,$4,$7,$8,$5,$10,$6,$11,$12,$6,$11,'OPEN','UNRECEIVED',$9,$9,$13)
             ON CONFLICT (ar_no) DO NOTHING`,
           [...params, settlement.customer_name || settlement.customer_code, settlement.business_date, user.userId,
-            flockFxBase, amount.base, quote.rate, quote.id]);
+            flockFxBase, amountBase, quote.rate, quote.id]);
         } else await manager.query(`INSERT INTO fin_ar_invoices (ar_no,source_type,source_no,company_code,customer_code,customer_name,
           invoice_date,currency_code,base_currency,amount_original,amount_base,exchange_rate,balance_amount_original,balance_amount_base,
           status,collection_status,created_by,updated_by)
@@ -439,7 +444,7 @@ export class ArInvoicesService {
         creation_status: creationStatus, reason_code: reason ?? null,
         ...(creationStatus === 'OUT_OF_SCOPE' && allowedCurrencyCodes ? {allowed_currency_codes:allowedCurrencyCodes} : {}),
         ...(creationStatus === 'READY' && quote ? { base_currency: flockFxBase, exchange_rate: quote.rate,
-          rate_date: quote.rate_date, quote_revision: quote.revision } : {}),
+          amount_base: amountBase, rate_date: quote.rate_date, quote_revision: quote.revision } : {}),
         ...(creationStatus === 'EXISTING' ? summary : undefined),
       };
     };

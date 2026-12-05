@@ -40,6 +40,7 @@ async function workspaceFixture(page: Page, user = admin) {
     if (pathname === prefix + '/houses') {
       return respond(Array.from({ length: 12 }, (_, i) => ({ ...house, house_code: 'H' + i, occupancy_id: i === 0 ? house.occupancy_id : 'occupancy-' + i })));
     }
+      if (pathname === '/api/v2/finance/ar/invoices') return route.fulfill({ json: { items: [], total: 0 } });
     return respond([]);
   });
   return requests;
@@ -977,8 +978,9 @@ for (const device of ['desktop', 'mobile'] as const) {
           document_id: id, company_code: ar.company_code, customer_code: ar.customer_code, customer_name: ar.customer_name,
           business_date: ar.invoice_date, receipt_reference: 'TEST-LAK', settlement_amount: ar.amount_original,
           currency_code: ar.currency_code, base_currency: ar.base_currency, exchange_rate: ar.exchange_rate, rate_date: ar.invoice_date,
-          quote_revision: 1, creation_status: issued ? 'EXISTING' : 'READY', collection_status: issued ? 'UNRECEIVED' : 'PENDING_FINANCE',
-          ...(issued ? { invoice_id: ar.id, ar_no: ar.ar_no, amount_base: ar.amount_base,
+          amount_base: ar.amount_base, quote_revision: 1,
+          creation_status: issued ? 'EXISTING' : 'READY', collection_status: issued ? 'UNRECEIVED' : 'PENDING_FINANCE',
+          ...(issued ? { invoice_id: ar.id, ar_no: ar.ar_no,
             received_amount: '0.00', outstanding_amount: ar.amount_original } : {}),
         } });
       });
@@ -989,6 +991,8 @@ for (const device of ['desktop', 'mobile'] as const) {
       await originalNumber.press('Enter');
       await expect(lookup).toContainText('500000.00 LAK');
       await expect(lookup).toContainText('1 LAK = 0.00035783 CNY');
+      await expect(lookup).toContainText('178.92 CNY');
+      await expect(lookup.getByText('可开单 · 尚未生成应收')).toBeVisible();
       await expect(lookup.getByText('孟赛报价与记账期间')).toBeVisible();
       await lookup.getByRole('button', { name: '生成交付应收' }).click();
       await page.getByRole('dialog').getByRole('button', { name: '确认', exact: true }).click();
@@ -999,6 +1003,107 @@ for (const device of ['desktop', 'mobile'] as const) {
       const detail = page.getByRole('dialog');
       await expect(detail).toContainText('178.92');
       await expect(detail).toContainText('500,000.00');
+    });
+
+    test('reads persisted FX settings and rechecks the original in shadow mode', async ({ page }) => {
+      await workspaceFixture(page, {
+        username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'],
+        permissions: ['MENU_FIN2_AR:V,E,A', 'MENU_FIN2_AR_LEDGER:V,E'],
+      });
+      const original = '1030bdd4-a88c-4ba0-b764-302b20d30be8';
+      let configured = false;
+      const requests: string[] = [];
+      await page.route('**/finance2/ar/client-revision', route => route.fulfill({ status: 204 }));
+      await page.route('**/api/v2/finance/ar/flock-fx/**', route => {
+        requests.push(route.request().method());
+        expect(new URL(route.request().url()).searchParams.get('date')).toBe('2026-12-05');
+        return route.fulfill({ json: {
+          can_manage: false,
+          period: configured ? { state: 'OPEN', version: 1 } : null,
+          quote: { rate: '0.00035783', revision: 1 },
+        } });
+      });
+      await page.route('**/api/v2/finance/ar/flock-settlements/' + original, route => {
+        requests.push(route.request().method());
+        return route.fulfill({ json: {
+          document_id: original, company_code: 'COMP-LAO-AGRI', business_date: '2026-12-05', receipt_reference: 'cs',
+          settlement_amount: '500000.00', currency_code: 'LAK', collection_status: 'PENDING_FINANCE',
+          ...(configured ? { creation_status: 'READY', base_currency: 'CNY', amount_base: '178.92',
+            exchange_rate: '0.00035783', rate_date: '2026-12-05', quote_revision: 1 } :
+            { creation_status: 'OUT_OF_SCOPE', reason_code: 'FX_PERIOD_NOT_CONFIGURED' }),
+        } });
+      });
+      await page.goto('/finance2/ar');
+      const lookup = page.getByRole('region', { name: '按交付单号办理' });
+      const originalNumber = lookup.getByRole('textbox', { name: '交付单号' });
+      await originalNumber.fill(original);
+      await originalNumber.press('Enter');
+      await expect(lookup.getByText('已过账 · 待财务核对')).toBeVisible();
+      await lookup.getByText('孟赛报价与记账期间').click();
+      await expect(lookup.getByText(/影子模式下，报价与期间配置只读/)).toBeVisible();
+      await expect(lookup.getByText(/2026-12 · LAK 试点记账期间尚未配置/)).toBeVisible();
+      await expect(lookup.getByText(/报价已批准 · 1 LAK = 0.00035783 CNY · #1/)).toBeVisible();
+      await expect(lookup.getByRole('button', { name: '批准报价' })).toHaveCount(0);
+      await expect(lookup.getByRole('button', { name: /开放已授权/ })).toHaveCount(0);
+      await expect.poll(() => requests.length).toBe(3);
+
+      configured = true;
+      await lookup.getByRole('button', { name: '重新核对配置与原单' }).click();
+      await expect(lookup.getByText(/记账期间已开放 · #1/)).toBeVisible();
+      await expect(lookup.getByText(/报价已批准 · 1 LAK = 0.00035783 CNY · #1/)).toBeVisible();
+      await expect(lookup.getByText('可开单 · 尚未生成应收')).toBeVisible();
+      await expect(lookup.getByText('178.92 CNY')).toBeVisible();
+      await expect(lookup.getByRole('button', { name: '查看应收' })).toHaveCount(0);
+      expect(requests).toEqual(['GET', 'GET', 'GET', 'GET', 'GET']);
+    });
+
+    test('ignores an older FX settings response after searching for another delivery', async ({ page }) => {
+      await workspaceFixture(page, {
+        username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'],
+        permissions: ['MENU_FIN2_AR:V,E,A', 'MENU_FIN2_AR_LEDGER:V,E'],
+      });
+      const nextOriginal = '1030bdd4-a88c-4ba0-b764-302b20d30be8';
+      let oldReads = 0;
+      let releaseControls = () => {};
+      const holdControls = new Promise<void>(resolve => { releaseControls = resolve; });
+      await page.route('**/finance2/ar/client-revision', route => route.fulfill({ status: 204 }));
+      await page.route('**/api/v2/finance/ar/flock-fx/controls?*', async route => {
+        await holdControls;
+        await route.fulfill({ json: { quote: null, period: null, can_manage: true } });
+      });
+      await page.route('**/api/v2/finance/ar/flock-settlements/*', route => {
+        const documentId = new URL(route.request().url()).pathname.split('/').at(-1);
+        if (documentId === id) oldReads++;
+        return route.fulfill({ json: {
+          document_id: documentId, company_code: 'COMP-LAO-AGRI', business_date: '2026-12-05', receipt_reference: documentId === id ? 'old' : 'cs',
+          settlement_amount: '500000.00', currency_code: 'LAK', collection_status: 'PENDING_FINANCE',
+          creation_status: 'OUT_OF_SCOPE', reason_code: 'FX_PERIOD_NOT_CONFIGURED',
+        } });
+      });
+      try {
+        await page.goto('/finance2/ar');
+        const lookup = page.getByRole('region', { name: '按交付单号办理' });
+        const originalNumber = lookup.getByRole('textbox', { name: '交付单号' });
+        await originalNumber.fill(id);
+        await originalNumber.press('Enter');
+        const controlsRequested = page.waitForRequest('**/api/v2/finance/ar/flock-fx/controls?*');
+        await lookup.getByText('孟赛报价与记账期间').click();
+        const request = await controlsRequested;
+        const settled = new Promise<void>(resolve => {
+          const finish = (candidate: typeof request) => { if (candidate === request) resolve(); };
+          page.on('requestfinished', finish);
+          page.on('requestfailed', finish);
+        });
+        await originalNumber.fill(nextOriginal);
+        await originalNumber.press('Enter');
+        await expect(lookup.getByText('cs', { exact: true })).toBeVisible();
+        releaseControls();
+        await settled;
+        await expect(lookup.getByText(nextOriginal, { exact: true })).toBeVisible();
+        expect(oldReads).toBe(1);
+      } finally {
+        releaseControls();
+      }
     });
   });
 }

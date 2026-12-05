@@ -1,12 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLanguage } from '@/contexts/LanguageContext';
 import request from '@/lib/api-client';
 
 interface Controls {
   quote: { rate: string; revision: number; source_reference: string } | null;
   period: { state: 'OPEN' | 'CLOSED'; version: number; source_reference: string } | null;
+  can_manage: boolean;
 }
 
 const controlsPath = '/v2/finance/ar/flock-fx/';
@@ -19,73 +20,95 @@ export default function FlockFxControls({ onChanged }: { onChanged: () => void }
   const [values, setValues] = useState<Controls>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const active = useRef<AbortController>(null);
+  useEffect(() => () => active.current?.abort(), []);
 
-  async function readControls() {
-    setValues(await request<Controls>(controlsPath + 'controls?' + new URLSearchParams({ date: testDay }),
-      { cache: 'no-store' }));
-  }
-
-  async function act(action: () => Promise<void>) {
-    if (busy) return;
-    setBusy(true);
-    setError('');
+  async function readControls(signal: AbortSignal) {
     try {
-      await action();
+      const controls = await request<Controls>(controlsPath + 'controls?' + new URLSearchParams({ date: testDay }),
+        { cache: 'no-store', signal });
+      if (!signal.aborted) setValues(controls);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t('flockCash.loadError'));
-    } finally {
-      setBusy(false);
+      if (!signal.aborted) setValues(undefined);
+      throw failure;
     }
   }
 
+  async function act(action: (signal: AbortSignal) => Promise<void>) {
+    if (active.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    active.current = controller;
+    setBusy(true);
+    setError('');
+    try {
+      await action(signal);
+    } catch (failure) {
+      if (!signal.aborted) setError(failure instanceof Error ? failure.message : t('flockCash.loadError'));
+    } finally {
+      active.current = null;
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
+  async function refresh(signal: AbortSignal) {
+    await readControls(signal);
+    if (!signal.aborted) onChanged();
+  }
+
   async function saveQuote() {
-    if (!values || values.quote) return;
-    await act(async () => {
+    if (!values?.can_manage || values.quote) return;
+    await act(async signal => {
       await request(controlsPath + 'quotes', {
-        method: 'POST', retry: false, bindSession: true,
+        method: 'POST', retry: false, bindSession: true, signal,
         body: JSON.stringify({ rateDate: testDay, rate: testRate, expectedRevision: 0, sourceReference: testReference }),
       });
-      await readControls();
-      onChanged();
+      if (!signal.aborted) await refresh(signal);
     });
   }
 
   async function changePeriod() {
-    if (!values || values.period?.state === 'CLOSED') return;
+    if (!values?.can_manage || values.period?.state === 'CLOSED') return;
     const state = values.period ? 'CLOSED' : 'OPEN';
     if (state === 'CLOSED' && !window.confirm(t('flockFx.closePeriodConfirm'))) return;
-    await act(async () => {
+    await act(async signal => {
       await request(controlsPath + 'periods', {
-        method: 'POST', retry: false, bindSession: true,
+        method: 'POST', retry: false, bindSession: true, signal,
         body: JSON.stringify({ month: testDay.slice(0, 7), state, expectedVersion: values.period?.version ?? 0,
           sourceReference: testReference }),
       });
-      await readControls();
-      onChanged();
+      if (!signal.aborted) await refresh(signal);
     });
   }
 
-  return <details>
+  return <details onToggle={event => { if (event.currentTarget.open) void act(refresh); }}>
     <summary>{t('flockFx.controls')}</summary>
     <div style={{ display: 'grid', gap: 10, paddingBlock: 8 }}>
       <p>{t('flockFx.syntheticQuote')} · {testDay} · {testRate} CNY/LAK</p>
-      {!values && <button type="button" disabled={busy} onClick={() => void act(readControls)}>
-        {t('fin2.common.search', '查询')}
-      </button>}
+      {busy && <p role="status">{t('flockForm.loading')}</p>}
       {values && <>
         <div>
           {values.quote
-            ? <p>1 LAK = {values.quote.rate} CNY · #{values.quote.revision}</p>
-            : <button type="button" disabled={busy} onClick={() => void saveQuote()}>{t('flockFx.approveQuote')}</button>}
+            ? <p>{t('flockFx.quoteApproved')} · 1 LAK = {values.quote.rate} CNY · #{values.quote.revision}</p>
+            : <p>{t('flockFx.quoteMissing')}</p>}
+          {values.can_manage && !values.quote && <button type="button" disabled={busy} onClick={() => void saveQuote()}>
+            {t('flockFx.approveQuote')}
+          </button>}
         </div>
         <div>
-          <p>{testDay.slice(0, 7)} · {t(values.period?.state === 'OPEN' ? 'flockFx.periodOpen' : 'flockFx.periodClosed')}</p>
-          {values.period?.state !== 'CLOSED' && <button type="button" disabled={busy} onClick={() => void changePeriod()}>
+          <p>{testDay.slice(0, 7)} · {t(values.period?.state === 'OPEN' ? 'flockFx.periodOpen'
+            : values.period ? 'flockFx.periodClosed' : 'flockFx.periodNotConfigured')}
+          {values.period && <> · #{values.period.version}</>}</p>
+          {values.can_manage && values.period?.state !== 'CLOSED' && <button type="button" disabled={busy} onClick={() => void changePeriod()}>
             {t(values.period ? 'flockFx.closePeriod' : 'flockFx.syntheticPeriod')}
           </button>}
         </div>
+        {values.can_manage === false && <p>{t('flockFx.shadowReadOnly')}</p>}
       </>}
       {error && <p role="alert">{error}</p>}
+      {(values || error) && <button type="button" disabled={busy} onClick={() => void act(refresh)}>
+        {t('flockFx.refreshControls')}
+      </button>}
     </div>
   </details>;
 }

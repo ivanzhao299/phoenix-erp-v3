@@ -6,6 +6,9 @@ const reasonLabels: Readonly<Record<string, string>> = {
   CURRENCY_INACTIVE: 'flockCash.reason.CURRENCY_INACTIVE',
   MODE_UNVERIFIED: 'flockCash.reason.MODE_UNVERIFIED',
   FX_PERIOD_NOT_OPEN: 'flockFx.periodClosed',
+  FX_PERIOD_NOT_CONFIGURED: 'flockFx.periodNotConfigured',
+  FX_DELIVERY_DATE_IN_FUTURE: 'flockFx.futureDelivery',
+  FX_AMOUNT_ROUNDS_TO_ZERO: 'flockFx.amountRoundsToZero',
   FX_QUOTE_MISSING: 'flockFx.quoteMissing',
   FX_QUOTE_CHANGED: 'flockFx.quoteChanged',
 };

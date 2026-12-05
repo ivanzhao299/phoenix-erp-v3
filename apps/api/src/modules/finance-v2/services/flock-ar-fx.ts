@@ -53,13 +53,18 @@ export async function lockFlockFxQuote(db: EntityManager, company: string, day: 
   await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`flock-ar-fx:${company}:${day}`]);
 }
 
-export async function findFlockFxPeriod(db: EntityManager, company: string, day: string, writing = false) {
+export async function readFlockFxPeriod(db: EntityManager, company: string, day: string, writing = false) {
   const month = day.slice(0, 7) + '-01';
   if (writing) await lockFlockFxPeriodChange(db, company, month);
   const [period] = await db.query(`
-    SELECT version,state FROM fin_flock_ar_fx_periods WHERE company_code=$1 AND period_month=$2
+    SELECT version,state,source_reference FROM fin_flock_ar_fx_periods WHERE company_code=$1 AND period_month=$2
     ORDER BY version DESC LIMIT 1
-  `, [company, month]) as Array<{ version: number; state: string }>;
+  `, [company, month]) as Array<{ version: number; state: 'OPEN' | 'CLOSED'; source_reference: string }>;
+  return period;
+}
+
+export async function findFlockFxPeriod(db: EntityManager, company: string, day: string, writing = false) {
+  const period = await readFlockFxPeriod(db, company, day, writing);
   return period?.state === 'OPEN' ? period : undefined;
 }
 
