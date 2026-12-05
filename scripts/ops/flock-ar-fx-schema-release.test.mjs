@@ -14,6 +14,7 @@ const reviewed = [
   'apps/api/src/modules/finance-v2/entities/fin-ar-invoice.entity.ts',
   'apps/api/src/modules/finance-v2/entities/fin-ar-receipt.entity.ts',
   'apps/api/src/modules/finance-v2/services/flock-delivery-receipts.pg.spec.ts',
+  'scripts/ci/typeorm-ledger-rehearsal-inventory.mjs',
   'scripts/ops/egg-source-permissions-inspection-receipt.mjs',
   'scripts/ops/pending-migration-backup-paths.mjs',
   'scripts/ops/flock-ar-fx-schema-release.mjs',
