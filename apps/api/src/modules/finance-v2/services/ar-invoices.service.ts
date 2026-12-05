@@ -6,7 +6,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { ClsService }       from 'nestjs-cls';
 import { flockArNumber, isFlockArNumber } from './flock-ar-receipts';
-import { findFlockArCompanyPolicy, flockArCompanyPolicies } from './flock-ar-company-policy';
+import { readFlockArCompanyEligibility, flockArCompanyPolicies } from './flock-ar-company-policy';
 import type { DataScopeContext } from '../../org/services/data-scope.service';
 import {
   CreateArInvoiceDto,
@@ -275,6 +275,7 @@ export class ArInvoicesService {
       const [occupied] = await manager.query('SELECT id FROM fin_ar_invoices WHERE ar_no=$1', [arNo]);
       let summary = occupied ? await this.flockReceivableSummary(manager, params) : undefined;
       let reason: string | undefined;
+      let allowedCurrencyCodes: string[] | undefined;
       if (occupied && !summary) reason = 'AR_IDENTITY_CONFLICT';
       if (!reason) {
         const [conflict] = await manager.query(`SELECT 1 FROM fin_ar_invoices
@@ -285,16 +286,10 @@ export class ArInvoicesService {
       }
       let creationStatus = reason ? 'REVIEW_REQUIRED' : summary ? 'EXISTING' : 'READY';
       if (creationStatus === 'READY' && !legacyWrite) {
-        const decision = findFlockArCompanyPolicy(flockArCompanyPolicies,
-          settlement.company_code, settlement.business_date, settlement.currency_code);
-        reason = decision.reason;
-        if (decision.policy) {
-          const [active] = await manager.query(`SELECT 1 FROM sys_organizations
-            WHERE org_code=$1 AND org_type='COMPANY' AND status='ACTIVE'
-              AND EXISTS (SELECT 1 FROM sys_dict WHERE dict_type='SYS_CURRENCY' AND dict_code=$2 AND status='ACTIVE')`,
-            [settlement.company_code, settlement.currency_code]);
-          if (!active) reason = 'POLICY_MISSING';
-        }
+        const decision = await readFlockArCompanyEligibility(manager, flockArCompanyPolicies,
+          settlement.company_code, settlement.business_date, settlement.currency_code, 'finance');
+        reason = decision.reason ?? undefined;
+        allowedCurrencyCodes = decision.allowedCurrencyCodes;
         if (reason) creationStatus = 'OUT_OF_SCOPE';
       }
       if (create && reason) {
@@ -323,6 +318,7 @@ export class ArInvoicesService {
         receipt_reference: settlement.receipt_reference, currency_code: settlement.currency_code,
         settlement_amount: settlement.amount, collection_status: 'PENDING_FINANCE',
         creation_status: creationStatus, reason_code: reason ?? null,
+        ...(creationStatus === 'OUT_OF_SCOPE' && allowedCurrencyCodes ? {allowed_currency_codes:allowedCurrencyCodes} : {}),
         ...(creationStatus === 'EXISTING' ? summary : undefined),
       };
     };

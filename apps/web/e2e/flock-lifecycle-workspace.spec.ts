@@ -548,6 +548,170 @@ test('finance lookup shows signed facts and blocks creation during read-only rol
   expect(seen.some(request => request.method === 'POST' && request.pathname.includes('/flock-settlements/'))).toBe(false);
 });
 
+test('finance lookup reports LAK pilot mismatch and its allowed currencies without posting', async ({ page }) => {
+  const financeUser = { username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'], permissions: ['MENU_FIN2_AR:V,E'] };
+  await workspaceFixture(page, financeUser);
+  const methods: string[] = [];
+  await page.route('**/api/v2/finance/ar/invoices?*', route => route.fulfill({ json: { items: [], total: 0, page: 1 } }));
+  await page.route('**/api/v2/finance/ar/summary', route => route.fulfill({ json: { byCurrency: [] } }));
+  await page.route('**/api/v2/finance/ar/flock-settlements/' + id + '**', route => {
+    methods.push(route.request().method());
+    return route.fulfill({ json: {
+      document_id: id, company_code: 'CO', business_date: date, customer_code: 'CUSTOMER',
+      customer_name: 'Fixture customer', quantity: 5, unit_price: '2.000000', receipt_reference: 'SIGNED-677',
+      settlement_amount: '10.00', currency_code: 'LAK', creation_status: 'OUT_OF_SCOPE',
+      reason_code: 'CURRENCY_MISMATCH', allowed_currency_codes: ['CNY'],
+    } });
+  });
+  await page.goto('/finance2/ar');
+  const lookup = page.getByRole('region', { name: '按交付单号办理' });
+  const input = lookup.getByRole('textbox', { name: '交付单号' });
+  await input.fill(id.toUpperCase());
+  await input.press('Enter');
+  await expect(lookup.getByText('SIGNED-677')).toBeVisible();
+  await expect(lookup.getByText(id, { exact: true })).toBeVisible();
+  await expect(lookup).toContainText('10.00 LAK');
+  await expect(lookup).toContainText('已过账 · 待财务核对');
+  await expect(lookup).toContainText('交付币种 LAK');
+  await expect(lookup).toContainText('试点支持币种 CNY');
+  await expect(lookup.getByRole('button', { name: '生成交付应收' })).toHaveCount(0);
+  expect(methods).toEqual(['GET']);
+});
+
+for (const mobile of [false, true]) {
+  test.describe('LAK delivery finance preview on ' + (mobile ? 'mobile' : 'desktop'), () => {
+    if (mobile) test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+    async function openDeliveryForm(page: Page) {
+      const heldId = '30000000-0000-4000-8000-000000000677';
+      await workspaceFixture(page);
+      await page.route('**/api/v3/farm/flock-lifecycle/held', route => route.fulfill({ json: { code: 200, data: [
+        { ...house, id: heldId, quantity: 500, position_code: 'PEN', held_id: heldId },
+      ] } }));
+      await page.route('**/api/v3/farm/flock-lifecycle/balances', route =>
+        route.fulfill({ json: { code: 200, data: [house] } }));
+      await page.route('**/api/crud/sys_dict?**', route => route.fulfill({ json: { code: 200, data: [
+        { dict_type: 'SYS_CURRENCY', dict_code: 'LAK', dict_label_zh: 'LAK', status: 'ACTIVE', sort_no: 1 },
+        { dict_type: 'SYS_CURRENCY', dict_code: 'CNY', dict_label_zh: 'CNY', status: 'ACTIVE', sort_no: 2 },
+      ] } }));
+      await page.route('**/api/lookup/customers**', route => route.fulfill({ json: { code: 200, data: [
+        { code: 'CUSTOMER', name: 'Fixture customer', status: 'ACTIVE' },
+      ] } }));
+      await page.route('**/api/lookup/users**', route => route.fulfill({ json: { code: 200, data: [
+        { username: 'fixture', real_name_zh: 'Fixture', status: 'ACTIVE' },
+      ] } }));
+      const base = mobile ? '/mobile/flock-lifecycle/held-deliveries' : '/breeding/flock-lifecycle/held-deliveries';
+      await page.goto(`${base}?kind=SELL_HELD&heldId=${heldId}`);
+      const form = mobile ? page.locator('section').filter({
+        has: page.getByRole('heading', { name: '办理待售鸡交付', exact: true }),
+      }).last() : page.getByRole('dialog');
+      await expect(form.getByRole('combobox', { name: '客户', exact: true })).toBeVisible();
+      return form;
+    }
+
+    test('saves the LAK delivery draft while finance marks it out of pilot scope', async ({ page }) => {
+      const previewQueries: string[] = [];
+      const writes: unknown[] = [];
+      const form = await openDeliveryForm(page);
+      await page.route('**/api/upload/contract', route => route.fulfill({
+        status: 201, json: { fileId: 'FILE-delivery-evidence' },
+      }));
+      await page.route('**/api/v3/farm/flock-lifecycle/documents', route => {
+        writes.push(route.request().postDataJSON());
+        return route.fulfill({ status: 201, json: { code: 201, data: { ...document, kind: 'SELL_HELD', status: 'DRAFT', version: 0 } } });
+      });
+      await page.route('**/api/v3/farm/flock-lifecycle/held/*/delivery-blockers?**', route => {
+        const url = new URL(route.request().url());
+        previewQueries.push(url.searchParams.get('currencyCode') ?? '');
+        return route.fulfill({ json: { code: 200, data: {
+          blocked: false, reason: null,
+          financePreview: { status: 'OUT_OF_SCOPE', reasonCode: 'CURRENCY_MISMATCH', allowedCurrencyCodes: ['CNY'] },
+        } } });
+      });
+      await form.getByLabel('币种').selectOption('LAK');
+      const preview = form.getByRole('region', { name: '财务试点预检' });
+      await expect(preview.getByRole('status').filter({ hasText: '交付可继续办理，请按原交付号交财务核对。' })).toBeVisible();
+      await expect(preview).toContainText('试点支持币种');
+      await expect(form.getByRole('status').filter({ hasText: '当前无休药阻断' })).toBeVisible();
+      await form.getByLabel(/实际羽数/).fill('5');
+      await form.getByRole('combobox', { name: '客户', exact: true }).selectOption('CUSTOMER');
+      await form.getByLabel(/单价/).fill('2');
+      await form.getByLabel(/客户签收回执/).fill('SIGNED-677');
+      await form.getByLabel(/接收确认人/).fill('Fixture receiver');
+      await form.getByLabel(/业务原因或交接说明/).fill('LAK pilot preview check');
+      await form.getByRole('combobox', { name: '责任人' }).selectOption('fixture');
+      await form.locator('input[type=file]').first().setInputFiles({
+        name: 'fixture.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n'),
+      });
+      const save = form.getByRole('button', { name: '保存草稿' });
+      await expect(save).toBeEnabled();
+      expect(previewQueries).toContain('LAK');
+      expect(writes).toHaveLength(0);
+      await save.click();
+      await expect(page).toHaveURL(new RegExp('doc=' + id));
+      expect(writes).toEqual([expect.objectContaining({
+        kind: 'SELL_HELD', currencyCode: 'LAK', quantity: 5, unitPrice: 2, customerCode: 'CUSTOMER',
+        salesRef: 'SIGNED-677', evidence: ['FILE-delivery-evidence'],
+      })]);
+    });
+
+    test('refreshes preview for CNY and discards a stale LAK response', async ({ page }) => {
+      let releaseLak!: () => void;
+      const lakHeld = new Promise<void>(resolve => { releaseLak = resolve; });
+      const requests: string[] = [];
+      const form = await openDeliveryForm(page);
+      await page.route('**/api/v3/farm/flock-lifecycle/held/*/delivery-blockers?**', async route => {
+        const currency = new URL(route.request().url()).searchParams.get('currencyCode') ?? '';
+        requests.push(currency);
+        if (currency === 'LAK') {
+          await lakHeld;
+          try {
+            return await route.fulfill({ json: { code: 200, data: {
+              blocked: false, reason: null,
+              financePreview: { status: 'OUT_OF_SCOPE', reasonCode: 'CURRENCY_MISMATCH', allowedCurrencyCodes: ['CNY'] },
+            } } });
+          } catch {
+            // The selected CNY scope aborts this superseded currency lookup.
+          }
+          return;
+        }
+        if (currency === 'CNY') return route.fulfill({ json: { code: 200, data: {
+          blocked: false, reason: null,
+          financePreview: { status: 'SUPPORTED', reasonCode: null, allowedCurrencyCodes: ['CNY'] },
+        } } });
+        return route.fulfill({ json: { code: 200, data: { blocked: false, reason: null,
+          financePreview: { status: 'OUT_OF_SCOPE', reasonCode: 'CURRENCY_MISMATCH', allowedCurrencyCodes: ['CNY'] } } } });
+      });
+      const currency = form.getByLabel('币种');
+      await currency.selectOption('LAK');
+      await expect.poll(() => requests).toContain('LAK');
+      await currency.selectOption('CNY');
+      const preview = form.getByRole('region', { name: '财务试点预检' });
+      await expect(preview.getByRole('status').filter({ hasText: '所选币种符合当前试点范围，凭已过账原单由财务核单。' })).toBeVisible();
+      releaseLak();
+      await expect(preview.getByRole('status').filter({ hasText: '所选币种符合当前试点范围，凭已过账原单由财务核单。' })).toBeVisible();
+      expect(requests).toContain('CNY');
+    });
+
+    test('reports a failed LAK preview and keeps the withdrawal result separate on retry', async ({ page }) => {
+      const form = await openDeliveryForm(page);
+      let retryReturnsWithdrawal = false;
+      await page.route('**/api/v3/farm/flock-lifecycle/held/*/delivery-blockers?**', route => {
+        if (!retryReturnsWithdrawal) return route.fulfill({ status: 503, json: { message: 'Preview temporarily unavailable' } });
+        return route.fulfill({ json: { code: 200, data: { blocked: true, reason: 'FLOCK_WITHDRAWAL_HOLD' } } });
+      });
+      await form.getByLabel('币种').selectOption('LAK');
+      const preview = form.getByRole('region', { name: '财务试点预检' });
+      await expect(preview).toContainText('暂不能确认应收资格');
+      await expect(form.getByRole('button', { name: '保存草稿' })).toBeEnabled();
+      retryReturnsWithdrawal = true;
+      await form.getByRole('status').filter({ hasText: '过账时复核疗程及休药期' }).getByRole('button').click();
+      await expect(form.getByRole('status').filter({ hasText: '疗程未结束或仍在休药期，请交兽医核对。' })).toBeVisible();
+      await expect(preview).toHaveCount(0);
+    });
+  });
+}
+
 for (const scenario of ['created', 'late read', 'lost response', 'filtered', 'failed reads', 'conflict readback'] as const) {
   test(`finance workbench reads the linked receivable after ${scenario}`, async ({ page }) => {
     const financeUser = { username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'], permissions: ['MENU_FIN2_AR:V,E'] };

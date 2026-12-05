@@ -16,6 +16,7 @@ import {
 import { assertHouseReadyForEntry } from './flock-house-turnaround';
 import { assertFlockTransferSource } from './flock-transfer-source';
 import { resolveHouseCapacity } from './house-capacity';
+import { readFlockArCompanyEligibility, flockArCompanyPolicies } from '../finance-v2/services/flock-ar-company-policy';
 
 export type FlockSearchInput = Record<string, unknown>;
 
@@ -581,12 +582,12 @@ export async function readFlockClosePreview(db: EntityManager, scope: OrgScope, 
   return {...result,createBlockers:[],postCheck};
 }
 
-export async function readFlockDeliveryBlockers(db: EntityManager, scope: OrgScope, id: string, date: unknown) {
+export async function readFlockDeliveryBlockers(db: EntityManager, scope: OrgScope, id: string, date: unknown, currencyCode?: string) {
   const day = flockBusinessDate(date);
   const params: unknown[] = [id];
   const originalScope = scopeWhere(scope, params, 'h.');
   const currentScope = scopeWhere(scope, params, 'c.');
-  const [held] = await db.query(`SELECT he.flock_no,EXISTS(SELECT 1 FROM brd_flock_balances b
+  const [held] = await db.query(`SELECT he.flock_no,he.company_code,EXISTS(SELECT 1 FROM brd_flock_balances b
     JOIN (${scopedHouses}) c ON c.house_code=b.house_code
     WHERE b.flock_no=he.flock_no AND b.company_code=he.company_code AND c.company_code=he.company_code
       AND b.farm_code=c.farm_code AND b.site_code=c.site_code
@@ -596,7 +597,14 @@ export async function readFlockDeliveryBlockers(db: EntityManager, scope: OrgSco
   if (!held) throw new NotFoundException('待售批次不存在或不可见');
   if (!held.current_in_scope) return {blocked:true,reason:'FLOCK_REQUIRED_HOUSE_SCOPE'};
   const [reason] = await checkedBlocker(() => assertNoHealthPending(db, held.flock_no, day, true), 'FLOCK_WITHDRAWAL_HOLD');
-  return {blocked:Boolean(reason),reason:reason??null};
+  const result = {blocked:Boolean(reason),reason:reason??null};
+  if (currencyCode === undefined) return result;
+  if (typeof currencyCode !== 'string' || !/^[A-Z]{3}$/.test(currencyCode)) throw new BadRequestException('币种代码格式无效');
+  if (result.blocked) return result;
+  const decision = await readFlockArCompanyEligibility(db, flockArCompanyPolicies, held.company_code, day,
+    currencyCode, 'preview');
+  return {...result,financePreview:{status:decision.reason ? 'OUT_OF_SCOPE' : 'SUPPORTED',reasonCode:decision.reason ?? null,
+    ...(decision.allowedCurrencyCodes ? {allowedCurrencyCodes:decision.allowedCurrencyCodes} : {})}};
 }
 
 export async function searchFlockOccupancies(db: EntityManager, scope: OrgScope, input: FlockSearchInput) {

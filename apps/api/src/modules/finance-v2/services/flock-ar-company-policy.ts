@@ -1,3 +1,5 @@
+import type { EntityManager } from 'typeorm';
+
 export interface FlockArCompanyPolicy {
   companyCode: string;
   functionalCurrency: string;
@@ -31,11 +33,13 @@ export const flockArCompanyPolicies: readonly FlockArCompanyPolicy[] | null = [
   },
 ];
 
-export function findFlockArCompanyPolicy(
+export async function readFlockArCompanyEligibility(
+  db: EntityManager,
   policies: readonly FlockArCompanyPolicy[] | null,
   companyCode: string,
   businessDate: string,
   currencyCode: string,
+  mode: 'preview' | 'finance',
 ) {
   if (policies === null) return { reason: 'READ_ONLY_PHASE' } as const;
   const matches = policies.filter(policy => policy.companyCode === companyCode
@@ -46,6 +50,20 @@ export function findFlockArCompanyPolicy(
   const policy = matches[0];
   if (!policy.enabled) return { reason: 'POLICY_DISABLED' } as const;
   if (!policy.directSale) return { reason: 'MODE_UNVERIFIED' } as const;
-  if (policy.functionalCurrency !== currencyCode) return { reason: 'CURRENCY_MISMATCH' } as const;
-  return { policy } as const;
+
+  const [runtime] = await db.query(`SELECT EXISTS(SELECT 1 FROM sys_organizations
+      WHERE org_code=$1 AND org_type='COMPANY' AND status='ACTIVE') AS company_active,
+    EXISTS(SELECT 1 FROM sys_dict WHERE dict_type='SYS_CURRENCY' AND dict_code=$2 AND status='ACTIVE') AS policy_currency_active,
+    EXISTS(SELECT 1 FROM sys_dict WHERE dict_type='SYS_CURRENCY' AND dict_code=$3 AND status='ACTIVE') AS requested_currency_active`,
+    [companyCode, policy.functionalCurrency, currencyCode]);
+  const allowedCurrencyCodes = runtime.company_active && runtime.policy_currency_active
+    ? [policy.functionalCurrency] : undefined;
+  const currencyMismatch = policy.functionalCurrency !== currencyCode;
+  // Finance lookup and creation preserve the existing mismatch reason for posted deliveries.
+  if (mode === 'finance' && currencyMismatch) return { reason: 'CURRENCY_MISMATCH', allowedCurrencyCodes } as const;
+  if (!runtime.company_active) return { reason: 'POLICY_MISSING' } as const;
+  if (!runtime.requested_currency_active || !runtime.policy_currency_active) {
+    return { reason: mode === 'preview' ? 'CURRENCY_INACTIVE' : 'POLICY_MISSING', allowedCurrencyCodes } as const;
+  }
+  return { reason: currencyMismatch ? 'CURRENCY_MISMATCH' : null, allowedCurrencyCodes } as const;
 }

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import request from '@/lib/api-client';
-import { flockSettlementReasonLabel } from './flock-settlement-labels';
+import FlockSettlementRestriction from './FlockSettlementRestriction';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { usePermission } from '@/hooks/usePermission';
 import { ConfirmDialogV2, StatusBadge } from '@/components/design-system';
@@ -16,7 +16,8 @@ type FinanceSummary = {
   outstanding_amount?: string;
   collection_status: string;
   creation_status?: 'READY' | 'EXISTING' | 'REVIEW_REQUIRED' | 'OUT_OF_SCOPE';
-  reason_code?: string;
+  reason_code?: string | null;
+  allowed_currency_codes?: string[];
 };
 
 export default function FlockSettlementFinance({ documentId }: { documentId: string }) {
@@ -69,7 +70,7 @@ function FinanceSummaryPanel({ documentId, editable }: { documentId: string; edi
       setRevision(value=>value+1);
     }}>{t('flockForm.reload')}</button></p>}
     {!summary && !error && <p role="status">{t('flockForm.loading')}</p>}
-    {summary && <p>
+    {summary && summary.reason_code !== 'CURRENCY_MISMATCH' && <p>
       <StatusBadge status={summary.collection_status} label={label(summary.collection_status)} />
       {summary.invoice_id && <> · {t('flockCash.received')} {summary.received_amount} {summary.currency_code}
         {' · '}{t('flockCash.outstanding')} {summary.outstanding_amount} {summary.currency_code}</>}
@@ -77,9 +78,8 @@ function FinanceSummaryPanel({ documentId, editable }: { documentId: string; edi
     {summary?.invoice_id && <Link href={{pathname:'/finance2/ar',query:{invoiceId:summary.invoice_id}}}>{summary.ar_no}</Link>}
     {canIssue && <button type="button" onClick={() => setConfirm(true)}>{t('flockCash.create')}</button>}
     {summary?.creation_status === 'REVIEW_REQUIRED' && <p role="status">{t('flockCash.REVIEW_REQUIRED')}</p>}
-    {summary?.creation_status === 'OUT_OF_SCOPE' && summary.reason_code !== 'READ_ONLY_PHASE' && <p role="status">
-      {t(flockSettlementReasonLabel(summary.reason_code))}
-    </p>}
+    {summary?.creation_status === 'OUT_OF_SCOPE' && summary.reason_code !== 'READ_ONLY_PHASE' && <FlockSettlementRestriction
+      reason={summary.reason_code} currency={summary.currency_code} allowedCurrencies={summary.allowed_currency_codes} />}
     <ConfirmDialogV2 open={confirm && canIssue} title={t('flockCash.create')} message={<>
       <p>{t('flockCash.createExplanation')}</p>{error && <p role="alert">{translateLiteral(error)}</p>}
     </>} onConfirm={() => void create()} onCancel={() => { setConfirm(false); setError(''); }} loading={busy} />

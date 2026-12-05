@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowLeft, ClipboardCheck } from "lucide-react";
-import { FlockLifecycleFields, type FlockLifecycleInput } from "./FlockLifecycleFields";
+import { FlockLifecycleFields, type FinancePreview, type FlockLifecycleInput } from "./FlockLifecycleFields";
 import {
   clearFlockCreate, createPendingFlockCreate, flockBusinessToday, flockDay, flockDifferenceKinds, flockEvidenceKinds, flockFormActor, flockFormIdentity,
   flockFormParams, flockInteger, flockEntryHint, flockLifecycleEndpoint as endpoint, flockCountKinds, flockReverseKinds,
@@ -236,8 +236,8 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
     ? { ...emptyInput, finalProductionStatus: context.finalProductionStatus ?? emptyInput.finalProductionStatus }
     : originalInput(chosenReport));
   const closeChecks = useClosePreview(kind === "CLOSE" ? str(occupancy?.occupancy_id) : "", day, input.finalProductionStatus);
-  const delivery = useResource<{ blocked: boolean; reason: string | null }>(kind === "SELL_HELD" && heldRow && day
-    ? endpoint + "/held/" + encodeURIComponent(selection.heldId) + "/delivery-blockers?" + flockFormParams({ businessDate: day }) : "");
+  const delivery = useResource<{ blocked: boolean; reason: string | null; financePreview?: FinancePreview }>(kind === "SELL_HELD" && heldRow && day
+    ? endpoint + "/held/" + encodeURIComponent(selection.heldId) + "/delivery-blockers?" + flockFormParams({ businessDate: day, currencyCode: input.currencyCode }) : "");
   const dirty = Boolean(edited);
   const locked = Boolean(pending || busy);
   const target = houses.data?.find(row => row.house_code === input.targetHouseCode);
@@ -655,7 +655,8 @@ function FlockTask({ kind, context, mobile, owner, onClose, onSaved }: Props & {
             <FlockLifecycleFields kind={kind} value={input} edit={edit}
               setSourceKind={value => setEdited({ ...input, sourceKind: value, sourceCode: "", sourceFarmCode: "", sourceReceipt: "" })}
               originalReport={chosenReport} transferTargets={targets} originalHeldId={str(originalEvent?.held_id)}
-              companyCode={str(heldRow?.company_code ?? house?.company_code ?? '')} />
+              companyCode={str(heldRow?.company_code ?? house?.company_code ?? '')}
+              financePreview={{ loading: delivery.loading, blocked: delivery.data?.blocked ?? false, value: delivery.data?.financePreview }} />
             {house && <fieldset className={css.fieldset} disabled={locked}>
               <legend>{t("flockForm.evidence")}{requireEvidence ? " *" : ""}</legend>
               <AttachmentUploader key={[houseCode, day, flockNo, str(chosenReport?.id), selection.heldId, selection.documentId].join("|")}
