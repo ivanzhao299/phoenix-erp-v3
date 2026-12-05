@@ -28,7 +28,7 @@ import { assertFlockFxEventOrder, canUseFlockFx, findFlockFxQuote, flockFxPostin
  *
  * 核心约束：
  *   - 总分摊金额 ≤ 收款金额
- *   - 每条 AR 分摊 ≤ AR 当前余额
+ *   - 每张 AR 的累计分摊 ≤ AR 当前余额
  *   - confirm() 全程事务（QueryRunner）
  *   - CONFIRMED 收款不可取消（Phase 3 再支持冲销）
  *   - balance_amount_original DDL CHECK >= 0 双重兜底
@@ -372,6 +372,7 @@ export class ArReceiptsService {
         const [locked] = await qr.query('SELECT status FROM fin_ar_receipts WHERE id=$1 FOR UPDATE', [receiptId]);
         if (locked?.status !== 'DRAFT') throw new ConflictException('收款单状态已变化，请重新读取');
       }
+      const allocatedByInvoice = new Map<string, number>();
       // a. 逐条校验 AR 余额（行锁）
       for (const alloc of allocations) {
         const arRows = await qr.query(
@@ -417,12 +418,21 @@ export class ArReceiptsService {
           }
         }
 
-        if (Number(alloc.allocatedAmountOriginal) > Number(ar.balance_amount_original) + 0.005) {
+        if (ar.company_code !== rec.company_code) throw new BadRequestException('收款与应收必须属于同一公司');
+        if (ar.currency_code !== rec.currency_code) throw new BadRequestException('收款与应收必须使用同一原币');
+        if (ar.customer_code?.trim() && rec.customer_code?.trim() && ar.customer_code !== rec.customer_code) {
+          throw new BadRequestException('收款与应收客户不一致');
+        }
+
+        const invoiceId = String(ar.id);
+        const allocated = (allocatedByInvoice.get(invoiceId) ?? 0) + Number(alloc.allocatedAmountOriginal);
+        if (allocated > Number(ar.balance_amount_original) + 0.005) {
           throw new BadRequestException(
             `AR ${ar.ar_no} 余额 ${ar.balance_amount_original}，` +
-            `本次分摊 ${alloc.allocatedAmountOriginal} 超额`,
+            `本次累计分摊 ${allocated} 超额`,
           );
         }
+        allocatedByInvoice.set(invoiceId, allocated);
       }
 
       if (dedicated && !flockReceipt) throw new BadRequestException('交付收款只能核销指定应收');
@@ -508,7 +518,7 @@ export class ArReceiptsService {
         if (acc.company_code !== rec.company_code) {
           throw new ForbiddenException(`资金账户 ${acc.account_code} 不属于收款公司 ${rec.company_code}`);
         }
-        if (flockReceipt && acc.currency_code!==rec.currency_code) throw new BadRequestException('资金账户必须与鸡群收款同币种');
+        if (acc.currency_code !== rec.currency_code) throw new BadRequestException('资金账户必须与收款同币种');
         if (acc.status !== 'ACTIVE') {
           throw new BadRequestException(`资金账户状态 ${acc.status}，不允许入账`);
         }

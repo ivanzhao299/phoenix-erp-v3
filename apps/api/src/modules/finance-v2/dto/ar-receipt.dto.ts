@@ -9,7 +9,7 @@ export class ArReceiptAllocationDto {
   arInvoiceId: string;
 
   /** 本次分摊金额（原币，必须 > 0，不可超过 AR 余额） */
-  @IsNumber() @Min(0.01)
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01)
   @Type(() => Number)
   allocatedAmountOriginal: number;
 }
