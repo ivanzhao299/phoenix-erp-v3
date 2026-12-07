@@ -26,6 +26,8 @@ import { resolvePermissions } from '../../../auth/permissions-resolver';
 import { hydrateMenuRegistry } from '../../../common/guards/menu-registry.service';
 import { PermissionsService } from '../../permissions/permissions.service';
 import { PermissionsController } from '../../permissions/permissions.controller';
+import { verifyFarmManagerRoleScope } from '../../../../test/fixtures/egg-source-role-scope';
+import { PermissionSetsController } from '../../permission-sets/permission-sets.controller';
 import { PermissionSetsService } from '../../permission-sets/permission-sets.service';
 import { SysRoleConflictEntity } from '../../permissions/entities/sys-role-conflict.entity';
 import { OrgOwnershipService } from '../../org/services/org-ownership.service';
@@ -339,8 +341,9 @@ suite.each([false,true])('egg source change workspace on PostgreSQL (verificatio
     const permsMenu='MENU_MD_EGG_SOURCE';
     const testApp=(await Test.createTestingModule({imports:[ClsModule.forRoot({global:true,middleware:{mount:true}}),
       ThrottlerModule.forRoot([{name:'login',ttl:900000,limit:30}])],
-      controllers:[EggSourceChangeController,MenuAdminController,PermissionsController,AuthController,UsersBffController,SystemUsersController],providers:[
+      controllers:[EggSourceChangeController,MenuAdminController,PermissionsController,PermissionSetsController,AuthController,UsersBffController,SystemUsersController],providers:[
         {provide:PermissionsService,useValue:rolePermissions},
+        {provide:PermissionSetsService,useValue:sets},
         {provide:AuthService,useValue:new AuthService(db.manager as never)},
         {provide:getEntityManagerToken(),useValue:db.manager},
         {provide:JwtStrategy,useValue:new JwtStrategy(new ConfigService({JWT_SECRET:secret}),db.manager)},
@@ -741,6 +744,7 @@ suite.each([false,true])('egg source change workspace on PostgreSQL (verificatio
       await db.query("UPDATE sys_organizations SET company_code='COMP-B' WHERE org_code=$1",[site]);
       expect((await probe().expect(200)).body.data).toMatchObject({actions:[],diagnostics:['SITE_COMPANY_CONFLICT']});
       await db.query("UPDATE sys_organizations SET company_code=NULL WHERE org_code=$1",[site]);
+      await verifyFarmManagerRoleScope({db,http,admin,password,passwordHash,future});
       await db.query("INSERT INTO brd_houses(house_code,farm_code,status,house_type) VALUES ('HOUSE-V1-REPLAY','FARM-A','ACTIVE','LAYER')");
       const replay={...input(),houseCode:'HOUSE-V1-REPLAY',actionKey:randomUUID()};
       const prior=(await postDraft(admin,replay).expect(201)).body.data;

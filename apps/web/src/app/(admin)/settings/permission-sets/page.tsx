@@ -249,7 +249,7 @@ export default function PermissionSetsPage() {
                 {group.menus.map(menu => {
                   const set = perms[menu.menu_code] || new Set<string>();
                   if (menu.menu_code===EGG_SOURCE_MENU) return showDrawer ? <EggSourceOrganizationGrants
-                    key={menu.menu_code} subject="set" code={editCode || undefined} name={menu.menu_name_zh}
+                    key={JSON.stringify([menu.menu_code,boundRoles,boundUsers])} subject="set" code={editCode || undefined} name={menu.menu_name_zh}
                     onSaved={configured=>{if (editCode) setV2ByCode(old=>({...old,[editCode]:configured}));void loadAll();}}
                     legacy={<LegacySourceGrantSummary actions={set} warehouse={eggWarehouse}/>}/> : null;
                   return <div key={menu.menu_code} style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 8, alignItems: "center", padding: "4px 8px", borderRadius: 4, background: set.size > 0 ? `${group.domain_color}10` : "transparent" }}>
