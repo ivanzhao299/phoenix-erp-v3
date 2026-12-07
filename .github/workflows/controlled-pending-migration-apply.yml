@@ -521,7 +521,7 @@ jobs:
               test "$AUDIT_SCOPE" = dongpeng-1207 || { echo 'MIGRATION_APPLY=HOLD_DONGPENG_SCOPE_REQUIRED'; exit 1; }
             fi
             if [ "$AUDIT_SCOPE" = dongpeng-1207 ]; then
-              test -z "$RECOVERY_APPLY_RUN" && test -z "$RECOVERY_INSPECTION_RUN" \
+              test -z "$RECOVERY_APPLY_RUN" \
                 && test "$MIGRATION_PATHS" = 'apps/api/src/database/migrations/1796644800000-DongpengTestBaselineInventory.ts ' \
                 && test "$PENDING_CLASSES" = ' 1796644800000-DongpengTestBaselineInventory' \
                 || { echo 'MIGRATION_APPLY=HOLD_DONGPENG_MIGRATION_SET'; exit 1; }

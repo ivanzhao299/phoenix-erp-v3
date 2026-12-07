@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { ledgerBeforeApply, unit, verifyFacts, verifySource } from './dongpeng-test-baseline-schema-release.mjs';
 
@@ -34,6 +36,25 @@ function candidate(unexpectedMigration = false) {
 test('source binds the recovery PR to one unchanged migration and its reviewed audit', () => {
   assert.equal(verifySource(target, candidate()).servingRevision, serving);
   assert.throws(() => verifySource(target, candidate(true)), /REVIEWED_MIGRATION_OR_AUDIT/);
+});
+
+test('the remote migration guard accepts a reviewed inspection receipt and forbids recovery', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/controlled-pending-migration-apply.yml', import.meta.url), 'utf8');
+  const guard = workflow.match(/^            if \[ "\$AUDIT_SCOPE" = dongpeng-1207 \]; then\n(?:(?!^            fi\b)[\s\S])*?HOLD_DONGPENG_MIGRATION_SET[^\n]*\n            fi/m)?.[0];
+  assert.ok(guard, 'Dongpeng remote migration set guard is present');
+  const runGuard = (recoveryRun, paths) => spawnSync('bash', ['-eu', '-c', guard], {
+    env: {
+      AUDIT_SCOPE: 'dongpeng-1207',
+      RECOVERY_APPLY_RUN: recoveryRun,
+      RECOVERY_INSPECTION_RUN: '12345-1',
+      MIGRATION_PATHS: paths,
+      PENDING_CLASSES: ' ' + unit,
+    },
+    encoding: 'utf8',
+  });
+  assert.equal(runGuard('', migration + ' ').status, 0);
+  assert.match(runGuard('12346-1', migration + ' ').stdout, /HOLD_DONGPENG_MIGRATION_SET/);
+  assert.match(runGuard('', migration + ' additional.ts ').stdout, /HOLD_DONGPENG_MIGRATION_SET/);
 });
 
 test('ledger must contain exactly one newly applied exact migration', () => {
