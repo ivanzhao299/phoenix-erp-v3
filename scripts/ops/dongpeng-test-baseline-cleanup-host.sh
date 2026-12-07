@@ -62,7 +62,7 @@ run_case() {
 if [ "$OPERATION" = apply ]; then
   BACKUP_PARENT=/data/backups/opt/phoenix-erp-backups
   BACKUP_RUN="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-  BACKUP_DIR="$BACKUP_PARENT/dongpeng-test-baseline-cleanup-$BACKUP_RUN"
+  BACKUP_DIR="$BACKUP_PARENT/egg-test-case-correction-$BACKUP_RUN"
   BACKUP_FILE="$BACKUP_DIR/phoenix_erp_pre_${TARGET_SHA:0:12}.dump"
 
   node --input-type=module - "$BACKUP_PARENT" <<'JS' >/dev/null || fail BACKUP_PARENT
