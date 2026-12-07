@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { archiveEvidence, physicalPins, physicalParent, volumeUuid } from './vet-1124-backup-volume.mjs';
 const run = physicalParent + '/pending-migration-123-1';
@@ -23,7 +24,7 @@ function fixture() {
     mountedVolume:()=>f.uuid+'  259:1',
     mountInfo:()=>f.missing?[root]:f.nested?[root,data,{...data,id:'3',target:run+'/mounted'}]:[root,data],
   };
-  return {f, check:()=>physicalPins(run,options)};
+  return {f, check:(directory=run)=>physicalPins(directory,options)};
 }
 test('approved physical root has an exact data mount, block identity, protected ancestry and fixed alias',()=>{
   const {check}=fixture();
@@ -33,6 +34,17 @@ test('approved physical root has an exact data mount, block identity, protected 
     const {f,check}=fixture();Object.assign(f,changed);assert.throws(check,/BACKUP_PATH_HOLD/);
   }
   assert.throws(()=>physicalPins(physicalParent+'/another-path'),/NAMESPACE/);
+});
+
+test('the Dongpeng cleanup host uses an accepted case correction backup directory',()=>{
+  const host = fs.readFileSync(new URL('./dongpeng-test-baseline-cleanup-host.sh',import.meta.url),'utf8');
+  const assignment = host.match(/^  (BACKUP_DIR="[^"]+")$/m)?.[1];
+  assert.ok(assignment);
+  const directory = execFileSync('bash',['-eu','-c',assignment+'\nprintf "%s" "$BACKUP_DIR"'],{
+    encoding:'utf8',env:{BACKUP_PARENT:physicalParent,BACKUP_RUN:'123-1'},
+  });
+  const {check} = fixture();
+  assert.equal(check(directory).chain.at(-1).name,directory);
 });
 
 test('the receipt hashes the opened archive and rejects a changed or linked file', t=>{
