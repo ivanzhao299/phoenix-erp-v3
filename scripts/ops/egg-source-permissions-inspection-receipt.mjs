@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const pendingByScope = {
+  'dongpeng-1207': /^1796644800000-DongpengTestBaselineInventory$/,
   'flock-ar-fx-1205': /^1796475600000-FlockArFxPilot$/,
   'feed-ledger-1202': /^1796131000000-FarmFeedCutoverControl 1796131100000-FeedOutboundSnapshots 1796131200000-RetireLegacyFarmFeedLedger$/,
   'egg-inventory-daily-1202': /^1796130000000-EggInventoryDaily$/,

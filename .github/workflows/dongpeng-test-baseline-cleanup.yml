@@ -7,13 +7,13 @@ on:
         description: Reviewed operation
         required: true
         type: choice
-        options: [schema-inspect, schema-apply, inspect, apply, verify]
+        options: [inspect, apply, verify]
       expected_main_sha:
         description: Exact reviewed main and deployed API image revision
         required: true
         type: string
       approved_snapshot_sha256:
-        description: Snapshot SHA-256 from the matching inspect phase, required for either apply phase
+        description: Snapshot SHA-256 from the data inspect phase, required for apply
         required: false
         type: string
       case_confirmation:
@@ -49,14 +49,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA"
           test "$CASE_CONFIRMATION" = DONGPENG-TEST-BASELINE-20261207
-          case "$OPERATION" in schema-inspect|schema-apply|inspect|apply|verify) ;; *) exit 2 ;; esac
-          if [[ "$OPERATION" == apply || "$OPERATION" == schema-apply ]]; then
+          case "$OPERATION" in inspect|apply|verify) ;; *) exit 2 ;; esac
+          if [ "$OPERATION" = apply ]; then
             [[ "$APPROVED_SNAPSHOT" =~ ^[a-f0-9]{64}$ ]]
           else
             test -z "$APPROVED_SNAPSHOT"
           fi
-      - name: Require official main CI for either apply phase
-        if: inputs.operation == 'schema-apply' || inputs.operation == 'apply'
+      - name: Require official main CI for apply
+        if: inputs.operation == 'apply'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

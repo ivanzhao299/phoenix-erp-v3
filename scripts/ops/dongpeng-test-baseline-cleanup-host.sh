@@ -7,7 +7,7 @@ fail() {
   exit 2
 }
 
-[[ "${OPERATION:-}" =~ ^(schema-inspect|schema-apply|inspect|apply|verify)$ ]] || fail OPERATION
+[[ "${OPERATION:-}" =~ ^(inspect|apply|verify)$ ]] || fail OPERATION
 [[ "${TARGET_SHA:-}" =~ ^[a-f0-9]{40}$ ]] || fail TARGET_SHA
 [[ "${EXPECTED_MAIN_SHA:-}" == "$TARGET_SHA" ]] || fail MAIN_BINDING
 [[ "${CASE_CONFIRMATION:-}" == DONGPENG-TEST-BASELINE-20261207 ]] || fail CASE_CONFIRMATION
@@ -15,7 +15,7 @@ fail() {
 [[ "${CASE_ACTION_REF:-}" =~ ^https://github\.com/ivanzhao299/phoenix-erp-v3/actions/runs/[1-9][0-9]*$ ]] || fail CASE_ACTION_REF
 [[ "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]*$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]*$ ]] || fail RUN_ID
 [[ "$CASE_ACTION_REF" == "https://github.com/ivanzhao299/phoenix-erp-v3/actions/runs/$GITHUB_RUN_ID" ]] || fail RUN_BINDING
-if [[ "$OPERATION" == apply || "$OPERATION" == schema-apply ]]; then
+if [ "$OPERATION" = apply ]; then
   [[ "${APPROVED_SNAPSHOT:-}" =~ ^[a-f0-9]{64}$ ]] || fail SNAPSHOT_BINDING
 else
   [ -z "${APPROVED_SNAPSHOT:-}" ] || fail UNEXPECTED_SNAPSHOT
@@ -47,7 +47,7 @@ docker exec "$db" pg_isready -h 127.0.0.1 -U "$(docker exec "$db" sh -c 'printf 
 run_case() {
   local action="$1"
   local snapshot='' backup=''
-  if [[ "$action" == apply || "$action" == schema-apply ]]; then
+  if [ "$action" = apply ]; then
     snapshot="$APPROVED_SNAPSHOT"
     backup="$backup_sha256"
   fi
@@ -59,7 +59,7 @@ run_case() {
     --workdir /app "$api" node dist/scripts/dongpeng-test-baseline-cleanup.js "$action"
 }
 
-if [[ "$OPERATION" == apply || "$OPERATION" == schema-apply ]]; then
+if [ "$OPERATION" = apply ]; then
   BACKUP_PARENT=/data/backups/opt/phoenix-erp-backups
   BACKUP_RUN="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
   BACKUP_DIR="$BACKUP_PARENT/dongpeng-test-baseline-cleanup-$BACKUP_RUN"
@@ -122,12 +122,8 @@ JS
 fi
 
 case "$OPERATION" in
-  schema-inspect|inspect)
-    run_case "$OPERATION"
-    ;;
-  schema-apply)
-    run_case schema-apply
-    run_case schema-inspect
+  inspect)
+    run_case inspect
     ;;
   apply)
     run_case apply
