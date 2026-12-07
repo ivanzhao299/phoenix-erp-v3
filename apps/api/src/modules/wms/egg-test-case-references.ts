@@ -61,19 +61,28 @@ const references = [
 ] as const;
 
 const tables = [...new Set(references.map(([table]) => table))].sort();
-const batchNos = EGG_TEST_CASE.batches.map(batch => batch.batchNo);
 const sqlIdentifier = (identifier: string) => `"${identifier}"`;
 
 /** Serialize references against inserts and updates for the short case transaction. */
-export async function lockEggTestCaseReferences(manager: EntityManager): Promise<void> {
+export async function lockEggTestCaseReferences(manager: EntityManager, additionalTables: readonly string[] = []): Promise<void> {
   const names = [...tables, 'inv_batches', 'inv_ledger', 'sys_audit_log',
     'brd_egg_temp_origins', 'brd_daily_logs', 'brd_flock_occupancies',
-    'brd_medication_records', 'inv_flock_source_links'].filter((name, index, all) => all.indexOf(name) === index);
+    'brd_medication_records', 'inv_flock_source_links', ...additionalTables].filter((name, index, all) => all.indexOf(name) === index);
+  if (names.some(name => !/^[a-z][a-z0-9_]*$/.test(name))) throw new Error('EGG_TEST_CASE_REFERENCE_TABLE');
   await manager.query(`LOCK TABLE ${names.sort().map(sqlIdentifier).join(', ')} IN SHARE ROW EXCLUSIVE MODE NOWAIT`);
 }
 
 /** Match the active paths covered by production preflight. Missing schema stops apply. */
-export async function assertEggTestCaseReferencesClear(manager: EntityManager): Promise<void> {
+export async function assertEggTestCaseReferencesClear(manager: EntityManager, scope: {
+  batchNos: readonly string[];
+  correctionReference: string;
+  reviewedOutbound?: string;
+} = {
+  batchNos: EGG_TEST_CASE.batches.map(batch => batch.batchNo),
+  correctionReference: EGG_TEST_CASE.reference,
+  reviewedOutbound: EGG_TEST_CASE.outboundNo,
+}): Promise<void> {
+  const { batchNos, correctionReference, reviewedOutbound } = scope;
   const columns = await manager.query(
     `SELECT c.relname AS relation, a.attname AS column FROM pg_class c
       JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
@@ -87,7 +96,7 @@ export async function assertEggTestCaseReferencesClear(manager: EntityManager): 
       UNION SELECT ref_no FROM inv_ledger WHERE btrim(batch_no)=ANY($1) AND change_type='TEMP_PRODUCTION_INBOUND'
     ) keys WHERE nullif(btrim(key),'') IS NOT NULL) AS keys,
     ARRAY(SELECT id::text FROM inv_ledger WHERE btrim(batch_no)=ANY($1) AND ref_no IS DISTINCT FROM $2) AS ids`,
-    [batchNos, EGG_TEST_CASE.reference],
+    [batchNos, correctionReference],
   ) as Array<{ keys: string[]; ids: string[] }>;
 
   for (const [table, column, mode] of references) {
@@ -129,8 +138,8 @@ export async function assertEggTestCaseReferencesClear(manager: EntityManager): 
           WHERE d.id=r.draft_id)`;
         break;
       default:
-        if (table==='wms_outbound') {
-          args.push(EGG_TEST_CASE.outboundNo);
+        if (table==='wms_outbound' && reviewedOutbound) {
+          args.push(reviewedOutbound);
           where += ' AND r.outbound_no IS DISTINCT FROM $2';
         }
     }
