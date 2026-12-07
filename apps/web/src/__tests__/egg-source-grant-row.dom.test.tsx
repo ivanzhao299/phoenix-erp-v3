@@ -30,6 +30,8 @@ it.each(['role','set'] as const)('shows %s existing limits and supports standard
     expect(buttons.map(button=>button.textContent)).toEqual(['V','C','E','D','A','X']);
     expect(buttons.filter(button=>button.disabled).map(button=>button.textContent)).toEqual(['D','X']);
     expect(buttons[1].dataset.configured).toBe('true');
+    expect(host.querySelector('li')?.textContent).toContain(subject==='role'?'eggSources.grantRoleDirect':'eggSources.grantSetDirect');
+    expect(host.querySelector('li')?.textContent).toContain('H1 · V / C');
     const legacy=host.querySelector('details');
     expect(legacy?.open).toBe(false);
     await act(async()=>buttons[1].click());
@@ -44,6 +46,38 @@ it.each(['role','set'] as const)('shows %s existing limits and supports standard
   } finally {
     await act(async()=>root.unmount());
     host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('distinguishes an inactive direct company scope from inherited account actions, including while editing',async()=>{
+  vi.stubGlobal('React',React);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);
+  request.mockReset();
+  request.mockResolvedValue({data:{
+    rows:[{scope_type:'COMPANY',scope_code:'COMP-LAO-XINGCHI',actions:['V','C','E','A']}],
+    standard:{actions:[],revision:'2'},actions:['V','C','E','A'],standardDigest:'dependencies',
+    inherited:[{scope_type:'OWNER',scope_code:null,actions:['C','E','V'],set_code:'PSET_EGG_FARM_APPLY',
+      set_name_zh:'养殖场长 · 蛋品来源'}],
+  }});
+  const host=document.createElement('div');
+  const root=createRoot(host);
+  try {
+    await act(async()=>root.render(<EggSourceOrganizationGrants subject="role" code="ROLE_FARM_MGR" name="蛋品来源档案"/>));
+    const [direct,inherited]=host.querySelectorAll('li');
+    expect(direct.textContent).toContain('eggSources.grantRoleDirect');
+    expect(direct.textContent).toContain('COMP-LAO-XINGCHI');
+    expect(direct.textContent).toContain('eggSources.grantRetainedInactive');
+    expect(inherited.textContent).toContain('养殖场长 · 蛋品来源 (PSET_EGG_FARM_APPLY)');
+    expect(inherited.textContent).toContain('eggSources.standardGrantAccountScope · V / C / E');
+    expect(inherited.textContent).not.toContain('COMP-LAO-XINGCHI');
+    const edit=host.querySelector<HTMLButtonElement>('button[data-action="E"]')!;
+    expect(edit.getAttribute('aria-pressed')).toBe('false');
+    await act(async()=>edit.click());
+    expect(direct.textContent).toContain('eggSources.grantRetainedInactive → eggSources.standardGrantNext E');
+    expect(inherited.textContent).not.toContain('eggSources.standardGrantNext');
+  } finally {
+    await act(async()=>root.unmount());
     vi.unstubAllGlobals();
   }
 });

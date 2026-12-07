@@ -20,7 +20,7 @@ export function useSourceText() {
     const stamp = new Date(value);
     return Number.isFinite(stamp.getTime()) ? new Intl.DateTimeFormat(locale,{ dateStyle:'medium',timeStyle:'medium',timeZone:'Asia/Vientiane' }).format(stamp) : value;
   };
-  return { label,shell,status,option,time,crumb:[{label:t('md.center','主数据中心')},{label:label('title')}] };
+  return { label,lang:locale,shell,status,option,time,crumb:[{label:t('md.center','主数据中心')},{label:label('title')}] };
 }
 
 export function SourceCreationStatus({workspace,onRefresh}:{workspace:Workspace;onRefresh:()=>void}) {

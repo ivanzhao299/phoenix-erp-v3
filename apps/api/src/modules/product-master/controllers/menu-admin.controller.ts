@@ -396,7 +396,7 @@ export class MenuAdminController {
       await requireEggSourceAdministrator(m,req.user);
       const snapshot=await this.houseGrantSubject(m,subject,code);
       const {id,rows,digest,standard,actions}=snapshot;
-      const inherited=subject==='role' ? await m.query(`SELECT g.scope_type,g.scope_code,g.company_code,g.actions,s.set_code
+      const inherited=subject==='role' ? await m.query(`SELECT g.scope_type,g.scope_code,g.company_code,g.actions,s.set_code,s.set_name_zh,s.set_name_lo
         FROM sys_role_permission_set rs JOIN sys_permission_set s USING(set_id)
         JOIN md_egg_source_effective_grants g USING(set_id)
         WHERE rs.role_id=$1 ORDER BY s.set_code,g.scope_type,g.scope_code`,[id]) : [];

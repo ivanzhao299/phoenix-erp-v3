@@ -15,13 +15,13 @@ const scopes=['HOUSE','FARM','SITE','COMPANY'] as const;
 const actions=['V','C','E','D','A','X'] as const;
 type Scope=typeof scopes[number];
 type Action=typeof actions[number];
-type Grant={scope_type:Scope;scope_code:string;actions:Action[]};
+type Grant={scope_type:Scope;scope_code:string;company_code?:string;actions:Action[]};
 type StandardGrant={actions:Action[];revision:string};
 type GrantPreview={digest:string;accounts:number;houses:number;
   changes:Array<{username:string;companyCode:string;houseCode:string;before:Action[];after:Action[]}>};
 type SourceGrants={
   rows:Grant[];digest:string;standardDigest:string;actions:Action[];standard:StandardGrant|null;
-  inherited?:Array<{scope_type:Scope|'OWNER';scope_code:string|null;actions:Action[];set_code:string}>;
+  inherited?:Array<{scope_type:Scope|'OWNER';scope_code:string|null;company_code?:string|null;actions:Action[];set_code:string;set_name_zh?:string|null;set_name_lo?:string|null}>;
 };
 type Organization={code:string;name:string;companyCode:string};
 type Rollout={house_code:string;company_code:string;enabled:boolean;changed_at:string;revision:string;change_reason:string};
@@ -84,14 +84,14 @@ export function EggSourceOrganizationGrants({subject,code,name,legacy,onSaved}:{
     && !!code && !(subject==='role'&&code==='ROLE_ADMIN');
   const path=editable ? endpoint+'/egg-source-organization-grants/'+subject+'/'+encodeURIComponent(code!) : undefined;
   const standardPath=path?.replace('egg-source-organization-grants','egg-source-standard-grants');
-  return <GrantRow key={subject+'/'+code} name={name} path={path} standardPath={standardPath}
+  return <GrantRow key={subject+'/'+code} name={name} subject={subject} path={path} standardPath={standardPath}
     legacy={editable ? legacy : undefined} onSaved={onSaved}/>;
 }
 
-function GrantRow({path,standardPath,name,legacy,onSaved}:{
-  path?:string;standardPath?:string;name:string;legacy?:ReactNode;onSaved?:(configured:boolean)=>void;
+function GrantRow({path,standardPath,name,subject,legacy,onSaved}:{
+  path?:string;standardPath?:string;name:string;subject:'role'|'set';legacy?:ReactNode;onSaved?:(configured:boolean)=>void;
 }) {
-  const {label}=useSourceText();
+  const {label,lang}=useSourceText();
   const [open,setOpen]=useState(false);
   const [busy,setBusy]=useState(false);
   const [failed,setFailed]=useState(false);
@@ -106,7 +106,7 @@ function GrantRow({path,standardPath,name,legacy,onSaved}:{
     try {
       const result=await request<{data:SourceGrants}>(path,{silent:true,bindSession:true,cache:'no-store',signal});
       if (signal?.aborted) return;
-      if (!Array.isArray(result.data.actions)||typeof result.data.standardDigest!=='string') {
+      if (!Array.isArray(result.data.actions)||!Array.isArray(result.data.rows)||typeof result.data.standardDigest!=='string') {
         setFailed(true);
         return;
       }
@@ -129,6 +129,18 @@ function GrantRow({path,standardPath,name,legacy,onSaved}:{
   const keepLimits=!!data?.rows.length;
   const converting=keepLimits&&!data?.standard;
   const changed=draft.length!==current.length||draft.some(action=>!current.includes(action));
+  const directSource=label(subject==='role'?'grantRoleDirect':'grantSetDirect');
+  function scopeLabel(type:Scope|'OWNER',code:string|null,company?:string|null) {
+    const account=label('standardGrantAccountScope');
+    if (type==='OWNER') return account;
+    const scope=label('organization.'+type)+' '+code;
+    const boundary=company&&type!=='COMPANY' ? label('organization.COMPANY')+' '+company+' / '+scope : scope;
+    return account+' · '+label('grantLimitedTo')+' '+boundary;
+  }
+  const historicalActions=new Set(data?.rows.flatMap(row=>row.actions));
+  function actionsForRow(values:Action[],row:Grant) {
+    return values.filter(action=>row.actions.includes(action)||!historicalActions.has(action));
+  }
   async function previewChange() {
     if (!standardPath||!data||(!changed&&data.standard)) return;
     setBusy(true);setFailed(false);setPreview(null);
@@ -179,30 +191,34 @@ function GrantRow({path,standardPath,name,legacy,onSaved}:{
           onClick={()=>open?closeSettings():setOpen(true)} disabled={busy}>{label('standardGrantSettings')}</button>}
       </div>
     </div>
+    {path&&data&&!failed&&<div className={s.record}>
+      <strong>{label('grantSourcesAndScopes')}</strong>
+      <ul>
+        {keepLimits ? data.rows.map(row=>{
+          const savedActions=actionsForRow(current,row);
+          return <li key={row.scope_type+'/'+row.scope_code}>
+            {directSource} · {label('standardGrantRetained')} · {scopeLabel(row.scope_type,row.scope_code,row.company_code)}
+            {' · '}{savedActions.length?savedActions.join(' / '):label('grantRetainedInactive')}
+            {open&&changed&&<> → {label('standardGrantNext')} {actionsForRow(draft,row).join(' / ')||'—'}</>}
+          </li>;
+        }) : <li>{directSource} · {scopeLabel('OWNER',null)} · {current.join(' / ')||label('grantNoDirectActions')}
+          {open&&changed&&<> → {label('standardGrantNext')} {draft.join(' / ')||'—'}</>}
+        </li>}
+        {data.inherited?.map(row=>{
+          const displayName=lang==='lo' ? row.set_name_lo||row.set_name_zh : lang==='zh' ? row.set_name_zh : undefined;
+          return <li key={[row.set_code,row.scope_type,row.scope_code].join('/')}>
+            {label('inheritedGrants')} · {displayName ? displayName+' ('+row.set_code+')' : row.set_code}
+            {' · '}{scopeLabel(row.scope_type,row.scope_code,row.company_code)} · {actions.filter(action=>row.actions.includes(action)).join(' / ')}
+          </li>;
+        })}
+      </ul>
+    </div>}
     {open&&path&&<div className={s.stack} aria-busy={busy}>
       <p className={s.hint}>{label('standardGrantHelp')} {label('standardGrantIndependentSave')}</p>
       {failed&&<><p role="alert" className={s.error}>{label('writeControl.failed')}</p>
         <button type="button" style={secondaryActionButton} onClick={reloadGrant}>{label('writeControl.refresh')}</button></>}
       {saved&&<p role="status" className={s.notice}>{label('organizationGrantSaved')}</p>}
-      {!!data?.inherited?.length&&<div className={s.record}>
-        <strong>{label('inheritedGrants')}</strong>
-        <ul>{data.inherited.map((row,index)=><li key={row.set_code+'/'+row.scope_code+'/'+index}>
-          {row.set_code} · {row.scope_type==='OWNER'?label('standardGrantAccountScope'):label('organization.'+row.scope_type)+' '+row.scope_code} · {row.actions.join(' / ')}
-        </li>)}</ul>
-      </div>}
-      {keepLimits&&<div className={s.record}>
-        <strong>{label('standardGrantRetained')}</strong>
-        <ul>{data?.rows.map(row=>{
-          const forScope=(values:Action[])=>values.filter(action=>row.actions.includes(action)||
-            !data.rows.some(old=>old.actions.includes(action)));
-          return <li key={row.scope_type+'/'+row.scope_code}>
-            {label('organization.'+row.scope_type)} · {row.scope_code} · {label('standardGrantCurrent')} {forScope(current).join(' / ')||'—'}
-            {' → '}{label('standardGrantNext')} {forScope(draft).join(' / ')||'—'}
-          </li>;
-        })}</ul>
-      </div>}
       {data&&!failed&&<>
-        <p>{label('standardGrantCurrent')} {current.join(' / ')||'—'} · {label('standardGrantNext')} {draft.join(' / ')||'—'}</p>
         {converting&&<p className={s.hint}>{label('standardGrantEquivalent')}</p>}
         <button type="button" style={secondaryActionButton} disabled={busy||(!changed&&!!data.standard)}
           onClick={()=>void previewChange()}>{label('standardGrantPreview')}</button>
