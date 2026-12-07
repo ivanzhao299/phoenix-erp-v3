@@ -78,6 +78,12 @@ WITH targets AS (
     WHERE daily_log_id IN (103, 104)
   UNION ALL SELECT 'raw_collection_segment_for_daily', count(*) FROM production_raw_receipt_segments
     WHERE daily_log_id IN (103, 104)
+  UNION ALL SELECT 'veterinary_review_for_daily', count(*) FROM brd_egg_vet_reviews
+    WHERE daily_log_id IN (103, 104)
+  UNION ALL SELECT 'flock_source_link_for_daily', count(*) FROM inv_flock_source_links
+    WHERE daily_log_id IN (103, 104)
+  UNION ALL SELECT 'recorded_temp_origin', count(*) FROM brd_egg_temp_origins
+    WHERE batch_no IN (SELECT batch_no FROM targets)
   UNION ALL SELECT 'linked_finance_draft', count(*) FROM chanjet_voucher_drafts d
     WHERE btrim(d.source_biz_id) IN (SELECT key FROM source_keys UNION SELECT id::text FROM ledger)
       OR EXISTS (SELECT 1 FROM source_keys s WHERE position(s.key IN d.voucher_lines::text) > 0
@@ -90,7 +96,7 @@ WITH targets AS (
       AND b.collection_batch_ref = 'HOUSE-' || b.expected_house AND b.egg_date = DATE '2026-11-16'
       AND b.source_type = 'TEMP_PRODUCTION' AS matches_scope,
     (SELECT jsonb_agg(jsonb_build_object('id', l.id, 'kind', l.change_type, 'quantity', l.qty_change,
-      'ref', l.ref_no, 'cost', l.cost_change) ORDER BY l.id)
+      'ref', l.ref_no, 'unit', l.unit, 'cost', l.cost_change) ORDER BY l.id)
       FROM ledger l WHERE btrim(l.batch_no) = b.batch_no) AS ledger
   FROM batches b
 )
@@ -102,11 +108,14 @@ SELECT jsonb_build_object(
     ORDER BY house_code, effective_date, profile_code) FROM profiles),
   'v2', (SELECT jsonb_agg(to_jsonb(o) ORDER BY effective_date, id) FROM orders o),
   'daily', (SELECT jsonb_agg(jsonb_build_object('id', id, 'house', house_code, 'company', company_code,
+    'farm', farm_code, 'site', site_code, 'flock', flock_no,
     'day', log_date::text, 'eggs', eggs_produced, 'occupancy', occupancy_id) ORDER BY id) FROM daily),
   'inventory', (SELECT jsonb_agg(to_jsonb(i) ORDER BY batch_no) FROM inventory_rows i),
   'missingBatchNos', (SELECT coalesce(jsonb_agg(t.batch_no ORDER BY t.batch_no), '[]'::jsonb)
     FROM targets t LEFT JOIN batches b USING (batch_no) WHERE b.batch_no IS NULL),
   'downstream', (SELECT jsonb_object_agg(kind, quantity) FROM posting_footprint),
+  'recentMigrationLedger', (SELECT jsonb_agg(name ORDER BY timestamp DESC)
+    FROM (SELECT name, timestamp FROM migrations ORDER BY timestamp DESC LIMIT 8) recent),
   'otherStockInFarmWarehouse', (SELECT coalesce(jsonb_agg(jsonb_build_object('batch', b.batch_no,
     'houseRef', b.collection_batch_ref, 'quantity', b.qty) ORDER BY b.batch_no), '[]'::jsonb)
     FROM inv_batches b WHERE b.company_code = 'COMP-LAO-XINGCHI' AND b.warehouse_code = 'LPH_DP_EGG_FARM'
