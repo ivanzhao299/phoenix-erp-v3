@@ -97,20 +97,27 @@ export function verifyCatalog(catalog, source, applied) {
   if (canonicalDigest(catalog) !== canonicalDigest(expected)) hold('CATALOG');
 }
 
-function snapshot(source, applied) {
-  const history = ['fin_flock_ar_fx_quotes', 'fin_flock_ar_fx_periods'].map(table =>
-    `SELECT COALESCE(jsonb_agg(to_jsonb(f)-'control_purpose'-'request_key' ORDER BY id),'[]')::text FROM public.${table} f;`);
+export function snapshotSql(source, applied) {
+  const history = [
+    `SELECT COALESCE(jsonb_agg(to_jsonb(f)-'control_purpose'-'request_key' ORDER BY id),'[]')::text
+      FROM public.fin_flock_ar_fx_quotes f;`,
+    `SELECT COALESCE(jsonb_agg(to_jsonb(f)-'control_purpose'-'request_key' ORDER BY company_code,period_month,version),'[]')::text
+      FROM public.fin_flock_ar_fx_periods f;`,
+  ];
   const newTablesEmpty = !applied ? [] : source.companyRuntime ? [
     `SELECT NOT EXISTS (SELECT 1 FROM public.fin_flock_ar_currency_runtime_events)
       AND NOT EXISTS (SELECT 1 FROM public.fin_flock_ar_fx_quotes WHERE control_purpose<>'LEGACY_UNVERIFIED' OR request_key<>'')
       AND NOT EXISTS (SELECT 1 FROM public.fin_flock_ar_fx_periods WHERE control_purpose<>'LEGACY_UNVERIFIED' OR request_key<>'');`,
   ] : ['SELECT NOT EXISTS (SELECT 1 FROM public.fin_flock_ar_currency_policy_events);'];
-  const sql = ['BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;', 'SET LOCAL search_path=public;',
+  return ['BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;', 'SET LOCAL search_path=public;',
     "SET LOCAL statement_timeout='30s';", "SET LOCAL lock_timeout='3s';", LEDGER_SQL, catalogSql,
     ...history, ...newTablesEmpty, 'ROLLBACK;'].join('\n');
+}
+
+function snapshot(source, applied) {
   const rows = execFileSync('docker', ['exec', '-i', '-e', 'PGOPTIONS=-c default_transaction_read_only=on',
     'phoenix-v3-db', 'sh', '-c', 'exec psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'],
-  { input: sql, env: executionEnv(), encoding: 'utf8', timeout: 75000, maxBuffer: 20 * 1024 * 1024,
+  { input: snapshotSql(source, applied), env: executionEnv(), encoding: 'utf8', timeout: 75000, maxBuffer: 20 * 1024 * 1024,
     stdio: ['pipe', 'pipe', 'pipe'] }).trimEnd().split('\n');
   if (rows.length !== (applied ? 5 : 4) || (applied && rows[4] !== 't')) hold('SNAPSHOT');
   return { ledger: JSON.parse(rows[0]), catalog: JSON.parse(rows[1]), history: digest(rows.slice(2, 4).join('\n')) };

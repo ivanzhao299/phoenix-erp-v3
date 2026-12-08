@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseInspectionReceipt } from './egg-source-permissions-inspection-receipt.mjs';
-import { ledgerBeforeApply, verifyCatalog, verifyPaths, verifySource } from './flock-ar-company-schema-release.mjs';
+import { ledgerBeforeApply, snapshotSql, verifyCatalog, verifyPaths, verifySource } from './flock-ar-company-schema-release.mjs';
 
 const target = 'a'.repeat(40);
 const stageOneRelease = 'b'.repeat(40);
@@ -86,4 +86,13 @@ test('inspection artifacts only allow the two exact non-overlapping batches', ()
     assert.equal(parseInspectionReceipt(receipt(batch), target, '1-1', 'flock-ar-company-1208').target, target);
   }
   assert.throws(() => parseInspectionReceipt(receipt(units), target, '1-1', 'flock-ar-company-1208'), /PENDING_MIGRATION_FILES/);
+});
+
+test('orders FX history by each table primary key inside a read-only transaction', () => {
+  const source = verifySource(target, fixture(true));
+  const sql = snapshotSql(source, true);
+  assert.match(sql, /^BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;/);
+  assert.match(sql, /ORDER BY id\),'\[\]'\)::text\s+FROM public\.fin_flock_ar_fx_quotes/);
+  assert.match(sql, /ORDER BY company_code,period_month,version\),'\[\]'\)::text\s+FROM public\.fin_flock_ar_fx_periods/);
+  assert.match(sql, /ROLLBACK;$/);
 });
