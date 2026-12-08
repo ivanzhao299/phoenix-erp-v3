@@ -1204,8 +1204,8 @@ for (const device of ['desktop', 'mobile'] as const) {
       await lookup.getByRole('button', { name: '重新核对配置与原单' }).click();
       await expect(lookup.getByText(/2026-12-08 · 该日缺少已批准的 LAK→CNY 报价/)).toBeVisible();
       await expect(lookup.getByRole('button', { name: '查看应收' })).toHaveCount(0);
-      expect(requests).toEqual(['GET', 'GET', 'GET', 'GET']);
-      expect(controlDates.every(date => date === '2026-12-08')).toBe(true);
+      await expect.poll(() => requests).toEqual(['GET', 'GET', 'GET', 'GET']);
+      expect(controlDates).toEqual(['2026-12-08', '2026-12-08']);
     });
 
     test('requires a sourced daily quote confirmation and keeps lookup read-only', async ({ page }) => {
