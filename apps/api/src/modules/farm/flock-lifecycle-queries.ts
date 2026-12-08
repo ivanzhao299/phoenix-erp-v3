@@ -16,7 +16,7 @@ import {
 import { assertHouseReadyForEntry } from './flock-house-turnaround';
 import { assertFlockTransferSource } from './flock-transfer-source';
 import { resolveHouseCapacity } from './house-capacity';
-import { readFlockArCompanyEligibility, flockArCompanyPolicies } from '../finance-v2/services/flock-ar-company-policy';
+import { resolveFlockArCompanyEligibility, flockArCompanyPolicies } from '../finance-v2/services/flock-ar-company-policy';
 
 export type FlockSearchInput = Record<string, unknown>;
 
@@ -601,7 +601,7 @@ export async function readFlockDeliveryBlockers(db: EntityManager, scope: OrgSco
   if (currencyCode === undefined) return result;
   if (typeof currencyCode !== 'string' || !/^[A-Z]{3}$/.test(currencyCode)) throw new BadRequestException('币种代码格式无效');
   if (result.blocked) return result;
-  const decision = await readFlockArCompanyEligibility(db, flockArCompanyPolicies, held.company_code, day,
+  const decision = await resolveFlockArCompanyEligibility(db, flockArCompanyPolicies, held.company_code, day,
     currencyCode, 'preview');
   return {...result,financePreview:{status:decision.reason ? 'OUT_OF_SCOPE' : 'SUPPORTED',reasonCode:decision.reason ?? null,
     ...(decision.allowedCurrencyCodes ? {allowedCurrencyCodes:decision.allowedCurrencyCodes} : {})}};

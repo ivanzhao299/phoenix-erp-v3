@@ -35,6 +35,7 @@ type Delivery = {
   exchange_rate?: string;
   rate_date?: string;
   quote_revision?: number;
+  company_currency_rollout?: boolean;
   creation_status?: 'READY' | 'EXISTING' | 'REVIEW_REQUIRED' | 'OUT_OF_SCOPE';
   reason_code?: string | null;
   allowed_currency_codes?: string[];
@@ -302,7 +303,10 @@ function DeliveryLookup({ editable, canApprove, onOpenInvoice, onLinked, refresh
           {copied?.documentId === result.document_id && <span role="status">{t(`breeding.lifecycleWorkspace.${copied.status}`)}</span>}
         </div>
       </details>
-      {canApprove && result.company_code === 'COMP-LAO-AGRI' && result.currency_code === 'LAK' && result.business_date
+      {canApprove && result.company_currency_rollout === true && result.company_code && result.currency_code === 'LAK' && result.business_date &&
+        <FlockFxControls key={result.document_id} companyCode={result.company_code} companyRollout
+          originalDate={result.business_date} onChanged={() => void load(result.document_id, 'refresh')} />}
+      {canApprove && result.company_currency_rollout !== true && result.company_code === 'COMP-LAO-AGRI' && result.currency_code === 'LAK' && result.business_date
         && (result.base_currency === 'CNY' || result.reason_code?.startsWith('FX_')) &&
         <FlockFxControls key={result.document_id}
           originalDate={result.business_date}

@@ -22,7 +22,25 @@ export function requireFlockFxPilotDate(day: string) {
 }
 
 export function canUseFlockFx(company: string, currency: string, base: string) {
-  return company === flockFxCompany && currency === flockFxCurrency && base === flockFxBase;
+  return company === flockFxCompany && isFlockFxCurrencyPair(currency, base);
+}
+
+export function isFlockFxCurrencyPair(currency: string, base: string) {
+  return currency === flockFxCurrency && base === flockFxBase;
+}
+
+// Once cut over, even a company on HOLD uses production-only quotes for existing receivables.
+export async function usesFlockProductionFx(db: EntityManager, company: string) {
+  return usesFlockRuntimeControls(db, company, flockFxCurrency);
+}
+
+export async function usesFlockRuntimeControls(db: EntityManager, company: string, currency: string) {
+  const [schema] = await db.query("SELECT to_regclass('fin_flock_ar_currency_runtime_events') IS NOT NULL AS ready");
+  if (!schema?.ready) return false;
+  const [row] = await db.query(`SELECT EXISTS (SELECT 1 FROM fin_flock_ar_currency_runtime_events
+    WHERE company_code=$1 AND currency_code=$2 AND action='ACTIVATED' AND effective_from<=$3) AS switched`,
+  [company, currency, flockFxToday()]);
+  return row?.switched === true;
 }
 
 export function normalizeFlockFxRate(input: string) {
@@ -46,12 +64,14 @@ export function flockFxToday() {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Vientiane', dateStyle: 'short' }).format(new Date());
 }
 
-export async function findFlockFxQuote(db: EntityManager, company: string, day: string) {
+export async function findFlockFxQuote(db: EntityManager, company: string, day: string, productionOnly = false) {
   const [quote] = await db.query(`
     SELECT id::text, rate::text, rate_date::text, revision, source_reference
-    FROM fin_flock_ar_fx_quotes WHERE company_code=$1 AND rate_date=$2
+    FROM fin_flock_ar_fx_quotes q WHERE company_code=$1 AND rate_date=$2
+      AND COALESCE(to_jsonb(q)->>'control_purpose', 'LEGACY_UNVERIFIED')=$3
     ORDER BY revision DESC LIMIT 1
-  `, [company, day]) as Array<{ id: string; rate: string; rate_date: string; revision: number; source_reference: string }>;
+  `, [company, day, productionOnly ? 'PRODUCTION' : 'LEGACY_UNVERIFIED']) as
+      Array<{ id: string; rate: string; rate_date: string; revision: number; source_reference: string }>;
   return quote;
 }
 
@@ -69,18 +89,20 @@ export async function lockFlockFxQuote(db: EntityManager, company: string, day: 
   await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`flock-ar-fx:${company}:${day}`]);
 }
 
-export async function readFlockFxPeriod(db: EntityManager, company: string, day: string, writing = false) {
+export async function readFlockFxPeriod(db: EntityManager, company: string, day: string, writing = false, productionOnly = false) {
   const month = day.slice(0, 7) + '-01';
   if (writing) await lockFlockFxPeriodChange(db, company, month);
   const [period] = await db.query(`
-    SELECT version,state,source_reference FROM fin_flock_ar_fx_periods WHERE company_code=$1 AND period_month=$2
+    SELECT version,state,source_reference FROM fin_flock_ar_fx_periods p WHERE company_code=$1 AND period_month=$2
+      AND COALESCE(to_jsonb(p)->>'control_purpose', 'LEGACY_UNVERIFIED')=$3
     ORDER BY version DESC LIMIT 1
-  `, [company, month]) as Array<{ version: number; state: 'OPEN' | 'CLOSED'; source_reference: string }>;
+  `, [company, month, productionOnly ? 'PRODUCTION' : 'LEGACY_UNVERIFIED']) as
+      Array<{ version: number; state: 'OPEN' | 'CLOSED'; source_reference: string }>;
   return period;
 }
 
-export async function findFlockFxPeriod(db: EntityManager, company: string, day: string, writing = false) {
-  const period = await readFlockFxPeriod(db, company, day, writing);
+export async function findFlockFxPeriod(db: EntityManager, company: string, day: string, writing = false, productionOnly = false) {
+  const period = await readFlockFxPeriod(db, company, day, writing, productionOnly);
   return period?.state === 'OPEN' ? period : undefined;
 }
 
@@ -88,16 +110,17 @@ export async function lockFlockFxPeriodChange(db: EntityManager, company: string
   await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`flock-ar-fx-period:${company}:${month}`]);
 }
 
-export async function lockFlockFxPeriod(db: EntityManager, company: string, invoiceDay: string, postingDay: string) {
+export async function lockFlockFxPeriod(db: EntityManager, company: string, invoiceDay: string, postingDay: string,
+  productionOnly = false) {
   requireFlockFxDate(postingDay);
   if (postingDay < invoiceDay || postingDay > flockFxToday() || postingDay.slice(0, 7) !== invoiceDay.slice(0, 7)) {
     throw new ConflictException('本试点仅在同一开放期间核销或冲销外币应收，跨期请交财务核对');
   }
-  return requireOpenFlockFxPeriod(db, company, postingDay);
+  return requireOpenFlockFxPeriod(db, company, postingDay, productionOnly);
 }
 
-export async function requireOpenFlockFxPeriod(db: EntityManager, company: string, day: string) {
-  const period = await findFlockFxPeriod(db, company, day, true);
+export async function requireOpenFlockFxPeriod(db: EntityManager, company: string, day: string, productionOnly = false) {
+  const period = await findFlockFxPeriod(db, company, day, true, productionOnly);
   if (!period) throw new ConflictException('外币应收记账期间未开放');
   return period;
 }

@@ -1,4 +1,5 @@
 import { ArReceiptsService } from './ar-receipts.service';
+import { flockFxToday } from './flock-ar-fx';
 
 describe('ArReceiptsService', () => {
   function buildService() {
@@ -104,6 +105,144 @@ describe('ArReceiptsService', () => {
       balanceAfter: 112,
       createdBy: 'u1',
     }));
+  });
+
+  it('uses production-only quote and period for a switched company FX receipt draft', async () => {
+    const { service } = buildService();
+    const today = flockFxToday();
+    const company = 'COMP-FOOD';
+    const quotePurposeParams: unknown[][] = [];
+    const periodPurposeParams: unknown[][] = [];
+    const sqlCalls: string[] = [];
+    const manager = {
+      query: jest.fn(async (sql: string, params: unknown[] = []) => {
+        sqlCalls.push(sql);
+        if (sql.includes("to_regclass('fin_flock_ar_currency_runtime_events')")) return [{ ready: true }];
+        if (sql.includes("action='ACTIVATED'")) return [{ switched: true }];
+        if (sql.includes('SELECT id FROM fin_flock_ar_fx_quotes')) return [{ id: 'invoice-quote' }];
+        if (sql.includes('FROM fin_flock_ar_fx_periods')) {
+          periodPurposeParams.push(params);
+          return [{ version: 3, state: 'OPEN', source_reference: 'go-live' }];
+        }
+        if (sql.includes('FROM fin_flock_ar_fx_quotes')) {
+          quotePurposeParams.push(params);
+          return [{ id: 'quote-production', rate: '0.00030000', rate_date: today, revision: 1,
+            source_reference: 'finance-approved' }];
+        }
+        if (sql.includes('SELECT round($1::numeric*$2::numeric,2)::text AS base')) return [{ base: '6.00' }];
+        if (sql.includes('INSERT INTO fin_ar_receipts')) return [{ id: '71', receipt_date: today }];
+        return [];
+      }),
+    };
+    const transaction = jest.fn(async (callback: (manager: any) => unknown) => callback(manager));
+    (service as any).ds.transaction = transaction;
+
+    await (service as any).createFlockFxDraft({
+      companyCode: company, customerCode: 'CUS-1', customerName: 'Customer', currencyCode: 'LAK',
+      amountOriginal: 20000, receiptDate: today, receivedAccountCode: 'CA-LAK', bankRef: 'BANK-REF-1',
+    }, 'FR-71-idempotency', today, 'CNY', 'finance-user', 2000000n);
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(periodPurposeParams[0]?.[2]).toBe('PRODUCTION');
+    expect(quotePurposeParams[0]?.[2]).toBe('PRODUCTION');
+    expect(sqlCalls.findIndex(sql => sql.includes('flock-ar-currency-policy:')))
+      .toBeLessThan(sqlCalls.findIndex(sql => sql.includes("action='ACTIVATED'")));
+  });
+
+  it('continues a quote-pinned LAK receivable without requiring current new-invoice eligibility', async () => {
+    const { service, ds } = buildService();
+    ds.query.mockResolvedValueOnce([{
+      id: '81', ar_no: 'AR-FLOCK-11111111-1111-4111-8111-111111111111', company_code: 'COMP-FOOD', customer_code: 'CUS-1',
+      currency_code: 'LAK', base_currency: 'CNY', flock_fx_quote_id: 'invoice-quote', invoice_day: '2026-12-08',
+    }]).mockResolvedValueOnce([{ id: 'invoice-quote' }]);
+    const createFxDraft = jest.spyOn(service as any, 'createFlockFxDraft').mockResolvedValue({ id: 82 });
+
+    await service.create({
+      flockInvoiceId: '81', paymentKey: 'b1b8c289-e1ca-4b46-a3ce-312ac1c59c3e',
+      companyCode: 'COMP-FOOD', customerCode: 'CUS-1', customerName: 'Customer', currencyCode: 'LAK',
+      amountOriginal: 100, receiptDate: '2026-12-08', receivedAccountCode: 'CA-LAK', bankRef: 'REF-81',
+      baseCurrency: 'CNY',
+    } as never);
+
+    expect(createFxDraft).toHaveBeenCalledWith(expect.any(Object), expect.stringMatching(/^FR-81-/),
+      '2026-12-08', 'CNY', 'u1', 10000n);
+  });
+
+  it('rejects a foreign-currency delivery receivable without a pinned quote instead of using manual receipt fields', async () => {
+    const { service, ds } = buildService();
+    ds.query.mockResolvedValueOnce([{
+      id: '91', ar_no: 'AR-FLOCK-22222222-2222-4222-8222-222222222222', company_code: 'COMP-FOOD', customer_code: 'CUS-1',
+      currency_code: 'LAK', base_currency: 'CNY', flock_fx_quote_id: null,
+    }]);
+
+    await expect(service.create({
+      flockInvoiceId: '91', paymentKey: 'b1b8c289-e1ca-4b46-a3ce-312ac1c59c3e',
+      companyCode: 'COMP-FOOD', customerCode: 'CUS-1', customerName: 'Customer', currencyCode: 'LAK',
+      amountOriginal: 100, receiptDate: '2026-12-08', receivedAccountCode: 'CA-LAK', bankRef: 'REF-91',
+      baseCurrency: 'LAK', exchangeRate: 1, amountBase: 100,
+    } as never)).rejects.toThrow('外币交付应收缺少原始报价快照');
+  });
+
+  it('confirms pinned FX receipts with production-only quote and period after company switch-over', async () => {
+    const { service, ds } = buildService();
+    jest.spyOn(service, 'findById').mockResolvedValue({ id: '72', status: 'CONFIRMED' } as never);
+    const today = flockFxToday();
+    const company = 'COMP-FOOD';
+    const purposeParams: unknown[][] = [];
+    const sqlCalls: string[] = [];
+    const manager = {
+      query: jest.fn(async (sql: string, params: unknown[] = []) => {
+        sqlCalls.push(sql);
+        if (sql.includes('FROM fin_ar_receipts WHERE id=$1 AND company_code=$2 FOR UPDATE')) return [{
+          id: '72', receipt_no: 'FR-72-idempotency', company_code: company, customer_code: 'CUS-1',
+          currency_code: 'LAK', base_currency: 'CNY', amount_original: '20000.00', amount_base: '6.00',
+          exchange_rate: '0.00030000', flock_fx_quote_id: 'quote-production', receipt_day: today,
+          receipt_method: 'CASH', received_account_code: 'CA-LAK', bank_ref: 'PAY-72', status: 'DRAFT',
+        }];
+        if (sql.includes('FROM fin_ar_invoices WHERE id=$1 FOR UPDATE')) return [{
+          id: '72', ar_no: 'AR-FLOCK-33333333-3333-4333-8333-333333333333', company_code: company,
+          customer_code: 'CUS-1', currency_code: 'LAK', base_currency: 'CNY', flock_fx_quote_id: 'invoice-quote',
+          invoice_day: today, project_code: null, status: 'OPEN', balance_amount_original: '20000.00',
+          balance_amount_base: '6.00',
+        }];
+        if (sql.includes("to_regclass('fin_flock_ar_currency_runtime_events')")) return [{ ready: true }];
+        if (sql.includes("action='ACTIVATED'")) return [{ switched: true }];
+        if (sql.includes('SELECT id FROM fin_flock_ar_fx_quotes')) return [{ id: 'invoice-quote' }];
+        if (sql.includes('FROM fin_flock_ar_fx_periods')) {
+          purposeParams.push(params);
+          return [{ version: 3, state: 'OPEN', source_reference: 'go-live' }];
+        }
+        if (sql.includes('SELECT 1 FROM fin_flock_ar_fx_events')) return [];
+        if (sql.includes('FROM fin_flock_ar_fx_quotes')) {
+          purposeParams.push(params);
+          return [{ id: 'quote-production', rate: '0.00030000', rate_date: today, revision: 1,
+            source_reference: 'finance-approved' }];
+        }
+        if (sql.includes('WITH measured AS')) return [{ cash_base: '6.00', ar_release_base: '6.00', fx_difference: '0.00' }];
+        if (sql.includes('FROM fin_cash_accounts WHERE account_code=$1')) return [{
+          id: '10', account_code: 'CA-LAK', account_name: 'LAK Cash', company_code: company,
+          company_name: 'Food Co', currency_code: 'LAK', current_balance: '0', status: 'ACTIVE',
+        }];
+        if (sql.includes('FROM fin_ar_receipts r JOIN fin_cash_transactions')) return [];
+        if (sql.includes('INSERT INTO fin_ar_receipt_allocations')) return [{ id: '11' }];
+        if (sql.includes('status=\'CONFIRMED\'')) return [{ id: '72' }];
+        return [];
+      }),
+    };
+    (ds as any).transaction = jest.fn(async (callback: (manager: any) => unknown) => callback(manager));
+    const cashTxnSvc = (service as any).cashTxnSvc;
+    cashTxnSvc.writeTransaction.mockResolvedValue({ id: 'cash-72' });
+
+    await (service as any).confirmFlockFx('72', {
+      allocations: [{ arInvoiceId: '72', allocatedAmountOriginal: 20000 }],
+    }, company);
+
+    expect(purposeParams).toHaveLength(2);
+    expect(purposeParams.map(params => params[2])).toEqual(['PRODUCTION', 'PRODUCTION']);
+    expect(manager.query.mock.calls[0]).toEqual([
+      'SELECT pg_advisory_xact_lock(hashtext($1))', [`flock-ar-currency-policy:${company}:LAK`],
+    ]);
+    expect(sqlCalls[1]).toContain('FOR UPDATE');
   });
 
   it('confirms an unallocated receipt and posts it to the saved cash account', async () => {

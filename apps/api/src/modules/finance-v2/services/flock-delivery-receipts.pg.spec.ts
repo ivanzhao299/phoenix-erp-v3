@@ -15,7 +15,15 @@ import { CashAccountsService } from './cash-accounts.service';
 import { CashTransactionsService } from './cash-transactions.service';
 import { RestoreFinanceSourceTypeChecks1787304000000 } from '../../../database/migrations/1787304000000-RestoreFinanceSourceTypeChecks';
 import { FlockArFxPilot1796475600000 } from '../../../database/migrations/1796475600000-FlockArFxPilot';
+import { FlockArCurrencyPolicies1796731200000 } from '../../../database/migrations/1796731200000-FlockArCurrencyPolicies';
+import { FlockArCompanyFxControls1796731300000 } from '../../../database/migrations/1796731300000-FlockArCompanyFxControls';
+import { FlockArRuntimeActivations1796731400000 } from '../../../database/migrations/1796731400000-FlockArRuntimeActivations';
 import { FinArController } from '../controllers/fin-ar.controller';
+import { FinFlockArCompanyFxController } from '../controllers/fin-flock-ar-company-fx.controller';
+import { FlockArCurrencyPoliciesService } from './flock-ar-currency-policies.service';
+import { FlockArRuntimeRolloutService } from './flock-ar-runtime-rollout.service';
+import { FlockArCloseReconciliationService } from './flock-ar-close-reconciliation.service';
+import { FlockArCompanyFxControlsService } from './flock-ar-company-fx-controls.service';
 import { MenuGuard, REQUIRE_MENU_KEY } from '../../../common/guards/menu.guard';
 import { DataScopeGuard } from '../../org/guards/data-scope.guard';
 
@@ -673,5 +681,155 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
       ledgerEditor = true;
       await app.close();
     }
+  }, 20000);
+
+  it('requires real production-day controls and keeps managed company currencies and receipt events isolated', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick','setImmediate','clearImmediate','setTimeout','clearTimeout',
+      'setInterval','clearInterval','performance','hrtime','queueMicrotask'] });
+    jest.setSystemTime(new Date('2026-12-10T11:00:00+07:00'));
+    const company = 'COMP-LAO-RUNTIME-FIXTURE';
+    const customer = 'PILOT-COMP-LAO-RUNTIME-FIXTURE';
+    const day = '2026-12-10';
+    companies = [company];
+    scopeLevel = 'COMPANY';
+    await db.query("INSERT INTO sys_organizations VALUES($1,'COMPANY','ACTIVE')", [company]);
+    await db.query("INSERT INTO sal_customers(customer_no,company_code,customer_name) VALUES($1,$2,'Fixture customer')", [customer, company]);
+    const migration = db.createQueryRunner();
+    try {
+      if (!await migration.hasTable('fin_flock_ar_fx_quotes')) await new FlockArFxPilot1796475600000().up(migration);
+      await new FlockArCurrencyPolicies1796731200000().up(migration);
+      await new FlockArCompanyFxControls1796731300000().up(migration);
+      await new FlockArRuntimeActivations1796731400000().up(migration);
+    } finally {
+      await migration.release();
+    }
+    const rolloutAuth = {
+      get: () => ({ userId: 'verified-local-release-operator', permissions: ['MENU_FIN2_AR:A', 'MENU_FIN2_AR_LEDGER:E'] }),
+    } as unknown as ClsService;
+    const policyScope = {
+      assertCompanyScope: async (code: string) => {
+        if (code !== company) throw new Error('fixture company only');
+      },
+    } as FlockArCurrencyPoliciesService;
+    const rollout = new FlockArRuntimeRolloutService(db, rolloutAuth, policyScope);
+    await db.query(`INSERT INTO fin_flock_ar_currency_policy_events
+      (company_code,currency_code,event_type,event_version,valid_from,valid_through_exclusive,
+       approval_reference,request_key,submitted_by,actor)
+      VALUES($1,'CNY','SUBMITTED',1,$2,'2027-01-01','LOCAL-CNY','LOCAL-CNY','101','101'),
+            ($1,'LAK','SUBMITTED',1,$2,'2027-01-01','LOCAL-LAK','LOCAL-LAK','101','101')`, [company, day]);
+    await db.query(`INSERT INTO fin_flock_ar_currency_policy_events
+      (company_code,currency_code,event_type,event_version,target_version,submitted_by,actor)
+      VALUES ($1,'CNY','APPROVED',2,1,'101','102'), ($1,'LAK','APPROVED',2,1,'101','102')`, [company]);
+    await db.query(`INSERT INTO fin_flock_ar_fx_periods(company_code,period_month,state,version,source_reference,approved_by,control_purpose)
+      VALUES($1,'2026-12-01','OPEN',1,'LOCAL-PERIOD','102','PRODUCTION')`, [company]);
+    await db.query(`INSERT INTO fin_cash_accounts(account_code,account_name,company_code,currency_code)
+      VALUES('XINGCHI-CNY-RUNTIME','Fixture CNY',$1,'CNY'),('XINGCHI-LAK-RUNTIME','Fixture LAK',$1,'LAK')`, [company]);
+    const launch = (currencyCode: 'CNY' | 'LAK') => rollout.act({ companyCode: company, currencyCode, action: 'ACTIVATED',
+      sourceReference: 'LOCAL-RELEASE', expectedFinanceDate: day, expectedVersion: 0 });
+    const lakId = randomUUID();
+    const cnyId = randomUUID();
+    await db.query(`INSERT INTO brd_flock_documents VALUES ($1,$3,'SELL_HELD','POSTED',$4),($2,$3,'SELL_HELD','POSTED',$4)`,
+      [lakId, cnyId, company, day]);
+    await db.query(`INSERT INTO brd_flock_sales_settlements
+      VALUES ($1,$3,$4,'LAK',20000,'LOCAL-NEW-LAK','held',200,100),($2,$3,$4,'CNY',15,'LOCAL-NEW-CNY','held',5,3)`,
+      [lakId, cnyId, company, customer]);
+    expect(await invoices.flockSettlement(lakId)).toMatchObject({ reason_code: 'POLICY_MISSING' });
+    await expect(launch('LAK')).rejects.toThrow('尚有公司币种启用条件未满足');
+    await db.query(`INSERT INTO fin_flock_ar_fx_quotes
+      (company_code,rate_date,rate,revision,source_reference,approved_by,control_purpose)
+      VALUES ($1,$2,.00029500,1,'LOCAL-TEST','102','TEST'), ($1,$2,.00041000,2,'LOCAL-PRODUCTION','102','PRODUCTION')`,
+    [company, day]);
+    const releaseModule = await Test.createTestingModule({
+      controllers: [FinFlockArCompanyFxController],
+      providers: [
+        { provide: FlockArRuntimeRolloutService, useValue: rollout },
+        { provide: FlockArCurrencyPoliciesService, useValue: policyScope },
+        { provide: FlockArCompanyFxControlsService, useValue: new FlockArCompanyFxControlsService(db, rolloutAuth) },
+        { provide: FlockArCloseReconciliationService, useValue: new FlockArCloseReconciliationService(db, rolloutAuth) },
+      ],
+    }).overrideGuard(MenuGuard).useValue({ canActivate: () => true })
+      .overrideGuard(DataScopeGuard).useValue({ canActivate: () => true }).compile();
+    const releaseApp = releaseModule.createNestApplication();
+    releaseApp.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+    await releaseApp.init();
+    try {
+      const api = request(releaseApp.getHttpServer());
+      const endpoint = '/api/v2/finance/ar/company-flock-fx';
+      const payload = { companyCode: company, currencyCode: 'LAK', action: 'ACTIVATED',
+        sourceReference: 'LOCAL-RELEASE', expectedFinanceDate: day, expectedVersion: 0 };
+      await api.post(endpoint + '/runtime-events').send({ ...payload, expectedFinanceDate: '2026-12-09' }).expect(409);
+      expect((await api.post(endpoint + '/runtime-events').send(payload).expect(201)).body)
+        .toMatchObject({ event_version: 1, action: 'ACTIVATED' });
+      await api.post(endpoint + '/runtime-events').send(payload).expect(201);
+      await api.post(endpoint + '/runtime-events').send({ ...payload, currencyCode: 'CNY' }).expect(201);
+      expect((await api.get(endpoint + '/runtime').query({ companyCode: company, currencyCode: 'LAK' }).expect(200)).body)
+        .toMatchObject({ ready: true, current_version: 1, finance_date: day, event: { action: 'ACTIVATED' } });
+    } finally {
+      await releaseApp.close();
+    }
+    const lak = await invoices.flockSettlement(lakId, true, true, '2');
+    const cny = await invoices.flockSettlement(cnyId, true, true);
+    expect(lak).toMatchObject({ creation_status: 'EXISTING', currency_code: 'LAK', amount_base: '8.20',
+      company_currency_rollout: true, quote_revision: 2 });
+    expect(cny).toMatchObject({ creation_status: 'EXISTING', currency_code: 'CNY', settlement_amount: '15.00' });
+    const payment = await receipts.create({
+      flockInvoiceId: lak.invoice_id, paymentKey: randomUUID(), companyCode: company, customerCode: customer,
+      customerName: 'Fixture customer', currencyCode: 'LAK', amountOriginal: 20000,
+      receiptDate: day, receivedAccountCode: 'XINGCHI-LAK-RUNTIME', bankRef: 'LOCAL-RUNTIME-RECEIPT',
+    });
+    await rollout.act({ companyCode: company, currencyCode: 'LAK', action: 'HOLD',
+      sourceReference: 'LOCAL-HOLD', expectedFinanceDate: day, expectedVersion: 1 });
+    const policyHolder = db.createQueryRunner();
+    const probe = db.createQueryRunner();
+    await policyHolder.connect();
+    await probe.connect();
+    await policyHolder.startTransaction();
+    const [holder] = await policyHolder.query('SELECT pg_backend_pid() AS pid');
+    await policyHolder.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`flock-ar-currency-policy:${company}:LAK`]);
+    const confirmation = receipts.confirm(payment.id.toString(), {
+      allocations: [{ arInvoiceId: lak.invoice_id, allocatedAmountOriginal: 20000 }],
+    });
+    try {
+      let waitingForPolicy = false;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const [waiter] = await db.query(`SELECT EXISTS (
+          SELECT 1 FROM pg_locks held JOIN pg_locks waiting USING (locktype,classid,objid,objsubid)
+          WHERE held.pid=$1 AND held.locktype='advisory' AND held.granted AND NOT waiting.granted
+        ) AS waiting`, [holder.pid]);
+        if (waiter.waiting) {
+          waitingForPolicy = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      expect(waitingForPolicy).toBe(true);
+      await probe.startTransaction();
+      await probe.query('SELECT id FROM fin_ar_receipts WHERE id=$1 FOR UPDATE NOWAIT', [payment.id]);
+      await probe.query('SELECT id FROM fin_ar_invoices WHERE id=$1 FOR UPDATE NOWAIT', [lak.invoice_id]);
+    } finally {
+      if (probe.isTransactionActive) await probe.rollbackTransaction();
+      await probe.release();
+      await policyHolder.rollbackTransaction();
+      await policyHolder.release();
+      await confirmation;
+    }
+    expect(await invoices.flockSettlement(lakId)).toMatchObject({
+      collection_status: 'RECEIVED', received_amount: '20000.00', outstanding_amount: '0.00',
+    });
+    await receipts.reverseFlockReceipt(payment.id.toString(), 'Local refund', 'LOCAL-RUNTIME-REFUND', day);
+    expect(await invoices.flockSettlement(lakId)).toMatchObject({
+      collection_status: 'UNRECEIVED', received_amount: '0.00', outstanding_amount: '20000.00',
+    });
+    await db.query('CREATE TABLE fin_ar_ledger(company_code text, period_date date)');
+    await db.query('INSERT INTO fin_ar_ledger VALUES($1,$2)', [company, '2026-12-31']);
+    const close = new FlockArCloseReconciliationService(db, {
+      get: () => ({ isGlobal: false, allowedCompanyCodes: [company] }),
+    } as unknown as ClsService);
+    expect(await close.preflight(company, '2026-12')).toMatchObject({
+      readiness: 'BLOCKED',
+      counts: { receiptRecordCount: 1, receiptsWithInboundCashEvidenceCount: 1,
+        cashTransactionCount: 2, flockFxEventCount: 2, arLedgerSnapshotCount: 1 },
+      integrity: { flockFxEventsWithBrokenLinkCount: 0 },
+    });
   }, 20000);
 });

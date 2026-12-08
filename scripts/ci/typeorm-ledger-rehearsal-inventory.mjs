@@ -362,6 +362,18 @@ export const featureMigrations = Object.freeze([
     effective_name: 'FlockArCurrencyPolicies1796731200000',
     timestamp: 1796731200000,
   }),
+  Object.freeze({
+    source_file: 'apps/api/dist/database/migrations/1796731300000-FlockArCompanyFxControls.js',
+    class_name: 'FlockArCompanyFxControls1796731300000',
+    effective_name: 'FlockArCompanyFxControls1796731300000',
+    timestamp: 1796731300000,
+  }),
+  Object.freeze({
+    source_file: 'apps/api/dist/database/migrations/1796731400000-FlockArRuntimeActivations.js',
+    class_name: 'FlockArRuntimeActivations1796731400000',
+    effective_name: 'FlockArRuntimeActivations1796731400000',
+    timestamp: 1796731400000,
+  }),
 ]);
 const pinned = JSON.parse(fs.readFileSync(new URL('./typeorm-ledger-rehearsal-historical-inventory.json', import.meta.url), 'utf8'));
 const sorted = entries => [...entries].sort((a,b) => a.timestamp-b.timestamp);

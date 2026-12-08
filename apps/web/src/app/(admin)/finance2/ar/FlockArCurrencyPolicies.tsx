@@ -9,6 +9,7 @@ import { useLanguage } from '@/contexts/LanguageContext';
 import request from '@/lib/api-client';
 import css from './FlockArCurrencyPolicies.module.css';
 import { AR_DIALOG_LAYER } from './overlay-layers';
+import FlockArCompanyRollout from './FlockArCompanyRollout';
 
 type Currency = 'CNY' | 'LAK';
 type Policy = {
@@ -128,7 +129,7 @@ export default function FlockArCurrencyPolicies() {
       <div className={css.muted}>{t('flockPolicy.subtitle')}</div></div>
       <button type="button" style={secondaryActionButton} onClick={() => void refresh()} disabled={busy}>{t('flockPolicy.refresh')}</button>
     </header>
-    <div className={css.notice} role="note">{t('flockPolicy.runtimeNotice')}</div>
+    <div className={css.notice} role="note">{t(preview?.runtime === 'CONFIGURED' ? 'flockRollout.configuredNotice' : 'flockPolicy.runtimeNotice')}</div>
     <div className={css.filters}>
       <label className={css.field}>{t('flockPolicy.company')}<CompanySelector value={companyCode} onChange={setCompanyCode} /></label>
       <label className={css.field}>{t('flockPolicy.currency')}<select value={currency} disabled={busy} onChange={event => setCurrency(event.target.value as Currency)}><option value="CNY">CNY</option><option value="LAK">LAK</option></select></label>
@@ -169,6 +170,7 @@ export default function FlockArCurrencyPolicies() {
       </tr>;
     })}{!rows.length && <tr><td colSpan={6} className={css.muted}>{busy ? t('flockPolicy.loading') : t('flockPolicy.empty')}</td></tr>}</tbody></table></div>
     {notice && <p className={css.success} role="status">{notice}</p>}{error && <p className={css.error} role="alert">{error}</p>}
+    {companyCode && <FlockArCompanyRollout key={`${companyCode}:${currency}`} companyCode={companyCode} currencyCode={currency} />}
     <ConfirmDialogV2 open={Boolean(pendingAction)} title={t('flockPolicy.confirmTitle')} message={<>
       <p>{confirmation}</p><p><strong>{companyCode} · {get(pendingAction?.row?.currencyCode, pendingAction?.row?.currency_code, currency)}</strong></p>
       {(pendingAction?.kind === 'reject' || pendingAction?.kind === 'suspend') && <label className={css.field}>{t('flockPolicy.decisionReference')}<input maxLength={250} value={decisionReference} onChange={event => setDecisionReference(event.target.value)} /></label>}
