@@ -7,11 +7,12 @@ import { DataSource, EntityManager } from 'typeorm';
 import { ClsService }       from 'nestjs-cls';
 import { hasPerm } from '../../../auth/permissions.util';
 import { flockArNumber, flockMoneyCents, isFlockArNumber } from './flock-ar-receipts';
-import { readFlockArCompanyEligibility, flockArCompanyPolicies } from './flock-ar-company-policy';
+import { resolveFlockArCompanyEligibility, flockArCompanyPolicies } from './flock-ar-company-policy';
 import { authorizedFlockFxTestReference, canUseFlockFx, findFlockFxQuote, flockFxBase, flockFxCompany, flockFxToday,
-  isFlockFxPilotDate, isFlockFxSchemaReady, isFlockFxTestQuote, lockFlockFxPeriodChange, lockFlockFxQuote, normalizeFlockFxRate,
+  isFlockFxCurrencyPair, isFlockFxPilotDate, isFlockFxSchemaReady, isFlockFxTestQuote,
+  lockFlockFxPeriodChange, lockFlockFxQuote, normalizeFlockFxRate,
   readFlockFxPeriod, requireFlockFxDate, requireFlockFxPilotDate, requireFlockFxSchema,
-  requireOpenFlockFxPeriod } from './flock-ar-fx';
+  requireOpenFlockFxPeriod, usesFlockProductionFx, usesFlockRuntimeControls } from './flock-ar-fx';
 import type { ApproveFlockFxQuoteDto, SetFlockFxPeriodDto } from '../dto/ar-receipt.dto';
 import type { DataScopeContext } from '../../org/services/data-scope.service';
 import {
@@ -292,6 +293,10 @@ export class ArInvoicesService {
       // Use the same period→quote lock order as draft/confirmation posting.
       await requireOpenFlockFxPeriod(manager, flockFxCompany, day);
       await lockFlockFxQuote(manager, flockFxCompany, day);
+      if (await usesFlockProductionFx(manager, flockFxCompany)
+        || await findFlockFxQuote(manager, flockFxCompany, day, true)) {
+        throw new ConflictException('请使用公司级日报价维护入口');
+      }
       const previous = await findFlockFxQuote(manager, flockFxCompany, day);
       const previousRevision = Number(previous?.revision ?? 0);
       if (previous && previous.source_reference === reference && previous.rate === rate
@@ -316,6 +321,10 @@ export class ArInvoicesService {
         throw new ConflictException('本次只授权孟赛 2026 年 12 月测试期间');
       }
       await lockFlockFxPeriodChange(manager, flockFxCompany, month);
+      if (await usesFlockProductionFx(manager, flockFxCompany)
+        || await readFlockFxPeriod(manager, flockFxCompany, month, false, true)) {
+        throw new ConflictException('请使用公司级记账期间维护入口');
+      }
       const [previous] = await manager.query(`SELECT version,state FROM fin_flock_ar_fx_periods
         WHERE company_code=$1 AND period_month=$2 ORDER BY version DESC LIMIT 1`, [flockFxCompany, month]);
       if ((previous?.version ?? 0) !== dto.expectedVersion || (previous ? previous.state !== 'OPEN' || dto.state !== 'CLOSED' : dto.state !== 'OPEN')) {
@@ -368,7 +377,11 @@ export class ArInvoicesService {
         WHERE s.document_id=$1 AND ($2::boolean OR s.company_code=ANY($3::text[]))${create ? ' FOR UPDATE OF d' : ''}`,
         [documentId, user.scopeAll, user.companyCodes]);
       if (!settlement) throw new NotFoundException('鸡群交付结算凭据不存在或不可见');
-      if (create) this.assertWritableOwnership(settlement.company_code);
+      if (create) {
+        this.assertWritableOwnership(settlement.company_code);
+        await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+          [`flock-ar-currency-policy:${settlement.company_code}:${settlement.currency_code}`]);
+      }
       const arNo = flockArNumber(documentId);
       const params = [arNo, documentId, settlement.company_code, settlement.customer_code, settlement.currency_code, settlement.amount];
       const legacyWrite = create && !workbench && flockArCompanyPolicies === null;
@@ -378,6 +391,7 @@ export class ArInvoicesService {
       let allowedCurrencyCodes: string[] | undefined;
       let quote: Awaited<ReturnType<typeof findFlockFxQuote>> | undefined;
       let amountBase: string | undefined;
+      const managed = await usesFlockRuntimeControls(manager, settlement.company_code, settlement.currency_code);
       if (occupied && !summary) reason = 'AR_IDENTITY_CONFLICT';
       if (!reason) {
         const [conflict] = await manager.query(`SELECT 1 FROM fin_ar_invoices
@@ -388,23 +402,38 @@ export class ArInvoicesService {
       }
       let creationStatus = reason ? 'REVIEW_REQUIRED' : summary ? 'EXISTING' : 'READY';
       if (creationStatus === 'READY' && !legacyWrite) {
-        const decision = await readFlockArCompanyEligibility(manager, flockArCompanyPolicies,
+        const decision = await resolveFlockArCompanyEligibility(manager, flockArCompanyPolicies,
           settlement.company_code, settlement.business_date, settlement.currency_code, 'finance');
         reason = decision.reason ?? undefined;
         allowedCurrencyCodes = decision.allowedCurrencyCodes;
+        if (!reason && managed) {
+          if (settlement.business_date > flockFxToday()) reason = 'FX_DELIVERY_DATE_IN_FUTURE';
+          else {
+            const [account] = await manager.query(`SELECT 1 FROM fin_cash_accounts
+              WHERE company_code=$1 AND currency_code=$2 AND status='ACTIVE' LIMIT 1`,
+            [settlement.company_code, settlement.currency_code]);
+            if (!account) reason = 'ROLLOUT_ACCOUNT_UNAVAILABLE';
+            else if (settlement.currency_code === decision.baseCurrency
+              && (await readFlockFxPeriod(manager, settlement.company_code, settlement.business_date, create, true))?.state !== 'OPEN') {
+              reason = 'ROLLOUT_PERIOD_NOT_OPEN';
+            }
+          }
+        }
         if (reason) creationStatus = 'OUT_OF_SCOPE';
         if (!reason && decision.baseCurrency !== settlement.currency_code) {
-          if (!canUseFlockFx(settlement.company_code, settlement.currency_code, decision.baseCurrency ?? '')) {
+          const functionalCurrency = decision.baseCurrency ?? '';
+          if (!(managed ? isFlockFxCurrencyPair(settlement.currency_code, functionalCurrency)
+            : canUseFlockFx(settlement.company_code, settlement.currency_code, functionalCurrency))) {
             reason = 'CURRENCY_MISMATCH';
           } else if (settlement.business_date > flockFxToday()) {
             reason = 'FX_DELIVERY_DATE_IN_FUTURE';
           } else {
-            const period = await readFlockFxPeriod(manager, settlement.company_code, settlement.business_date, create);
+            const period = await readFlockFxPeriod(manager, settlement.company_code, settlement.business_date, create, managed);
             if (!period) reason = 'FX_PERIOD_NOT_CONFIGURED';
             else if (period.state !== 'OPEN') reason = 'FX_PERIOD_NOT_OPEN';
             else {
               if (create) await lockFlockFxQuote(manager, settlement.company_code, settlement.business_date);
-              quote = await findFlockFxQuote(manager, settlement.company_code, settlement.business_date);
+              quote = await findFlockFxQuote(manager, settlement.company_code, settlement.business_date, managed);
               if (!quote) reason = 'FX_QUOTE_MISSING';
               else if (isFlockFxTestQuote(quote)) reason = 'FX_QUOTE_TEST_ONLY';
               else if (create && String(quote.revision) !== quoteRevision) {
@@ -454,6 +483,7 @@ export class ArInvoicesService {
         customer_code: settlement.customer_code, customer_name: settlement.customer_name,
         held_id: settlement.held_id, quantity: settlement.quantity, unit_price: settlement.unit_price,
         receipt_reference: settlement.receipt_reference, currency_code: settlement.currency_code,
+        ...(managed ? { company_currency_rollout: true } : {}),
         settlement_amount: settlement.amount, collection_status: 'PENDING_FINANCE',
         creation_status: creationStatus, reason_code: reason ?? null,
         ...(creationStatus === 'OUT_OF_SCOPE' && allowedCurrencyCodes ? {allowed_currency_codes:allowedCurrencyCodes} : {}),
@@ -466,7 +496,7 @@ export class ArInvoicesService {
   }
 
   private async flockReceivableSummary(manager: EntityManager, params: unknown[]) {
-    const fxEligible = canUseFlockFx(String(params[2]), String(params[4]), flockFxBase);
+    const fxEligible = isFlockFxCurrencyPair(String(params[4]), flockFxBase);
     const fx = fxEligible && await isFlockFxSchemaReady(manager);
     const [summary] = await manager.query(`SELECT i.id::text AS invoice_id,i.ar_no,
       i.amount_original::text AS amount,

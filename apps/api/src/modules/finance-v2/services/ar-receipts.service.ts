@@ -18,8 +18,8 @@ import { ArInvoicesService }     from './ar-invoices.service';
 import { CashAccountsService }   from './cash-accounts.service';
 import { flockMoneyCents, flockMoneyNumber, isFlockArNumber } from './flock-ar-receipts';
 import { CashTransactionsService } from './cash-transactions.service';
-import { assertFlockFxEventOrder, canUseFlockFx, findFlockFxQuote, flockFxPostingAmounts, flockFxToday,
-  isFlockFxTestQuote, lockFlockFxPeriod, lockFlockFxQuote } from './flock-ar-fx';
+import { assertFlockFxEventOrder, findFlockFxQuote, flockFxPostingAmounts, flockFxToday,
+  isFlockFxCurrencyPair, isFlockFxTestQuote, lockFlockFxPeriod, lockFlockFxQuote, usesFlockProductionFx } from './flock-ar-fx';
 
 /**
  * ArReceiptsService — Finance V2 Phase 2 AR Runtime
@@ -58,6 +58,11 @@ export class ArReceiptsService {
       scopeLevel:   scope?.scopeLevel ?? u?.scopeLevel ?? 'SELF',
       scopeAll:     scope ? !!scope.isGlobal : !!(u?.scopeAll),
     };
+  }
+
+  private async lockFlockFxCurrencyPolicy(manager: { query: (sql: string, params?: unknown[]) => Promise<unknown> }, companyCode: string) {
+    await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+      [`flock-ar-currency-policy:${companyCode}:LAK`]);
   }
 
   private assertWritableOwnership(companyCode?: string | null, projectCode?: string | null): void {
@@ -107,8 +112,9 @@ export class ArReceiptsService {
   private async assertReceiptOwnership(receiptId: string): Promise<any> {
     const rows = await this.ds.query(
       `SELECT id, receipt_no, company_code, project_code, status, amount_original, currency_code,
-              exchange_rate, received_account_code, customer_name,customer_code,base_currency,amount_base
-       FROM fin_ar_receipts WHERE id = $1`,
+              exchange_rate, received_account_code, customer_name,customer_code,base_currency,amount_base,
+              to_jsonb(r)->>'flock_fx_quote_id' AS flock_fx_quote_id
+       FROM fin_ar_receipts r WHERE r.id = $1`,
       [receiptId],
     );
     if (!rows.length) throw new NotFoundException(`AR Receipt #${receiptId} 不存在`);
@@ -227,9 +233,20 @@ export class ArReceiptsService {
         || invoice.customer_code!==dto.customerCode || invoice.currency_code!==dto.currencyCode) {
         throw new BadRequestException('交付应收和收款身份不一致');
       }
+      if (!invoice.flock_fx_quote_id && invoice.base_currency !== invoice.currency_code) {
+        throw new ConflictException('外币交付应收缺少原始报价快照，不能通过普通收款入口绕过报价核验');
+      }
+      if (invoice.flock_fx_quote_id && !isFlockFxCurrencyPair(invoice.currency_code, invoice.base_currency)) {
+        throw new ConflictException('该应收的原币与本位币组合不受鸡群外币收款控制');
+      }
+      if (invoice.flock_fx_quote_id) {
+        const [pinnedQuote] = await this.ds.query(`SELECT id FROM fin_flock_ar_fx_quotes
+          WHERE id=$1 AND company_code=$2`, [invoice.flock_fx_quote_id, invoice.company_code]);
+        if (!pinnedQuote) throw new ConflictException('原应收汇率快照与公司不一致，须交财务核对');
+      }
       const amount=flockMoneyCents(dto.amountOriginal);
       dedicated='FR-' + id + '-' + createHash('sha256').update(key).digest('hex').slice(0,32);
-      if (invoice.flock_fx_quote_id && canUseFlockFx(invoice.company_code, invoice.currency_code, invoice.base_currency)) {
+      if (invoice.flock_fx_quote_id && isFlockFxCurrencyPair(invoice.currency_code, invoice.base_currency)) {
         return this.createFlockFxDraft(dto, dedicated, invoice.invoice_day, invoice.base_currency, user.userId, amount);
       }
       if (amount===0n || dto.projectCode?.trim() || !dto.receivedAccountCode?.trim() || dto.baseCurrency!==dto.currencyCode
@@ -302,11 +319,25 @@ export class ArReceiptsService {
           || (prior.receipt_method ?? null) !== (dto.receiptMethod ?? null)) {
           throw new ConflictException('原收款请求编号已绑定其他内容');
         }
+        // Legacy/test drafts cannot be replayed after production controls take effect.
+        // Confirmed receipt retries are validated against their pinned posting evidence.
+        if (prior.status === 'DRAFT') {
+          await this.lockFlockFxCurrencyPolicy(manager, dto.companyCode);
+        }
+        if (prior.status === 'DRAFT' && await usesFlockProductionFx(manager, dto.companyCode)) {
+          const [pinnedQuote] = await manager.query('SELECT control_purpose FROM fin_flock_ar_fx_quotes WHERE id=$1',
+            [prior.flock_fx_quote_id]);
+          if (pinnedQuote?.control_purpose !== 'PRODUCTION') {
+            throw new ConflictException('该收款草稿引用的不是生产日报价，请重新核对后创建');
+          }
+        }
         return { ...prior, id: Number(prior.id) };
       }
-      await lockFlockFxPeriod(manager, dto.companyCode, invoiceDay, dto.receiptDate);
+      await this.lockFlockFxCurrencyPolicy(manager, dto.companyCode);
+      const productionOnly = await usesFlockProductionFx(manager, dto.companyCode);
+      await lockFlockFxPeriod(manager, dto.companyCode, invoiceDay, dto.receiptDate, productionOnly);
       await lockFlockFxQuote(manager, dto.companyCode, dto.receiptDate);
-      const quote = await findFlockFxQuote(manager, dto.companyCode, dto.receiptDate);
+      const quote = await findFlockFxQuote(manager, dto.companyCode, dto.receiptDate, productionOnly);
       if (!quote) throw new ConflictException('收款生效日缺少已批准的 LAK→CNY 报价');
       if (isFlockFxTestQuote(quote)) {
         throw new ConflictException({ message: '该日仅有历史合成测试报价，不能创建新收款', reason_code: 'FX_QUOTE_TEST_ONLY' });
@@ -334,8 +365,8 @@ export class ArReceiptsService {
     if (dedicated && dto.receiveAccountId?.trim()) {
       throw new BadRequestException('交付收款确认须使用草稿中的原资金账户');
     }
-    if (dedicated && canUseFlockFx(rec.company_code, rec.currency_code, rec.base_currency)) {
-      return this.confirmFlockFx(receiptId, dto);
+    if (dedicated && rec.flock_fx_quote_id && isFlockFxCurrencyPair(rec.currency_code, rec.base_currency)) {
+      return this.confirmFlockFx(receiptId, dto, rec.company_code);
     }
     if (rec.status==='CONFIRMED' && dedicated) {
       const alloc=dto.allocations?.[0];
@@ -563,16 +594,18 @@ export class ArReceiptsService {
     }
   }
 
-  private async confirmFlockFx(receiptId: string, dto: ConfirmArReceiptDto) {
+  private async confirmFlockFx(receiptId: string, dto: ConfirmArReceiptDto, companyCode: string) {
     const user = this.currentUser();
     const requested = dto.allocations?.[0];
     if (!requested || dto.allocations.length !== 1) throw new BadRequestException('每笔 LAK 收款须全额核销一张交付应收');
     await this.ds.transaction(async manager => {
+      // Continuation quote approval also holds the policy lock before taking receipt or invoice row locks.
+      await this.lockFlockFxCurrencyPolicy(manager, companyCode);
       const [rec] = await manager.query(`SELECT *,receipt_date::text AS receipt_day
-        FROM fin_ar_receipts WHERE id=$1 FOR UPDATE`, [receiptId]);
+        FROM fin_ar_receipts WHERE id=$1 AND company_code=$2 FOR UPDATE`, [receiptId, companyCode]);
       if (!rec?.flock_fx_quote_id || !rec.receipt_no.startsWith('FR-' + requested.arInvoiceId + '-')
         || flockMoneyCents(rec.amount_original) !== flockMoneyCents(requested.allocatedAmountOriginal)
-        || !canUseFlockFx(rec.company_code, rec.currency_code, rec.base_currency) || rec.project_code) {
+        || !isFlockFxCurrencyPair(rec.currency_code, rec.base_currency) || rec.project_code) {
         throw new ConflictException('LAK 收款、交付应收和核销原币金额不一致');
       }
       this.assertWritableOwnership(rec.company_code, rec.project_code);
@@ -583,6 +616,9 @@ export class ArReceiptsService {
         || !rec.customer_code || ar.project_code || !rec.bank_ref) {
         throw new ConflictException('LAK 收款和原应收的公司、客户、币种或凭据不一致');
       }
+      const [invoiceQuote] = await manager.query(`SELECT id FROM fin_flock_ar_fx_quotes
+        WHERE id=$1 AND company_code=$2`, [ar.flock_fx_quote_id, ar.company_code]);
+      if (!invoiceQuote) throw new ConflictException('原应收汇率快照与公司不一致，须交财务核对');
       if (rec.status === 'CONFIRMED') {
         const [posted] = await manager.query(`SELECT 1 FROM fin_flock_ar_fx_events e
           JOIN fin_ar_receipt_allocations a ON a.id=e.allocation_id AND a.receipt_id=e.receipt_id AND a.ar_invoice_id=e.invoice_id
@@ -600,10 +636,11 @@ export class ArReceiptsService {
       }
       const amount = flockMoneyCents(rec.amount_original);
       if (amount === 0n || amount > flockMoneyCents(ar.balance_amount_original)) throw new BadRequestException('核销超过原币待收余额');
-      const period = await lockFlockFxPeriod(manager, ar.company_code, ar.invoice_day, rec.receipt_day);
+      const productionOnly = await usesFlockProductionFx(manager, ar.company_code);
+      const period = await lockFlockFxPeriod(manager, ar.company_code, ar.invoice_day, rec.receipt_day, productionOnly);
       await assertFlockFxEventOrder(manager, ar.id, rec.receipt_day);
       await lockFlockFxQuote(manager, ar.company_code, rec.receipt_day);
-      const quote = await findFlockFxQuote(manager, ar.company_code, rec.receipt_day);
+      const quote = await findFlockFxQuote(manager, ar.company_code, rec.receipt_day, productionOnly);
       if (isFlockFxTestQuote(quote)) {
         throw new ConflictException({ message: '该日仅有历史合成测试报价，不能确认新收款', reason_code: 'FX_QUOTE_TEST_ONLY' });
       }
@@ -631,7 +668,7 @@ export class ArReceiptsService {
         qr, accountId: acc.id, accountCode: acc.account_code, accountName: acc.account_name, companyCode: acc.company_code,
         companyName: acc.company_name, direction: 'IN', sourceType: 'AR_RECEIPT', sourceId: receiptId, sourceNo: rec.receipt_no,
         currencyCode: rec.currency_code, amount: cash, balanceAfter: balance, createdBy: user.userId,
-        transactionNumber: 'FX-AR-' + receiptId + '-IN', transactionDate: rec.receipt_day,
+        transactionNumber: 'FX-AR-' + receiptId + '-IN', transactionDate: rec.receipt_day + 'T00:00:00+07:00',
       });
       const [allocation] = await manager.query(`INSERT INTO fin_ar_receipt_allocations
         (receipt_id,receipt_no,ar_invoice_id,ar_no,allocated_amount_original,allocated_amount_base,currency_code)
@@ -661,28 +698,41 @@ export class ArReceiptsService {
     const scoped = await this.assertReceiptOwnership(receiptId);
     const user = this.currentUser();
     if (!user.scopeAll && user.scopeLevel==='PROJECT') throw new ForbiddenException('须由公司范围财务冲销交付收款');
+    const scopedFx = !!scoped.flock_fx_quote_id && isFlockFxCurrencyPair(scoped.currency_code, scoped.base_currency);
 
     const qr = this.ds.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
     try {
+      if (scopedFx) await this.lockFlockFxCurrencyPolicy(qr.manager, scoped.company_code);
       const [rec] = await qr.query(`SELECT *,receipt_date::text AS receipt_day FROM fin_ar_receipts WHERE id=$1 AND company_code=$2 FOR UPDATE`,
         [receiptId,scoped.company_code]);
       if (!rec || !['CONFIRMED','CANCELLED'].includes(rec.status) || rec.project_code) {
         throw new ConflictException('收款单未确认或不属于受控鸡群收款');
       }
       const allocations = await qr.query(`SELECT a.*,i.status AS invoice_status,i.ar_no AS invoice_no,
+        to_jsonb(i)->>'flock_fx_quote_id' AS invoice_fx_quote_id,
         i.company_code,i.customer_code,i.currency_code AS invoice_currency,i.received_amount_original,i.received_amount_base,
         i.amount_original,i.amount_base,i.base_currency,i.invoice_date::text AS invoice_day
         FROM fin_ar_receipt_allocations a JOIN fin_ar_invoices i ON i.id=a.ar_invoice_id
         WHERE a.receipt_id=$1 ORDER BY i.id FOR UPDATE OF i`,[receiptId]);
       const ar = allocations[0];
       const amount = flockMoneyCents(rec.amount_original);
-      const fx = !!rec.flock_fx_quote_id && canUseFlockFx(rec.company_code, rec.currency_code, rec.base_currency);
+      let invoiceQuoteOwnedByCompany = false;
+      if (ar?.invoice_fx_quote_id) {
+        const [invoiceQuote] = await qr.query(`SELECT company_code FROM fin_flock_ar_fx_quotes WHERE id=$1`,
+          [ar.invoice_fx_quote_id]);
+        invoiceQuoteOwnedByCompany = invoiceQuote?.company_code === ar.company_code;
+      }
+      // The invoice's immutable quote pin determines whether this is controlled FX.
+      // Current company eligibility is intentionally not consulted for continuation.
+      const fx = !!ar?.invoice_fx_quote_id && invoiceQuoteOwnedByCompany
+        && isFlockFxCurrencyPair(rec.currency_code, rec.base_currency);
+      if (fx && !scopedFx) throw new ConflictException('收款币种或报价快照已变化，请重新核对');
       if (allocations.length!==1 || !ar || !isFlockArNumber(ar.invoice_no) || ar.ar_no!==ar.invoice_no
         || ar.receipt_no!==rec.receipt_no || !rec.customer_code || ar.customer_code!==rec.customer_code
         || ar.company_code!==rec.company_code || ar.currency_code!==rec.currency_code || ar.invoice_currency!==rec.currency_code
-        || ar.base_currency!==(fx ? rec.base_currency : rec.currency_code) || amount===0n
+        || ar.base_currency!==(fx ? rec.base_currency : rec.currency_code) || (fx && !rec.flock_fx_quote_id) || amount===0n
         || flockMoneyCents(ar.allocated_amount_original)!==amount || (!fx && flockMoneyCents(ar.allocated_amount_base)!==amount)) {
         throw new ConflictException('只允许冲销全额核销到一张鸡群交付应收的原币收款');
       }
@@ -715,11 +765,12 @@ export class ArReceiptsService {
           [receiptId, reference, postedDay, reversal?.id, postedFx.cash_base, postedFx.ar_release_base, postedFx.fx_difference]);
           if (!reversed) throw new ConflictException('已冲销收款的退款凭据与本次请求不一致');
         } else {
-          const period = await lockFlockFxPeriod(qr.manager, rec.company_code, ar.invoice_day, postedDay);
+          const productionOnly = await usesFlockProductionFx(qr.manager, rec.company_code);
+          const period = await lockFlockFxPeriod(qr.manager, rec.company_code, ar.invoice_day, postedDay, productionOnly);
           await assertFlockFxEventOrder(qr.manager, ar.ar_invoice_id, postedDay);
           periodVersion = period.version;
           await lockFlockFxQuote(qr.manager, rec.company_code, postedDay);
-          const quote = await findFlockFxQuote(qr.manager, rec.company_code, postedDay);
+          const quote = await findFlockFxQuote(qr.manager, rec.company_code, postedDay, productionOnly);
           if (!quote) throw new ConflictException('退款日缺少已批准的 LAK→CNY 报价');
           if (isFlockFxTestQuote(quote)) {
             throw new ConflictException({ message: '退款日仅有历史合成测试报价，不能新建冲销', reason_code: 'FX_QUOTE_TEST_ONLY' });
@@ -755,7 +806,7 @@ export class ArReceiptsService {
         companyCode:account.company_code,companyName:account.company_name,direction:'OUT',sourceType:'AR_RECEIPT',
         sourceId:receiptId,sourceNo:rec.receipt_no,currencyCode:account.currency_code,amount:numericAmount,balanceAfter,
         remark:'鸡群收款冲销：' + reason,createdBy:user.userId,
-        ...(fx ? { transactionNumber: 'FX-AR-' + receiptId + '-OUT', transactionDate: postedDay } : {})});
+        ...(fx ? { transactionNumber: 'FX-AR-' + receiptId + '-OUT', transactionDate: postedDay + 'T00:00:00+07:00' } : {})});
       if (postedFx && refundMeasure) {
         await qr.query(`INSERT INTO fin_flock_ar_fx_events
           (receipt_id,direction,invoice_id,allocation_id,cash_transaction_id,receipt_quote_id,payment_reference,account_id,

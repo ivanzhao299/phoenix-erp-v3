@@ -213,6 +213,8 @@ jobs:
           export FLOCK_FINANCE_PG_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/phoenix_flock_followup_finance"
           pnpm exec jest --runInBand --runTestsByPath \
             src/modules/finance-v2/services/flock-delivery-receipts.pg.spec.ts \
+            src/modules/finance-v2/services/flock-ar-company-fx-controls.pg.spec.ts \
+            src/modules/finance-v2/services/flock-ar-company-policy-rollout.pg.spec.ts \
             src/modules/finance-v2/controllers/fin-flock-ar-currency-policy.pg.spec.ts
 
       - name: SALES_ORDER approval — Nest + PostgreSQL integration

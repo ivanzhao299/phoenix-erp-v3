@@ -3,7 +3,8 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { ClsService } from 'nestjs-cls';
 import { hasPerm } from '../../../auth/permissions.util';
-import { readFlockArCompanyEligibility, flockArCompanyPolicies } from './flock-ar-company-policy';
+import { readFlockArCompanyEligibility, resolveFlockArCompanyEligibility, flockArCompanyPolicies } from './flock-ar-company-policy';
+import { usesFlockRuntimeControls } from './flock-ar-fx';
 import type { DataScopeContext } from '../../org/services/data-scope.service';
 import { DataScopeService } from '../../org/services/data-scope.service';
 import type {
@@ -256,6 +257,10 @@ export class FlockArCurrencyPoliciesService {
       companyCode, businessDate, currencyCode, 'finance');
     const legacyAllowed = legacy.reason === null;
     const approvedAllowed = Boolean(approved);
+    const managed = await usesFlockRuntimeControls(this.ds.manager, companyCode, currencyCode);
+    const runtimeDecision = managed
+      ? await resolveFlockArCompanyEligibility(this.ds.manager, flockArCompanyPolicies, companyCode, businessDate, currencyCode, 'finance')
+      : legacy;
     return {
       company_code: companyCode,
       currency_code: currencyCode,
@@ -267,7 +272,8 @@ export class FlockArCurrencyPoliciesService {
       current_version: await this.currentVersion(this.ds.manager, companyCode, currencyCode),
       legacy: { allowed: legacyAllowed, reason: legacy.reason ?? null },
       comparison: approvedAllowed === legacyAllowed ? 'MATCH' : 'DIFFERENT',
-      runtime: 'LEGACY',
+      runtime: managed ? 'CONFIGURED' : 'LEGACY',
+      runtime_eligibility: { allowed: runtimeDecision.reason === null, reason: runtimeDecision.reason },
     };
   }
 
@@ -369,7 +375,7 @@ export class FlockArCurrencyPoliciesService {
     return this.permittedCompanyCodes();
   }
 
-  private async assertCompanyScope(companyCode: string) {
+  async assertCompanyScope(companyCode: string) {
     if (typeof companyCode !== 'string' || !companyCode.trim()) throw new BadRequestException('缺少公司编码');
     const companies = await this.permittedCompanyCodes();
     if (!companies.includes(companyCode)) throw new ForbiddenException('无权办理该公司的币种资格');
