@@ -11,6 +11,7 @@ import { FinancialReportsController }   from './controllers/financial-reports.co
 import { FinanceOrderBridgeController } from './controllers/finance-order-bridge.controller';
 import { FinArLedgerController }        from './controllers/fin-ar-ledger.controller';
 import { FinArReconciliationController } from './controllers/fin-ar-reconciliation.controller';
+import { FinFlockArCurrencyPolicyController } from './controllers/fin-flock-ar-currency-policy.controller';
 import { ApAdapterService }     from './services/ap-adapter.service';
 import { ApInvoicesService }    from './services/ap-invoices.service';
 import { ArInvoicesService }    from './services/ar-invoices.service';
@@ -25,6 +26,7 @@ import { ReimbursementsService }           from './services/reimbursements.servi
 import { FinancialReportsService }         from './services/financial-reports.service';
 import { ArLedgerService }                 from './services/ar-ledger.service';
 import { ArReconciliationService }         from './services/ar-reconciliation.service';
+import { FlockArCurrencyPoliciesService } from './services/flock-ar-currency-policies.service';
 import {
   FinApInvoiceEntity,
   FinArInvoiceEntity,
@@ -109,6 +111,7 @@ import {
     FinanceOrderBridgeController,
     FinArLedgerController,
     FinArReconciliationController,
+    FinFlockArCurrencyPolicyController,
   ],
   providers: [
     ApAdapterService, ApInvoicesService,
@@ -119,6 +122,7 @@ import {
     FinancialReportsService,
     ArLedgerService,
     ArReconciliationService,
+    FlockArCurrencyPoliciesService,
   ],
   exports: [
     ApAdapterService, ApInvoicesService,
