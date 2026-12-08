@@ -780,9 +780,10 @@ for (const mobile of [false, true]) {
       await expect.poll(() => requests).toContain('LAK');
       await currency.selectOption('CNY');
       const preview = form.getByRole('region', { name: '财务试点预检' });
-      await expect(preview.getByRole('status').filter({ hasText: '所选币种符合当前试点范围，凭已过账原单由财务核单。' })).toBeVisible();
+      const supported = preview.getByRole('status').filter({ hasText: '所选币种符合当前试点范围；过账后由财务核对记账期间和业务日期报价。' });
+      await expect(supported).toBeVisible();
       releaseLak();
-      await expect(preview.getByRole('status').filter({ hasText: '所选币种符合当前试点范围，凭已过账原单由财务核单。' })).toBeVisible();
+      await expect(supported).toBeVisible();
       expect(requests).toContain('CNY');
     });
 
