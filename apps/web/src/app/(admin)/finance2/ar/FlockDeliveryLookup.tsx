@@ -3,6 +3,7 @@
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
 import css from './FlockDeliveryLookup.module.css';
 import FlockSettlementRestriction from '@/components/breeding/FlockSettlementRestriction';
+import { flockSettlementReasonLabel } from '@/components/breeding/flock-settlement-labels';
 import { documentIdPattern } from '@/components/breeding/flock-lifecycle-workspace';
 import { ConfirmDialogV2, Panel, StatusBadge } from '@/components/design-system';
 import { inputField, primaryActionButton, secondaryActionButton } from '@/components/design-system/cockpit-styles';
@@ -209,11 +210,13 @@ function DeliveryLookup({ editable, canApprove, onOpenInvoice, onLinked, refresh
   const baseCurrency = result?.base_currency ?? (sameCurrency ? 'CNY' : undefined);
   const baseAmount = result?.amount_base ?? (sameCurrency ? result.settlement_amount : undefined);
   const collectionLabel = result?.collection_status ? t(`flockCash.${result.collection_status}`) : t('flockCash.unknown');
+  const fxRestriction = result?.creation_status === 'OUT_OF_SCOPE' && result.reason_code?.startsWith('FX_');
   const summaryStatus = result?.invoice_id ? `${t('flockCash.linked')} · ${collectionLabel}`
     : result?.creation_status === 'READY' ? t('flockFx.ready')
       : result?.creation_status === 'REVIEW_REQUIRED' ? t('flockCash.REVIEW_REQUIRED')
-        : result ? t('flockCash.OUT_OF_SCOPE') : '';
-  const badgeStatus = result?.collection_status === 'REVIEW_REQUIRED' || result?.creation_status === 'REVIEW_REQUIRED'
+        : fxRestriction ? [result.business_date, t(flockSettlementReasonLabel(result.reason_code))].filter(Boolean).join(' · ')
+          : result ? t('flockCash.OUT_OF_SCOPE') : '';
+  const badgeStatus = fxRestriction || result?.collection_status === 'REVIEW_REQUIRED' || result?.creation_status === 'REVIEW_REQUIRED'
     ? 'WARNING' : result?.collection_status === 'RECEIVED' || result?.creation_status === 'READY' ? 'SUCCESS' : 'INFO';
   const reviewReason = result?.reason_code === 'AR_IDENTITY_CONFLICT' ? t('flockCash.identityConflict')
     : result?.reason_code === 'OTHER_AR_REFERENCE' ? t('flockCash.otherArReference')
@@ -284,8 +287,9 @@ function DeliveryLookup({ editable, canApprove, onOpenInvoice, onLinked, refresh
           {result.rate_date && <> · {result.rate_date}</>}
         </p>}
       </section>
-      {result.creation_status === 'OUT_OF_SCOPE' && <FlockSettlementRestriction
+      {result.creation_status === 'OUT_OF_SCOPE' && !fxRestriction && <FlockSettlementRestriction
         reason={result.reason_code} currency={result.currency_code} allowedCurrencies={result.allowed_currency_codes} />}
+      {fxRestriction && <p className={css.inlineMeta}>{t('flockCash.postedFinanceReview')}</p>}
       <details className={css.details}>
         <summary>{t('flockCash.originalDetails')}</summary>
         <dl className={css.fields}>{fields.map(([label, value]) =>
@@ -301,6 +305,7 @@ function DeliveryLookup({ editable, canApprove, onOpenInvoice, onLinked, refresh
       {canApprove && result.company_code === 'COMP-LAO-AGRI' && result.currency_code === 'LAK' && result.business_date
         && (result.base_currency === 'CNY' || result.reason_code?.startsWith('FX_')) &&
         <FlockFxControls key={result.document_id}
+          originalDate={result.business_date}
           onChanged={() => void load(result.document_id, 'refresh')} />}
     </div>}
     </Panel>

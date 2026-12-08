@@ -5,6 +5,21 @@ export const flockFxCompany = 'COMP-LAO-AGRI';
 export const flockFxCurrency = 'LAK';
 export const flockFxBase = 'CNY';
 export const authorizedFlockFxTestReference = 'ISSUE-677-SYNTHETIC-2026-12-05';
+export const flockFxPilotStart = '2026-12-04';
+export const flockFxPilotEnd = '2026-12-31';
+
+export function isFlockFxPilotDate(day: string) {
+  return day >= flockFxPilotStart && day <= flockFxPilotEnd;
+}
+
+export function isFlockFxTestQuote(quote: { source_reference?: string } | null | undefined) {
+  return quote?.source_reference?.trim().toUpperCase() === authorizedFlockFxTestReference;
+}
+
+export function requireFlockFxPilotDate(day: string) {
+  if (!isFlockFxPilotDate(day)) throw new ConflictException('本试点仅开放孟赛 2026 年 12 月日报价');
+  if (day > flockFxToday()) throw new ConflictException('不能批准未来日期的孟赛报价');
+}
 
 export function canUseFlockFx(company: string, currency: string, base: string) {
   return company === flockFxCompany && currency === flockFxCurrency && base === flockFxBase;
@@ -14,7 +29,8 @@ export function normalizeFlockFxRate(input: string) {
   if (!/^\d{1,10}(?:\.\d{1,8})?$/.test(input) || !/[1-9]/.test(input)) {
     throw new BadRequestException('汇率须为正数，最多八位小数');
   }
-  return input;
+  const [whole, fraction = ''] = input.split('.');
+  return `${whole.replace(/^0+(?=\d)/, '')}.${fraction.padEnd(8, '0')}`;
 }
 
 export function requireFlockFxDate(input: string) {
@@ -77,7 +93,11 @@ export async function lockFlockFxPeriod(db: EntityManager, company: string, invo
   if (postingDay < invoiceDay || postingDay > flockFxToday() || postingDay.slice(0, 7) !== invoiceDay.slice(0, 7)) {
     throw new ConflictException('本试点仅在同一开放期间核销或冲销外币应收，跨期请交财务核对');
   }
-  const period = await findFlockFxPeriod(db, company, postingDay, true);
+  return requireOpenFlockFxPeriod(db, company, postingDay);
+}
+
+export async function requireOpenFlockFxPeriod(db: EntityManager, company: string, day: string) {
+  const period = await findFlockFxPeriod(db, company, day, true);
   if (!period) throw new ConflictException('外币应收记账期间未开放');
   return period;
 }
