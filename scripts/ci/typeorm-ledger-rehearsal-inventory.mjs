@@ -356,6 +356,12 @@ export const featureMigrations = Object.freeze([
     effective_name: 'DongpengTestBaselineInventory1796644800000',
     timestamp: 1796644800000,
   }),
+  Object.freeze({
+    source_file: 'apps/api/dist/database/migrations/1796731200000-FlockArCurrencyPolicies.js',
+    class_name: 'FlockArCurrencyPolicies1796731200000',
+    effective_name: 'FlockArCurrencyPolicies1796731200000',
+    timestamp: 1796731200000,
+  }),
 ]);
 const pinned = JSON.parse(fs.readFileSync(new URL('./typeorm-ledger-rehearsal-historical-inventory.json', import.meta.url), 'utf8'));
 const sorted = entries => [...entries].sort((a,b) => a.timestamp-b.timestamp);
