@@ -9,8 +9,9 @@ import { hasPerm } from '../../../auth/permissions.util';
 import { flockArNumber, flockMoneyCents, isFlockArNumber } from './flock-ar-receipts';
 import { readFlockArCompanyEligibility, flockArCompanyPolicies } from './flock-ar-company-policy';
 import { authorizedFlockFxTestReference, canUseFlockFx, findFlockFxQuote, flockFxBase, flockFxCompany, flockFxToday,
-  isFlockFxSchemaReady, lockFlockFxPeriodChange, lockFlockFxQuote, normalizeFlockFxRate,
-  readFlockFxPeriod, requireFlockFxDate, requireFlockFxSchema } from './flock-ar-fx';
+  isFlockFxPilotDate, isFlockFxSchemaReady, isFlockFxTestQuote, lockFlockFxPeriodChange, lockFlockFxQuote, normalizeFlockFxRate,
+  readFlockFxPeriod, requireFlockFxDate, requireFlockFxPilotDate, requireFlockFxSchema,
+  requireOpenFlockFxPeriod } from './flock-ar-fx';
 import type { ApproveFlockFxQuoteDto, SetFlockFxPeriodDto } from '../dto/ar-receipt.dto';
 import type { DataScopeContext } from '../../org/services/data-scope.service';
 import {
@@ -269,7 +270,11 @@ export class ArInvoicesService {
     await requireFlockFxSchema(this.ds.manager);
     const quote = await findFlockFxQuote(this.ds.manager, flockFxCompany, day);
     const period = await readFlockFxPeriod(this.ds.manager, flockFxCompany, day);
-    return { quote: quote ?? null, period: period ?? null, can_manage: !this.cls.get('user')?.impersonatedBy };
+    const canManage = !this.cls.get('user')?.impersonatedBy;
+    const canApproveQuote = canManage && isFlockFxPilotDate(day)
+      && day <= flockFxToday() && period?.state === 'OPEN';
+    return { quote: quote ?? null, period: period ?? null, can_manage: canManage,
+      rate_date: day, can_approve_quote: canApproveQuote };
   }
 
   async approveFlockFxQuote(dto: ApproveFlockFxQuoteDto) {
@@ -280,17 +285,22 @@ export class ArInvoicesService {
     if (!reference) throw new BadRequestException('请填写报价来源或审批凭据编号');
     return this.ds.transaction(async manager => {
       await requireFlockFxSchema(manager);
-      if (reference !== authorizedFlockFxTestReference || day !== '2026-12-05' || rate !== '0.00035783') {
-        throw new ConflictException('本次只授权孟赛 2026-12-05 的合成测试报价');
+      requireFlockFxPilotDate(day);
+      if (isFlockFxTestQuote({ source_reference: reference })) {
+        throw new ConflictException({ message: '该凭据为保留的历史合成测试标记，不可用于新报价', reason_code: 'FX_QUOTE_TEST_ONLY' });
       }
+      // Use the same period→quote lock order as draft/confirmation posting.
+      await requireOpenFlockFxPeriod(manager, flockFxCompany, day);
       await lockFlockFxQuote(manager, flockFxCompany, day);
       const previous = await findFlockFxQuote(manager, flockFxCompany, day);
-      if (previous?.source_reference === reference && previous.rate === rate) return previous;
-      if (previous || dto.expectedRevision !== 0) throw new ConflictException('该日报价已存在，请交财务核对');
+      const previousRevision = Number(previous?.revision ?? 0);
+      if (previous && previous.source_reference === reference && previous.rate === rate
+        && (dto.expectedRevision === previousRevision || dto.expectedRevision === previousRevision - 1)) return previous;
+      if (dto.expectedRevision !== previousRevision) throw new ConflictException('日报价版本已变化，请刷新后重新核对');
       const [quote] = await manager.query(`INSERT INTO fin_flock_ar_fx_quotes
         (company_code,rate_date,rate,revision,source_reference,approved_by) VALUES($1,$2,$3,$4,$5,$6)
         RETURNING id::text,rate_date::text,rate::text,revision,source_reference`,
-      [flockFxCompany, day, rate, dto.expectedRevision + 1, reference, actor]);
+      [flockFxCompany, day, rate, previousRevision + 1, reference, actor]);
       return quote;
     });
   }
@@ -396,12 +406,16 @@ export class ArInvoicesService {
               if (create) await lockFlockFxQuote(manager, settlement.company_code, settlement.business_date);
               quote = await findFlockFxQuote(manager, settlement.company_code, settlement.business_date);
               if (!quote) reason = 'FX_QUOTE_MISSING';
+              else if (isFlockFxTestQuote(quote)) reason = 'FX_QUOTE_TEST_ONLY';
               else if (create && String(quote.revision) !== quoteRevision) {
                 reason = 'FX_QUOTE_CHANGED';
               } else {
-                const [amount] = await manager.query('SELECT round($1::numeric*$2::numeric,2)::text AS base', [settlement.amount, quote.rate]);
+                const [amount] = await manager.query(`WITH valuation AS (SELECT round($1::numeric*$2::numeric,2) AS base)
+                  SELECT base::text, greatest($1::numeric,base)*100 > $3::numeric AS exceeds_money_limit FROM valuation`,
+                [settlement.amount, quote.rate, Number.MAX_SAFE_INTEGER]);
                 amountBase = amount.base;
-                if (flockMoneyCents(settlement.amount) === 0n || flockMoneyCents(amount.base) === 0n) reason = 'FX_AMOUNT_ROUNDS_TO_ZERO';
+                if (amount.exceeds_money_limit) reason = 'FX_AMOUNT_OUT_OF_RANGE';
+                else if (flockMoneyCents(settlement.amount) === 0n || flockMoneyCents(amount.base) === 0n) reason = 'FX_AMOUNT_ROUNDS_TO_ZERO';
               }
             }
           }
@@ -456,7 +470,7 @@ export class ArInvoicesService {
     const fx = fxEligible && await isFlockFxSchemaReady(manager);
     const [summary] = await manager.query(`SELECT i.id::text AS invoice_id,i.ar_no,
       i.amount_original::text AS amount,
-      ${fx ? 'i.base_currency,i.amount_base::text,i.exchange_rate::text,q.rate_date::text,' : ''}
+      ${fx ? 'i.base_currency,i.amount_base::text,i.exchange_rate::text,q.rate_date::text,q.revision AS quote_revision,' : ''}
       COALESCE(paid.total,0)::numeric(18,2)::text AS received_amount,
       (i.amount_original-COALESCE(paid.total,0))::numeric(18,2)::text AS outstanding_amount,
       CASE ${fx ? "WHEN i.flock_fx_quote_id IS NOT NULL AND COALESCE(paid.total,0)<>i.received_amount_original THEN 'REVIEW_REQUIRED'" : ''}

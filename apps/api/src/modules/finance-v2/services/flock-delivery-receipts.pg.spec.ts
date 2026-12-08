@@ -288,7 +288,7 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
   it('posts, partially settles, and reverses the pilot LAK receivable through HTTP and PostgreSQL', async () => {
     jest.useFakeTimers({ doNotFake: ['nextTick','setImmediate','clearImmediate','setTimeout','clearTimeout',
       'setInterval','clearInterval','performance','hrtime','queueMicrotask'] });
-    jest.setSystemTime(new Date('2026-12-10T11:00:00+07:00'));
+    jest.setSystemTime(new Date('2026-12-08T11:00:00+07:00'));
     const migration = db.createQueryRunner();
     try {
       await new FlockArFxPilot1796475600000().up(migration);
@@ -301,10 +301,19 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     scopeLevel = 'COMPANY';
     const id = randomUUID();
     const readinessId = randomUUID();
+    const legacyId = randomUUID();
+    const testOnlyId = randomUUID();
+    const outOfRangeId = randomUUID();
     await db.query("INSERT INTO brd_flock_documents VALUES($1,$2,'SELL_HELD','POSTED','2026-12-04')", [id, company]);
     await db.query("INSERT INTO brd_flock_sales_settlements VALUES($1,$2,$3,'LAK',500000,'TEST-SIGNED','held',500,1000)", [id, company, customer]);
-    await db.query("INSERT INTO brd_flock_documents VALUES($1,$2,'SELL_HELD','POSTED','2026-12-05')", [readinessId, company]);
-    await db.query("INSERT INTO brd_flock_sales_settlements VALUES($1,$2,$3,'LAK',500000,'cs','held',500,1000)", [readinessId, company, customer]);
+    await db.query("INSERT INTO brd_flock_documents VALUES($1,$2,'SELL_HELD','POSTED','2026-12-08')", [readinessId, company]);
+    await db.query("INSERT INTO brd_flock_sales_settlements VALUES($1,$2,$3,'LAK',20000,'151515','held',200,100)", [readinessId, company, customer]);
+    await db.query("INSERT INTO brd_flock_documents VALUES($1,$2,'SELL_HELD','POSTED','2026-12-05')", [legacyId, company]);
+    await db.query("INSERT INTO brd_flock_sales_settlements VALUES($1,$2,$3,'LAK',500000,'legacy-cs','held',500,1000)", [legacyId, company, customer]);
+    await db.query("INSERT INTO brd_flock_documents VALUES($1,$2,'SELL_HELD','POSTED','2026-12-05')", [testOnlyId, company]);
+    await db.query("INSERT INTO brd_flock_sales_settlements VALUES($1,$2,$3,'LAK',20000,'test-only-cs','held',200,100)", [testOnlyId, company, customer]);
+    await db.query("INSERT INTO brd_flock_documents VALUES($1,$2,'SELL_HELD','POSTED','2026-12-07')", [outOfRangeId, company]);
+    await db.query("INSERT INTO brd_flock_sales_settlements VALUES($1,$2,$3,'LAK',20000,'range-cs','held',200,100)", [outOfRangeId, company, customer]);
     await db.query(`INSERT INTO fin_cash_accounts(account_code,account_name,company_code,currency_code) VALUES
       ('MONG-LAK-TEST','Fixture LAK', $1,'LAK'),('MONG-CNY-TEST','Fixture CNY', $1,'CNY')`, [company]);
 
@@ -324,7 +333,7 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     const base = '/api/v2/finance/ar';
     const original = base + '/flock-settlements/' + id;
     const readiness = base + '/flock-settlements/' + readinessId;
-    const controls = () => api.get(base + '/flock-fx/controls?date=2026-12-05').set('x-test-operation','M');
+    const controls = (date = '2026-12-08') => api.get(base + '/flock-fx/controls?date=' + date).set('x-test-operation','M');
     const get = (path: string) => api.get(path).set('x-test-operation','V');
     const post = (path: string, role: 'E' | 'A' | 'M' = 'E') => api.post(base + path).set('x-test-operation',role);
     const testReference = 'ISSUE-677-SYNTHETIC-2026-12-05';
@@ -335,36 +344,141 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
     const period = (state: string, version: number) => ({
       month: '2026-12', state, expectedVersion: version, sourceReference: testReference,
     });
-    const testQuote = { rateDate: '2026-12-05', rate: '0.00035783', expectedRevision: 0, sourceReference: testReference };
+    const dailyQuote = { rateDate: '2026-12-08', rate: '0.00041', expectedRevision: 0,
+      sourceReference: 'MONG-QUOTE-EVIDENCE-2026-12-08' };
+    const [legacyQuote] = await db.query(`INSERT INTO fin_flock_ar_fx_quotes
+      (company_code,rate_date,rate,revision,source_reference,approved_by) VALUES($1,'2026-12-05','0.00035783',1,$2,'legacy-fixture') RETURNING id`,
+      [company, testReference]);
+    const [legacyInvoice] = await db.query(`INSERT INTO fin_ar_invoices
+      (ar_no,source_type,source_no,company_code,customer_code,customer_name,invoice_date,currency_code,base_currency,
+       amount_original,exchange_rate,amount_base,balance_amount_original,balance_amount_base,status,collection_status,
+       created_by,updated_by,flock_fx_quote_id)
+      VALUES($1,'MANUAL',$2,$3,$4,'Fixture customer','2026-12-05','LAK','CNY',500000,0.00035783,178.92,
+       500000,178.92,'OPEN','UNRECEIVED','legacy-fixture','legacy-fixture',$5) RETURNING id`,
+      ['AR-FLOCK-' + legacyId, legacyId, company, customer, legacyQuote.id]);
+    const [legacyAccount] = await db.query(`INSERT INTO fin_cash_accounts
+      (account_code,account_name,company_code,currency_code,opening_balance,current_balance)
+      VALUES('MONG-LEGACY-LAK','Legacy fixture account',$1,'LAK',500000,500000) RETURNING id`, [company]);
+    const [legacyReceipt] = await db.query(`INSERT INTO fin_ar_receipts
+      (receipt_no,company_code,customer_code,customer_name,receipt_date,currency_code,amount_original,exchange_rate,
+       amount_base,base_currency,receipt_method,received_account_code,bank_ref,status,created_by,updated_by,flock_fx_quote_id)
+      VALUES('FR-LEGACY-SYNTHETIC',$1,$2,'Fixture customer','2026-12-05','LAK',500000,0.00035783,178.92,'CNY',
+       'BANK_TRANSFER','MONG-LEGACY-LAK','LEGACY-BANK-REF','CONFIRMED','legacy-fixture','legacy-fixture',$3) RETURNING id`,
+      [company, customer, legacyQuote.id]);
+    const [legacyTransaction] = await db.query(`INSERT INTO fin_cash_transactions
+      (txn_no,account_id,account_code,account_name,company_code,direction,source_type,source_id,source_no,currency_code,
+       amount,balance_after,txn_date,remark,created_by)
+      VALUES('TX-LEGACY-SYNTHETIC',$1,'MONG-LEGACY-LAK','Legacy fixture account',$2,'IN','AR_RECEIPT',$3,
+       'FR-LEGACY-SYNTHETIC','LAK',500000,500000,'2026-12-05','legacy fixture','legacy-fixture') RETURNING id`,
+      [legacyAccount.id, company, legacyReceipt.id]);
+    const [legacyAllocation] = await db.query(`INSERT INTO fin_ar_receipt_allocations
+      (receipt_id,receipt_no,ar_invoice_id,ar_no,allocated_amount_original,allocated_amount_base,currency_code)
+      VALUES($1,'FR-LEGACY-SYNTHETIC',$2,$3,500000,178.92,'LAK') RETURNING id`,
+      [legacyReceipt.id, legacyInvoice.id, 'AR-FLOCK-' + legacyId]);
+    await db.query(`UPDATE fin_ar_invoices SET received_amount_original=500000,received_amount_base=178.92,
+      balance_amount_original=0,balance_amount_base=0,status='RECEIVED',collection_status='RECEIVED' WHERE id=$1`,
+      [legacyInvoice.id]);
+    await db.query(`INSERT INTO fin_flock_ar_fx_events
+      (receipt_id,direction,invoice_id,allocation_id,cash_transaction_id,receipt_quote_id,payment_reference,account_id,
+       posting_date,period_version,cash_base,ar_release_base,fx_difference,actor)
+      VALUES($1,'IN',$2,$3,$4,$5,'LEGACY-BANK-REF',$6,'2026-12-05',1,178.92,178.92,0,'legacy-fixture')`,
+      [legacyReceipt.id, legacyInvoice.id, legacyAllocation.id, legacyTransaction.id, legacyQuote.id, legacyAccount.id]);
     try {
       expect((await get(original).expect(200)).body).toMatchObject({ reason_code: 'FX_PERIOD_NOT_CONFIGURED', currency_code: 'LAK' });
+      expect((await get(readiness).expect(200)).body).toMatchObject({ reason_code: 'FX_PERIOD_NOT_CONFIGURED', business_date: '2026-12-08' });
+      expect((await get(base + '/flock-settlements/' + legacyId).expect(200)).body).toMatchObject({
+        creation_status: 'EXISTING', invoice_id: String(legacyInvoice.id), exchange_rate: '0.00035783',
+        amount_base: '178.92', rate_date: '2026-12-05', quote_revision: 1,
+        collection_status: 'RECEIVED', received_amount: '500000.00', outstanding_amount: '0.00',
+      });
+      expect((await get(base + '/invoices/' + legacyInvoice.id).expect(200)).body).toMatchObject({
+        id: String(legacyInvoice.id), flock_fx_quote_id: String(legacyQuote.id), exchange_rate: '0.00035783',
+        received_amount_original: '500000.00', balance_amount_original: '0.00',
+      });
+      expect((await controls().expect(200)).body).toMatchObject({
+        quote: null, period: null, rate_date: '2026-12-08', can_approve_quote: false,
+      });
       await post('/flock-fx/periods','A').send(period('OPEN',0)).expect(403);
       shadow = true;
-      expect((await controls().expect(200)).body).toEqual({ quote: null, period: null, can_manage: false });
+      expect((await controls().expect(200)).body).toMatchObject({ quote: null, period: null, can_manage: false,
+        rate_date: '2026-12-08', can_approve_quote: false });
       await post('/flock-fx/periods','M').send(period('OPEN',0)).expect(403);
-      await post('/flock-fx/quotes','M').send(testQuote).expect(403);
-      expect((await controls().expect(200)).body).toEqual({ quote: null, period: null, can_manage: false });
+      await post('/flock-fx/quotes','M').send(dailyQuote).expect(403);
+      expect((await controls().expect(200)).body).toMatchObject({ quote: null, period: null, can_manage: false,
+        rate_date: '2026-12-08', can_approve_quote: false });
       shadow = false;
       ledgerEditor = false;
       await post('/flock-fx/periods','M').send(period('OPEN',0)).expect(403);
       ledgerEditor = true;
       await post('/flock-fx/periods','M').send({ ...period('OPEN',0), sourceReference: 'UNVERIFIED' }).expect(409);
       await post('/flock-fx/periods','M').send({ ...period('OPEN',0), month: '2027-01' }).expect(409);
-      await post('/flock-fx/quotes','M').send({ ...testQuote, rate: '0.00040000' }).expect(409);
-      await post('/flock-fx/quotes','M').send(testQuote).expect(201);
-      expect((await controls().expect(200)).body).toMatchObject({ period: null, quote: { rate: testQuote.rate } });
-      expect((await get(readiness).expect(200)).body.reason_code).toBe('FX_PERIOD_NOT_CONFIGURED');
+      await post('/flock-fx/quotes','M').send(dailyQuote).expect(409);
       await post('/flock-fx/periods','M').send(period('OPEN',0)).expect(201);
       expect((await get(original).expect(200)).body.reason_code).toBe('FX_QUOTE_MISSING');
-      expect((await controls().expect(200)).body).toMatchObject({ can_manage: true,
-        period: { state: 'OPEN', version: 1 }, quote: { rate: testQuote.rate, revision: 1 } });
-      jest.setSystemTime(new Date('2026-12-04T16:59:00Z'));
+      expect((await get(base + '/flock-settlements/' + testOnlyId).expect(200)).body)
+        .toMatchObject({ creation_status: 'OUT_OF_SCOPE', reason_code: 'FX_QUOTE_TEST_ONLY' });
+      await post('/flock-settlements/' + testOnlyId + '?quoteRevision=1').send({}).expect(409);
+      expect(await db.query('SELECT id FROM fin_ar_invoices WHERE source_no=$1', [testOnlyId])).toEqual([]);
+      expect((await controls('2026-12-05').expect(200)).body.quote)
+        .toMatchObject({ rate: '0.00035783', revision: 1, source_reference: testReference });
+      await post('/flock-fx/quotes','M').send({ rateDate: '2026-12-05', rate: '0.00035783', expectedRevision: 1,
+        sourceReference: 'MONG-QUOTE-EVIDENCE-2026-12-05' }).expect(201);
+      expect((await get(base + '/flock-settlements/' + testOnlyId).expect(200)).body)
+        .toMatchObject({ creation_status: 'READY', reason_code: null, exchange_rate: '0.00035783',
+          amount_base: '7.16', quote_revision: 2 });
+      expect((await get(base + '/flock-settlements/' + legacyId).expect(200)).body)
+        .toMatchObject({ creation_status: 'EXISTING', invoice_id: String(legacyInvoice.id), quote_revision: 1,
+          exchange_rate: '0.00035783', amount_base: '178.92', collection_status: 'RECEIVED',
+          received_amount: '500000.00', outstanding_amount: '0.00' });
+      expect((await controls().expect(200)).body).toMatchObject({ can_manage: true, rate_date: '2026-12-08',
+        can_approve_quote: true, period: { state: 'OPEN', version: 1 }, quote: null });
+      expect((await controls('2026-12-31').expect(200)).body).toMatchObject({
+        rate_date: '2026-12-31', can_approve_quote: false,
+      });
+      companies = ['CB'];
+      await post('/flock-fx/quotes','M').send(dailyQuote).expect(403);
+      companies = [company];
+      await post('/flock-fx/quotes','M').send({ ...dailyQuote, rateDate: '2027-01-01' }).expect(409);
+      await post('/flock-fx/quotes','M').send({ ...dailyQuote, rateDate: '2027-02-01' }).expect(409);
+      await post('/flock-fx/quotes','M').send({ ...dailyQuote, rateDate: '2026-12-31' }).expect(409);
+      await post('/flock-fx/quotes','M').send({ ...dailyQuote, sourceReference: testReference }).expect(409);
+      const concurrentQuotes = await Promise.all([
+        post('/flock-fx/quotes','M').send(dailyQuote), post('/flock-fx/quotes','M').send(dailyQuote),
+      ]);
+      expect(concurrentQuotes.map(result => result.status)).toEqual([201,201]);
+      expect(concurrentQuotes[0].body.id).toBe(concurrentQuotes[1].body.id);
+      expect(await db.query(`SELECT count(*)::int AS count FROM fin_flock_ar_fx_quotes
+        WHERE company_code=$1 AND rate_date='2026-12-08'`, [company])).toEqual([{ count: 1 }]);
+      const approved = concurrentQuotes.find(result => result.status === 201)!.body;
+      expect(approved).toMatchObject({ rate_date: '2026-12-08', rate: '0.00041000', revision: 1,
+        source_reference: dailyQuote.sourceReference });
+      await post('/flock-fx/quotes','M').send({ ...dailyQuote, expectedRevision: 1 }).expect(201);
+      await post('/flock-fx/quotes','M').send({ ...dailyQuote, rate: '0.000358', expectedRevision: 0,
+        sourceReference: 'STALE-QUOTE-RETRY' }).expect(409);
+      const versionedDate = { ...dailyQuote, rateDate: '2026-12-06', rate: '0.000358', sourceReference: 'MONG-QUOTE-EVIDENCE-2026-12-06' };
+      await post('/flock-fx/quotes','M').send(versionedDate).expect(201);
+      await post('/flock-fx/quotes','M').send(versionedDate).expect(201);
+      await post('/flock-fx/quotes','M').send({ ...versionedDate, rate: '0.000359', expectedRevision: 1,
+        sourceReference: 'MONG-QUOTE-EVIDENCE-2026-12-06-R2' }).expect(201);
+      expect(await db.query(`SELECT revision,rate::text FROM fin_flock_ar_fx_quotes
+        WHERE company_code=$1 AND rate_date='2026-12-06' ORDER BY revision`, [company]))
+        .toEqual([{ revision: 1, rate: '0.00035800' }, { revision: 2, rate: '0.00035900' }]);
+      expect((await controls().expect(200)).body).toMatchObject({ can_approve_quote: true,
+        quote: { rate: '0.00041000', revision: 1 } });
+      const outOfRangeQuote = { ...dailyQuote, rateDate: '2026-12-07', rate: '9999999999',
+        sourceReference: 'MONG-QUOTE-EVIDENCE-2026-12-07-OUT-OF-RANGE' };
+      await post('/flock-fx/quotes','M').send(outOfRangeQuote).expect(201);
+      expect((await get(base + '/flock-settlements/' + outOfRangeId).expect(200)).body)
+        .toMatchObject({ creation_status: 'OUT_OF_SCOPE', reason_code: 'FX_AMOUNT_OUT_OF_RANGE' });
+      await post('/flock-settlements/' + outOfRangeId + '?quoteRevision=1').send({}).expect(409);
+      expect(await db.query('SELECT id FROM fin_ar_invoices WHERE source_no=$1', [outOfRangeId])).toEqual([]);
+      jest.setSystemTime(new Date('2026-12-07T16:59:00Z'));
       expect((await get(readiness).expect(200)).body.reason_code).toBe('FX_DELIVERY_DATE_IN_FUTURE');
-      jest.setSystemTime(new Date('2026-12-04T17:00:00Z'));
+      jest.setSystemTime(new Date('2026-12-07T17:00:00Z'));
       shadow = true;
       const preview = (await get(readiness).expect(200)).body;
-      expect(preview).toMatchObject({ document_id: readinessId, receipt_reference: 'cs', settlement_amount: '500000.00',
-        currency_code: 'LAK', base_currency: 'CNY', exchange_rate: testQuote.rate, amount_base: '178.92',
+      expect(preview).toMatchObject({ document_id: readinessId, receipt_reference: '151515', settlement_amount: '20000.00',
+        currency_code: 'LAK', base_currency: 'CNY', exchange_rate: '0.00041000', amount_base: '8.20',
         creation_status: 'READY', collection_status: 'PENDING_FINANCE', quote_revision: 1, reason_code: null });
       expect(preview).not.toHaveProperty('invoice_id');
       expect(await db.query('SELECT id FROM fin_ar_invoices WHERE source_no=$1', [readinessId])).toEqual([]);
@@ -383,8 +497,8 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
       });
       const confirm = (receiptId: number, amount: number, role: 'E' | 'A' = 'A') =>
         post('/receipts/' + receiptId + '/confirm',role).send({ allocations: [{ arInvoiceId: ar, allocatedAmountOriginal: amount }] });
-      await post('/receipts').send({ ...draftBody(100001, 'MONG-LAK-TEST', 'unquoted'), receiptDate: '2026-12-07' }).expect(409);
-      await quote('2026-12-05', '0.00036129', 2);
+      await post('/receipts').send({ ...draftBody(100001, 'MONG-LAK-TEST', 'unquoted'), receiptDate: '2026-12-09' }).expect(409);
+      await quote('2026-12-05', '0.00036129', 3);
       const wrong = (await post('/receipts').send(draftBody(100001, 'MONG-CNY-TEST', 'wrong')).expect(201)).body;
       await confirm(wrong.id,100001).expect(400);
       await post('/receipts/' + wrong.id + '/cancel').send({}).expect(201);
@@ -396,10 +510,10 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
       expect(attempts[0].body.fxEvents).toEqual([expect.objectContaining({ cash_base: '36.13', ar_release_base: '35.78', fx_difference: '0.35' })]);
       await post('/receipts').send({ ...firstBody, amountOriginal: 100002 }).expect(409);
       const stale = (await post('/receipts').send(draftBody(399999, 'MONG-LAK-TEST', 'payment-2')).expect(201)).body;
-      await quote('2026-12-05', '0.00034567', 3);
+      await quote('2026-12-05', '0.00034567', 4);
       await confirm(stale.id,399999).expect(409);
       await post('/receipts/' + stale.id + '/cancel').send({}).expect(201);
-      await quote('2026-12-06', '0.00034567', 1);
+      await quote('2026-12-06', '0.00034567', 3);
       const second = (await post('/receipts').send({
         ...draftBody(399999, 'MONG-LAK-TEST', 'payment-2'), receiptDate: '2026-12-06',
       }).expect(201)).body;
@@ -425,7 +539,7 @@ suite('flock delivery finance on isolated PostgreSQL',()=>{
         .toEqual([{ cash_base: '-36.13', ar_release_base: '-35.78', fx_difference: '-0.35',
           refund_cash_base: '-34.57', refund_cash_delta: '1.56' }]);
       await post('/flock-fx/periods','M').send(period('CLOSED',1)).expect(409);
-      await quote('2026-12-06', '0.00036000', 2);
+      await quote('2026-12-06', '0.00036000', 4);
       const third = (await post('/receipts').send({
         ...draftBody(100001, 'MONG-LAK-TEST', 'payment-3'), receiptDate: '2026-12-06',
       }).expect(201)).body;

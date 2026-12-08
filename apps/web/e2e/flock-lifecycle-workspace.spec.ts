@@ -1159,26 +1159,27 @@ for (const device of ['desktop', 'mobile'] as const) {
         permissions: ['MENU_FIN2_AR:V,E,A', 'MENU_FIN2_AR_LEDGER:V,E'],
       });
       const original = '1030bdd4-a88c-4ba0-b764-302b20d30be8';
-      let configured = false;
       const requests: string[] = [];
+      const controlDates: string[] = [];
       await page.route('**/finance2/ar/client-revision', route => route.fulfill({ status: 204 }));
       await page.route('**/api/v2/finance/ar/flock-fx/**', route => {
         requests.push(route.request().method());
-        expect(new URL(route.request().url()).searchParams.get('date')).toBe('2026-12-05');
+        const date = new URL(route.request().url()).searchParams.get('date');
+        if (date) controlDates.push(date);
+        expect(date).toBe('2026-12-08');
         return route.fulfill({ json: {
           can_manage: false,
-          period: configured ? { state: 'OPEN', version: 1 } : null,
-          quote: { rate: '0.00035783', revision: 1 },
+          can_approve_quote: false,
+          period: { state: 'OPEN', version: 1 },
+          quote: null,
         } });
       });
       await page.route('**/api/v2/finance/ar/flock-settlements/' + original, route => {
         requests.push(route.request().method());
         return route.fulfill({ json: {
-          document_id: original, company_code: 'COMP-LAO-AGRI', business_date: '2026-12-05', receipt_reference: 'cs',
+          document_id: original, company_code: 'COMP-LAO-AGRI', business_date: '2026-12-08', receipt_reference: '151515',
           settlement_amount: '500000.00', currency_code: 'LAK', collection_status: 'PENDING_FINANCE',
-          ...(configured ? { creation_status: 'READY', base_currency: 'CNY', amount_base: '178.92',
-            exchange_rate: '0.00035783', rate_date: '2026-12-05', quote_revision: 1 } :
-            { creation_status: 'OUT_OF_SCOPE', reason_code: 'FX_PERIOD_NOT_CONFIGURED' }),
+          creation_status: 'OUT_OF_SCOPE', reason_code: 'FX_QUOTE_MISSING',
         } });
       });
       await page.goto('/finance2/ar');
@@ -1189,20 +1190,180 @@ for (const device of ['desktop', 'mobile'] as const) {
       await expect(lookup.getByText('已过账 · 待财务核对')).toBeVisible();
       await lookup.getByText('孟赛报价与记账期间').click();
       await expect(lookup.getByText(/影子模式下，报价与期间配置只读/)).toBeVisible();
-      await expect(lookup.getByText(/2026-12 · LAK 试点记账期间尚未配置/)).toBeVisible();
-      await expect(lookup.getByText(/报价已批准 · 1 LAK = 0.00035783 CNY · #1/)).toBeVisible();
+      const quoteControls = lookup.getByRole('region', { name: '核准报价' });
+      await expect(quoteControls.getByText(/该日缺少已批准的 LAK→CNY 报价。 · 2026-12-08/)).toBeVisible();
+      await expect(lookup.getByText(/2026-12 · 记账期间已开放 · #1/)).toBeVisible();
       await expect(lookup.getByRole('button', { name: '批准报价' })).toHaveCount(0);
-      await expect(lookup.getByRole('button', { name: /开放已授权/ })).toHaveCount(0);
-      await expect.poll(() => requests.length).toBe(3);
+      await expect(lookup.getByLabel('报价日期')).toHaveValue('2026-12-08');
+      await expect(lookup.getByLabel('汇率（CNY/LAK）')).toHaveCount(0);
+      await expect(lookup.getByLabel('报价来源或审批凭据编号')).toHaveCount(0);
+      await expect.poll(() => requests.length).toBe(2);
+      expect(requests).toEqual(['GET', 'GET']);
 
-      configured = true;
       await lookup.getByRole('button', { name: '重新核对配置与原单' }).click();
-      await expect(lookup.getByText(/记账期间已开放 · #1/)).toBeVisible();
-      await expect(lookup.getByText(/报价已批准 · 1 LAK = 0.00035783 CNY · #1/)).toBeVisible();
-      await expect(lookup.getByText('可开单 · 尚未生成应收')).toBeVisible();
-      await expect(lookup.getByText('178.92 CNY')).toBeVisible();
+      await expect(lookup.getByText(/2026-12-08 · 该日缺少已批准的 LAK→CNY 报价/)).toBeVisible();
       await expect(lookup.getByRole('button', { name: '查看应收' })).toHaveCount(0);
-      expect(requests).toEqual(['GET', 'GET', 'GET', 'GET', 'GET']);
+      expect(requests).toEqual(['GET', 'GET', 'GET', 'GET']);
+      expect(controlDates.every(date => date === '2026-12-08')).toBe(true);
+    });
+
+    test('requires a sourced daily quote confirmation and keeps lookup read-only', async ({ page }) => {
+      await workspaceFixture(page, {
+        username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'],
+        permissions: ['MENU_FIN2_AR:V,E,A', 'MENU_FIN2_AR_LEDGER:V,E'],
+      });
+      const original = 'f2b114d2-fd83-43c5-aaa9-9f2efe5c71be';
+      const controlDates: string[] = [];
+      const settlementMethods: string[] = [];
+      const quoteWrites: { url: URL; body: Record<string, unknown> }[] = [];
+      let approvedDailyQuote = false;
+      await page.route('**/finance2/ar/client-revision', route => route.fulfill({ status: 204 }));
+      await page.route('**/api/v2/finance/ar/invoices?*', route => route.fulfill({ json: { items: [], total: 0 } }));
+      await page.route('**/api/v2/finance/ar/summary', route => route.fulfill({ json: { total_invoices: 0, open_invoices: 0 } }));
+      await page.route('**/api/v2/finance/ar/flock-fx/controls?*', route => {
+        const url = new URL(route.request().url());
+        const requestedDate = url.searchParams.get('date') ?? '';
+        controlDates.push(requestedDate);
+        const historical = requestedDate === '2026-12-05';
+        const quote = historical ? {
+          rate: '0.00035783', rate_date: '2026-12-05', revision: 1,
+          source_reference: 'ISSUE-677-SYNTHETIC-2026-12-05',
+        } : approvedDailyQuote ? {
+          rate: '0.00035000', rate_date: '2026-12-08', revision: 1,
+          source_reference: 'E2E-SYNTHETIC-2026-12-08-DAILY-01',
+        } : null;
+        return route.fulfill({ json: {
+          quote, period: { state: 'OPEN', period_month: '2026-12', version: 1, source_reference: 'PILOT-DEC-2026' },
+          can_manage: true, can_approve_quote: !approvedDailyQuote,
+        } });
+      });
+      await page.route('**/api/v2/finance/ar/flock-fx/quotes', async route => {
+        const body = route.request().postDataJSON() as Record<string, unknown>;
+        quoteWrites.push({ url: new URL(route.request().url()), body });
+        expect(body).toEqual({ rateDate: '2026-12-08', rate: '0.00035', sourceReference: 'E2E-SYNTHETIC-2026-12-08-DAILY-01', expectedRevision: 0 });
+        approvedDailyQuote = true;
+        await route.fulfill({ json: { rate: '0.00035', rate_date: '2026-12-08', revision: 1,
+          source_reference: 'E2E-SYNTHETIC-2026-12-08-DAILY-01' } });
+      });
+      await page.route('**/api/v2/finance/ar/flock-settlements/' + original, route => {
+        settlementMethods.push(route.request().method());
+        const quoteReady = approvedDailyQuote;
+        return route.fulfill({ json: {
+          document_id: original, company_code: 'COMP-LAO-AGRI', business_date: '2026-12-08',
+          customer_code: 'CUS-00002', customer_name: '测试客户2', receipt_reference: '151515',
+          settlement_amount: '20000.00', currency_code: 'LAK', base_currency: quoteReady ? 'CNY' : undefined,
+          exchange_rate: quoteReady ? '0.00035' : undefined, rate_date: quoteReady ? '2026-12-08' : undefined,
+          amount_base: quoteReady ? '7.00' : undefined, quote_revision: quoteReady ? 1 : undefined,
+          collection_status: 'PENDING_FINANCE', creation_status: quoteReady ? 'READY' : 'OUT_OF_SCOPE',
+          reason_code: quoteReady ? undefined : 'FX_QUOTE_MISSING',
+        } });
+      });
+
+      await page.goto('/finance2/ar');
+      const lookup = page.getByRole('region', { name: '按交付单号办理' });
+      const deliveryNumber = lookup.getByRole('textbox', { name: '交付单号' });
+      await deliveryNumber.fill(original);
+      await deliveryNumber.press('Enter');
+      await expect(lookup).toContainText('151515');
+      await expect(lookup).toContainText('20,000.00 LAK');
+      await expect(lookup.getByRole('button', { name: '生成交付应收' })).toHaveCount(0);
+      await lookup.getByText('孟赛报价与记账期间').click();
+      const quoteDate = lookup.getByLabel('报价日期');
+      const quoteControls = lookup.getByRole('region', { name: '核准报价' });
+      await expect(quoteDate).toHaveValue('2026-12-08');
+      await expect(quoteControls.getByText(/该日缺少已批准的 LAK→CNY 报价。 · 2026-12-08/)).toBeVisible();
+      await expect(lookup.getByLabel('报价方向')).toHaveValue('1 LAK = ___ CNY');
+
+      // The 12/05 synthetic fixture remains visible for its own date only.
+      await quoteDate.fill('2026-12-05');
+      await expect(quoteControls.getByText(/历史合成测试报价/)).toBeVisible();
+      await expect(quoteControls.getByText(/ISSUE-677-SYNTHETIC-2026-12-05/)).toBeVisible();
+      await expect(quoteControls.getByLabel('汇率（CNY/LAK）')).toHaveValue('');
+      await expect(quoteControls.getByLabel('报价来源或审批凭据编号')).toHaveValue('');
+      const approveHistorical = quoteControls.getByRole('button', { name: '批准报价' });
+      await expect(approveHistorical).toBeDisabled();
+      await quoteControls.getByLabel('汇率（CNY/LAK）').fill('0.00035783');
+      await quoteControls.getByLabel('报价来源或审批凭据编号').fill('E2E-SYNTHETIC-HISTORICAL-OVERRIDE');
+      await expect(approveHistorical).toBeEnabled();
+      await quoteDate.fill('2026-12-08');
+      await expect(quoteControls.getByText(/该日缺少已批准的 LAK→CNY 报价。 · 2026-12-08/)).toBeVisible();
+
+      await lookup.getByLabel('汇率（CNY/LAK）').fill('0.00035');
+      await quoteControls.getByLabel('报价来源或审批凭据编号').fill('E2E-SYNTHETIC-2026-12-08-DAILY-01');
+      const approve = quoteControls.getByRole('button', { name: '批准报价' });
+      await expect(approve).toBeEnabled();
+      await approve.click();
+      const confirmation = page.getByRole('dialog').filter({ hasText: 'COMP-LAO-AGRI · 2026-12-08' });
+      await expect(confirmation).toContainText('1 LAK = 0.00035 CNY');
+      await expect(confirmation).toContainText('E2E-SYNTHETIC-2026-12-08-DAILY-01');
+      await confirmation.getByRole('button', { name: '取消', exact: true }).click();
+      await expect(confirmation).toBeHidden();
+      expect(quoteWrites).toHaveLength(0);
+      expect(settlementMethods.every(method => method === 'GET')).toBe(true);
+      await expect(lookup.getByRole('button', { name: '生成交付应收' })).toHaveCount(0);
+
+      await approve.click();
+      await page.getByRole('dialog').filter({ hasText: 'COMP-LAO-AGRI · 2026-12-08' })
+        .getByRole('button', { name: '确认', exact: true }).click();
+      await expect(quoteControls.getByText(/报价已批准 · 2026-12-08 · 1 LAK = 0.00035000 CNY · #1/)).toBeVisible();
+      await expect(lookup.getByText('可开单 · 尚未生成应收')).toBeVisible();
+      await expect(lookup).toContainText('7.00 CNY');
+      await expect(lookup.getByRole('button', { name: '生成交付应收' })).toBeVisible();
+      expect(quoteWrites).toHaveLength(1);
+      expect(controlDates).toEqual(expect.arrayContaining(['2026-12-05', '2026-12-08']));
+      expect(settlementMethods.every(method => method === 'GET')).toBe(true);
+    });
+
+    test('closes the period confirmation after opening the authorized test month', async ({ page }) => {
+      await workspaceFixture(page, {
+        username: 'fixture-finance', role: 'ROLE_FINANCE', roles: ['ROLE_FINANCE'],
+        permissions: ['MENU_FIN2_AR:V,E,A', 'MENU_FIN2_AR_LEDGER:V,E'],
+      });
+      const original = 'f2b114d2-fd83-43c5-aaa9-9f2efe5c71be';
+      let periodOpened = false;
+      const periodWrites: Record<string, unknown>[] = [];
+      await page.route('**/finance2/ar/client-revision', route => route.fulfill({ status: 204 }));
+      await page.route('**/api/v2/finance/ar/flock-fx/controls?*', route => route.fulfill({ json: {
+        quote: null, period: periodOpened ? { state: 'OPEN', period_month: '2026-12', version: 1,
+          source_reference: 'ISSUE-677-SYNTHETIC-2026-12-05' } : null,
+        can_manage: true, can_approve_quote: false,
+      } }));
+      await page.route('**/api/v2/finance/ar/flock-fx/periods', async route => {
+        const body = route.request().postDataJSON() as Record<string, unknown>;
+        periodWrites.push(body);
+        expect(body).toEqual({ month: '2026-12', state: 'OPEN', expectedVersion: 0,
+          sourceReference: 'ISSUE-677-SYNTHETIC-2026-12-05' });
+        periodOpened = true;
+        await route.fulfill({ json: { state: 'OPEN', period_month: '2026-12', version: 1,
+          source_reference: 'ISSUE-677-SYNTHETIC-2026-12-05' } });
+      });
+      await page.route('**/api/v2/finance/ar/flock-settlements/' + original, route => route.fulfill({ json: {
+        document_id: original, company_code: 'COMP-LAO-AGRI', business_date: '2026-12-08', receipt_reference: '151515',
+        settlement_amount: '20000.00', currency_code: 'LAK', collection_status: 'PENDING_FINANCE',
+        creation_status: 'OUT_OF_SCOPE', reason_code: 'FX_QUOTE_MISSING',
+      } }));
+
+      await page.goto('/finance2/ar');
+      const lookup = page.getByRole('region', { name: '按交付单号办理' });
+      await lookup.getByRole('textbox', { name: '交付单号' }).fill(original);
+      await lookup.getByRole('textbox', { name: '交付单号' }).press('Enter');
+      await lookup.getByText('孟赛报价与记账期间').click();
+      const periodCard = lookup.getByRole('region', { name: '孟赛报价与记账期间' });
+      const openPeriod = periodCard.getByRole('button', { name: '开放已授权的 2026 年 12 月测试期间' });
+      await openPeriod.click();
+      const confirmation = page.getByRole('dialog').filter({ hasText: 'COMP-LAO-AGRI · 2026-12' });
+      await expect(confirmation).toContainText('ISSUE-677-SYNTHETIC-2026-12-05');
+      await confirmation.getByRole('button', { name: '取消', exact: true }).click();
+      await expect(confirmation).toBeHidden();
+      expect(periodWrites).toHaveLength(0);
+
+      await openPeriod.click();
+      await page.getByRole('dialog').filter({ hasText: 'COMP-LAO-AGRI · 2026-12' })
+        .getByRole('button', { name: '确认', exact: true }).click();
+      await expect(confirmation).toBeHidden();
+      await expect(periodCard).toContainText('2026-12 · 记账期间已开放 · #1');
+      expect(periodWrites).toHaveLength(1);
+      await expect(lookup.getByRole('button', { name: '生成交付应收' })).toHaveCount(0);
     });
 
     test('ignores an older FX settings response after searching for another delivery', async ({ page }) => {
@@ -1223,7 +1384,7 @@ for (const device of ['desktop', 'mobile'] as const) {
         const documentId = new URL(route.request().url()).pathname.split('/').at(-1);
         if (documentId === id) oldReads++;
         return route.fulfill({ json: {
-          document_id: documentId, company_code: 'COMP-LAO-AGRI', business_date: '2026-12-05', receipt_reference: documentId === id ? 'old' : 'cs',
+          document_id: documentId, company_code: 'COMP-LAO-AGRI', business_date: documentId === nextOriginal ? '2026-12-08' : '2026-12-05', receipt_reference: documentId === id ? 'old' : 'cs',
           settlement_amount: '500000.00', currency_code: 'LAK', collection_status: 'PENDING_FINANCE',
           creation_status: 'OUT_OF_SCOPE', reason_code: 'FX_PERIOD_NOT_CONFIGURED',
         } });

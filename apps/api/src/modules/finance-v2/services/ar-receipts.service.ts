@@ -19,7 +19,7 @@ import { CashAccountsService }   from './cash-accounts.service';
 import { flockMoneyCents, flockMoneyNumber, isFlockArNumber } from './flock-ar-receipts';
 import { CashTransactionsService } from './cash-transactions.service';
 import { assertFlockFxEventOrder, canUseFlockFx, findFlockFxQuote, flockFxPostingAmounts, flockFxToday,
-  lockFlockFxPeriod, lockFlockFxQuote } from './flock-ar-fx';
+  isFlockFxTestQuote, lockFlockFxPeriod, lockFlockFxQuote } from './flock-ar-fx';
 
 /**
  * ArReceiptsService — Finance V2 Phase 2 AR Runtime
@@ -308,8 +308,11 @@ export class ArReceiptsService {
       await lockFlockFxQuote(manager, dto.companyCode, dto.receiptDate);
       const quote = await findFlockFxQuote(manager, dto.companyCode, dto.receiptDate);
       if (!quote) throw new ConflictException('收款生效日缺少已批准的 LAK→CNY 报价');
+      if (isFlockFxTestQuote(quote)) {
+        throw new ConflictException({ message: '该日仅有历史合成测试报价，不能创建新收款', reason_code: 'FX_QUOTE_TEST_ONLY' });
+      }
       const [cash] = await manager.query('SELECT round($1::numeric*$2::numeric,2)::text AS base', [dto.amountOriginal, quote.rate]);
-      if (cash.base === '0.00' || cash.base.split('.')[0].length > 16) throw new BadRequestException('收款折算后为零或超出可入账金额');
+      if (flockMoneyCents(cash.base) === 0n) throw new BadRequestException('收款折算后为零，须交财务核对');
       const [rec] = await manager.query(`INSERT INTO fin_ar_receipts
         (receipt_no,company_code,company_name,customer_id,customer_code,customer_name,receipt_date,currency_code,
          amount_original,exchange_rate,amount_base,base_currency,receipt_method,received_account_code,bank_ref,
@@ -601,6 +604,9 @@ export class ArReceiptsService {
       await assertFlockFxEventOrder(manager, ar.id, rec.receipt_day);
       await lockFlockFxQuote(manager, ar.company_code, rec.receipt_day);
       const quote = await findFlockFxQuote(manager, ar.company_code, rec.receipt_day);
+      if (isFlockFxTestQuote(quote)) {
+        throw new ConflictException({ message: '该日仅有历史合成测试报价，不能确认新收款', reason_code: 'FX_QUOTE_TEST_ONLY' });
+      }
       if (!quote || quote.id !== rec.flock_fx_quote_id || quote.rate !== String(rec.exchange_rate)) {
         throw new ConflictException('收款日报价已变化，请取消草稿并重新核对后录入');
       }
@@ -715,6 +721,9 @@ export class ArReceiptsService {
           await lockFlockFxQuote(qr.manager, rec.company_code, postedDay);
           const quote = await findFlockFxQuote(qr.manager, rec.company_code, postedDay);
           if (!quote) throw new ConflictException('退款日缺少已批准的 LAK→CNY 报价');
+          if (isFlockFxTestQuote(quote)) {
+            throw new ConflictException({ message: '退款日仅有历史合成测试报价，不能新建冲销', reason_code: 'FX_QUOTE_TEST_ONLY' });
+          }
           const [measurement] = await qr.query('SELECT round($1::numeric*$2::numeric,2)::text AS base', [rec.amount_original, quote.rate]);
           if (flockMoneyCents(measurement.base) === 0n) throw new ConflictException('退款折算后为零，请交财务核对');
           refundMeasure = { quoteId: quote.id, cashBase: measurement.base };
