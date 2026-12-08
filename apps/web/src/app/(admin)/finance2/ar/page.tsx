@@ -28,6 +28,7 @@ import u from "@/styles/uix-utils.module.css";
 import { currencySymbol, formatMoneyWithCode } from '@/lib/currency';
 import { companyDisplayName } from '@/lib/company-display';
 import FlockDeliveryLookup from './FlockDeliveryLookup';
+import FlockArCurrencyPolicies from './FlockArCurrencyPolicies';
 import { documentIdPattern } from '@/components/breeding/flock-lifecycle-workspace';
 import styles from './ArWorkbench.module.css';
 import { AR_DETAIL_LAYER, AR_DIALOG_LAYER } from './overlay-layers';
@@ -1191,6 +1192,8 @@ function ArWorkbench({ deliveryId, invoiceId }: { deliveryId?: string; invoiceId
           </div>
         </Panel>
       </section>}
+
+      <FlockArCurrencyPolicies />
 
       {/* Tabs */}
       <div style={tabBar}>
