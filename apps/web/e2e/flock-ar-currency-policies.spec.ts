@@ -20,7 +20,7 @@ async function prepare(page: Parameters<typeof authenticateMockPage>[0]) {
     const json = (data: unknown) => route.fulfill({ json: data });
     if (path === '/api/lookup/companies') return json([{ companyCode: 'COMP-LAO-AGRI', orgNameCn: '孟赛公司' }]);
     if (path === base) return json({
-      current_version: 1, can_submit: true, functional_currency: 'CNY',
+      current_version: 1, can_submit: true, can_decide: true, functional_currency: 'CNY',
       items: [{ company_code: 'COMP-LAO-AGRI', currency_code: 'LAK', request_version: 1, current_version: 1,
         valid_from: '2026-12-01', valid_through_exclusive: '2027-01-01', approval_reference: 'FIN-TEST-1',
         submitted_by: 'other-user', decision: 'PENDING_APPROVAL', status: 'PENDING_APPROVAL', can_decide: true }],

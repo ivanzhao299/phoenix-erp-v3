@@ -30,7 +30,7 @@ const get = <T,>(...values: (T | undefined)[]): T | undefined => values.find(val
 
 export default function FlockArCurrencyPolicies() {
   const { t } = useLanguage();
-  const { canView, canEdit, canApprove, user } = usePermission('MENU_FIN2_AR_LEDGER');
+  const { canView, canEdit, user } = usePermission('MENU_FIN2_AR_LEDGER');
   const arPermission = usePermission('MENU_FIN2_AR');
   const companyCodes = Array.isArray(user.companyCodes) ? user.companyCodes as string[] : [];
   const [companyCode, setCompanyCode] = useState(companyCodes.length === 1 ? companyCodes[0] : '');
@@ -141,7 +141,7 @@ export default function FlockArCurrencyPolicies() {
       {preview.runtime === 'LEGACY' && <p>{t('flockPolicy.legacyRuntime')} · {preview.legacy?.allowed ? t('flockPolicy.legacyAllowed') : t('flockPolicy.legacyBlocked')}{preview.legacy?.reason ? ` · ${preview.legacy.reason}` : ''}</p>}
       {preview.comparison && <p>{t('flockPolicy.comparison')}: {preview.comparison}</p>}</div>}
     {shadow && <p className={css.muted}>{t('flockPolicy.shadowReadOnly')}</p>}
-    {!shadow && canView && !(canEdit && canApprove) && <p className={css.muted}>{t('flockPolicy.permissionNotice')}</p>}
+    {!shadow && !hasSubmitPermission && !canDecide && <p className={css.muted}>{t('flockPolicy.permissionNotice')}</p>}
     {hasSubmitPermission && apiCapabilities.canSubmit && <>
       <h3>{t('flockPolicy.requestTitle')}</h3>
       <div className={css.formGrid}>
