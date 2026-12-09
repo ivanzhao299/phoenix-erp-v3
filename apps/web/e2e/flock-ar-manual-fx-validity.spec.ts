@@ -13,6 +13,7 @@ async function setup(page: Parameters<typeof authenticateMockPage>[0], periodClo
   let quoteRevision = 2;
   let postAttempts = 0;
   let decisionAttempts = 0;
+  const noExistingQuotes = periodClosed;
   const row = { id: 'req-1', kind: 'PUBLISH', valid_from: '2026-12-08', valid_through: '2026-12-09', rate: '0.00029500',
     source_reference: 'FIN-RATE-DEC', submitted_by: 'other-maker', submitted_at: '2026-12-09T08:00:00Z', status: 'PENDING_APPROVAL', can_decide: true };
   await page.route('**/api/**', async route => {
@@ -23,13 +24,15 @@ async function setup(page: Parameters<typeof authenticateMockPage>[0], periodClo
     if (path === '/api/v2/finance/ar/company-flock-fx/runtime') return json({ company_code: companyCode, currency_code: url.searchParams.get('currencyCode'),
       finance_date: '2026-12-09', current_version: 1, event: { action: 'ACTIVATED' }, can_manage: false, ready: true, blockers: [] });
     if (path === base + '/requests' && method === 'GET') return json({ items: [row], finance_date: '2026-12-09', can_submit: true });
-    if (path === base + '/preview') return json({ finance_date: '2026-12-09', days: [
-      { date: '2026-12-08', quote_revision: 1, decision_version: null, state: 'QUOTE_EXISTS', rate: '0.00030000',
+    if (path === base + '/preview') return json({ finance_date: '2026-12-09', days: noExistingQuotes ? [
+      { date: '2026-12-09', quote_revision: null, decision_version: null, state: 'AVAILABLE',
         ...(periodClosed ? { blocker: 'PERIOD_NOT_OPEN' } : {}) },
-      { date: '2026-12-09', quote_revision: quoteRevision, decision_version: 1, state: 'QUOTE_EXISTS', rate: '0.00030000',
-        ...(periodClosed ? { blocker: 'PERIOD_NOT_OPEN' } : {}) },
+    ] : [
+      { date: '2026-12-08', quote_revision: 1, decision_version: null, state: 'QUOTE_EXISTS', rate: '0.00030000' },
+      { date: '2026-12-09', quote_revision: quoteRevision, decision_version: 1, state: 'QUOTE_EXISTS', rate: '0.00030000' },
     ] });
     if (path === base + '/requests' && method === 'POST') {
+      if (noExistingQuotes) return json({ ...row, id: 'req-new', status: 'PENDING_APPROVAL' });
       postAttempts += 1;
       if (postAttempts === 1) return route.fulfill({ status: 409, json: { message: '报价版本已变化，请重新预览' } });
       if (postAttempts === 2) return route.fulfill({ status: 503, json: { message: '暂时不可用' } });
@@ -45,7 +48,7 @@ async function setup(page: Parameters<typeof authenticateMockPage>[0], periodClo
     return json({ items: [], total: 0, data: [] });
   });
   await page.route('**/finance2/ar/client-revision', route => route.fulfill({ status: 204 }));
-  return { calls, advanceRevision: () => { quoteRevision = 3; } };
+  return { calls, advanceRevision: () => { quoteRevision = 3; }, openPeriod: () => { periodClosed = false; } };
 }
 
 async function openWorkbench(page: Parameters<typeof authenticateMockPage>[0]) {
@@ -62,14 +65,43 @@ test('manual FX range previews every date and submits the expected revision snap
   const { calls, advanceRevision } = await setup(page);
   await page.setViewportSize({ width: 1440, height: 960 });
   const workbench = await openWorkbench(page);
-  await workbench.getByLabel('有效期起').fill('2026-12-08');
-  await workbench.getByLabel('有效期止（含）').fill('2026-12-09');
+  const startDate = workbench.getByLabel('有效期起');
+  const endDate = workbench.getByLabel('有效期止（含）');
+  const rate = workbench.getByLabel('汇率（CNY/LAK）');
+  const submit = workbench.getByRole('button', { name: '提交区间申请' });
+  await startDate.fill('2026-12-08');
+  await endDate.fill('2027-01-01');
+  await expect(submit).toBeDisabled();
+  await expect(endDate).toHaveAccessibleDescription(/同一自然月内的完整起止日期/);
+  await endDate.fill('2026-12-09');
   await expect(workbench.getByTestId('manual-fx-days')).toContainText('已有报价');
   await workbench.getByRole('combobox', { name: '操作' }).selectOption('REPLACE');
-  await workbench.getByLabel('汇率（CNY/LAK）').fill('0.00029500');
   await workbench.getByLabel('报价来源或依据编号').fill('FIN-RATE-DEC');
+  for (const invalid of ['3,370.9', '0', '0.123456789']) {
+    await rate.fill(invalid);
+    await expect(rate).toHaveAttribute('aria-invalid', 'true');
+    await expect(submit).toBeDisabled();
+  }
+  await expect(rate).toHaveAccessibleDescription(/每 1 LAK 折合的 CNY/);
+  expect(calls.some(call => call.method === 'POST' && call.path === base + '/requests')).toBe(false);
+  await rate.fill('0.00029500');
+  await expect(submit).toBeEnabled();
+  let resumePreview: () => void = () => {};
+  const previewPaused = new Promise<void>(resolve => { resumePreview = resolve; });
+  await page.route('**/api/v2/finance/ar/manual-fx/preview?**', async route => {
+    await previewPaused;
+    await route.fallback();
+  });
+  try {
+    await endDate.fill('2026-12-08');
+    await endDate.fill('2026-12-09');
+    await expect(submit).toBeDisabled();
+  } finally {
+    resumePreview();
+  }
+  await expect(submit).toBeEnabled();
   advanceRevision(); // The user still sees revision 2; submit must carry that exact reviewed token.
-  await workbench.getByRole('button', { name: '提交区间申请' }).click();
+  await submit.click();
   const submitted = calls.find(call => call.method === 'POST' && call.path === base + '/requests');
   expect(submitted?.body).toMatchObject({ companyCode, kind: 'REPLACE', validFrom: '2026-12-08', validThrough: '2026-12-09',
     rate: '0.00029500', sourceReference: 'FIN-RATE-DEC', expectedDays: [
@@ -77,10 +109,12 @@ test('manual FX range previews every date and submits the expected revision snap
       { date: '2026-12-09', quoteRevision: 2, decisionVersion: 1 },
     ] });
   expect(typeof submitted?.body?.requestKey).toBe('string');
+  await expect(workbench.getByRole('alert').filter({ hasText: '报价版本已变化，请重新预览' })).toBeVisible();
   await expect(workbench).toContainText('请重新预览后确认');
-  await expect(workbench.getByRole('button', { name: '提交区间申请' })).toBeDisabled();
+  await expect(submit).toBeDisabled();
   await workbench.getByRole('button', { name: '重新预览' }).click();
   await expect(workbench.getByTestId('manual-fx-days').locator('tbody tr').nth(1).locator('td').nth(1)).toHaveText('3');
+  await expect(workbench.getByRole('alert').filter({ hasText: '报价版本已变化，请重新预览' })).toBeVisible();
   await workbench.getByRole('button', { name: '提交区间申请' }).click();
   await expect(workbench).toContainText('暂时不可用');
   const retry1 = calls.filter(call => call.method === 'POST' && call.path === base + '/requests')[1];
@@ -101,13 +135,26 @@ test('manual FX range previews every date and submits the expected revision snap
 });
 
 test('manual FX workbench remains usable on a narrow mobile viewport', async ({ page }) => {
-  await setup(page, true);
+  const { calls, openPeriod } = await setup(page, true);
   await page.setViewportSize({ width: 390, height: 844 });
   const workbench = await openWorkbench(page);
-  await workbench.getByLabel('有效期起').fill('2026-12-08');
+  await workbench.getByLabel('有效期起').fill('2026-12-09');
   await workbench.getByLabel('有效期止（含）').fill('2026-12-09');
+  await workbench.getByLabel('汇率（CNY/LAK）').fill('0.00030');
+  await workbench.getByLabel('报价来源或依据编号').fill('FIN-RATE-DEC');
+  const submit = workbench.getByRole('button', { name: '提交区间申请' });
   await expect(workbench.getByTestId('manual-fx-days')).toContainText('记账期间未开放');
-  await expect(workbench.getByRole('button', { name: '提交区间申请' })).toBeVisible();
+  await expect(submit).toBeVisible();
+  await expect(submit).toBeDisabled();
+  await expect(submit).toHaveCSS('opacity', '0.55');
+  await expect(submit).toHaveAccessibleDescription(/2026-12-09 · 记账期间未开放/);
+  await expect(workbench.getByText(/开放所选月份的生产记账期间/)).toBeVisible();
+  expect(calls.some(call => call.method === 'POST' && call.path === base + '/requests')).toBe(false);
+  openPeriod();
+  await workbench.getByRole('button', { name: '重新预览' }).click();
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  await expect(workbench).toContainText('申请已提交');
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(overflow).toBe(false);
 });
