@@ -5,6 +5,7 @@ import { primaryActionButton, secondaryActionButton } from '@/components/design-
 import { useLanguage } from '@/contexts/LanguageContext';
 import request from '@/lib/api-client';
 import css from './FlockArCurrencyPolicies.module.css';
+import { isFlockArFormDate } from './flock-ar-form-date';
 
 type Kind = 'PUBLISH' | 'REPLACE' | 'STOP';
 type Status = 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
@@ -42,22 +43,30 @@ export default function FlockArManualFxRequests({ companyCode, onChanged }: { co
   const [previewStale, setPreviewStale] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [previewError, setPreviewError] = useState('');
+  const [submitError, setSubmitError] = useState('');
   const [notice, setNotice] = useState('');
   const [decisionRow, setDecisionRow] = useState<RequestRow | null>(null);
   const [decision, setDecision] = useState<'APPROVED' | 'REJECTED'>('APPROVED');
   const seq = useRef(0);
   const submitIdempotency = useRef<IdempotencyKey | null>(null);
   const decisionIdempotency = useRef<IdempotencyKey | null>(null);
-  const rangeValid = Boolean(validFrom && validThrough && validThrough >= validFrom
-    && validFrom.slice(0, 7) === validThrough.slice(0, 7));
+  const startDateValid = isFlockArFormDate(validFrom);
+  const endDateValid = isFlockArFormDate(validThrough) && validThrough !== '9999-12-31';
+  const rangeValid = startDateValid && endDateValid && validThrough >= validFrom
+    && validFrom.slice(0, 7) === validThrough.slice(0, 7);
   const needsRate = kind !== 'STOP';
+  const rateValue = rate.trim();
+  const rateValid = !needsRate || (/^\d{1,10}(?:\.\d{1,8})?$/.test(rateValue) && /[1-9]/.test(rateValue));
   const previewIsCurrent = preview?.companyCode === companyCode && preview.validFrom === validFrom && preview.validThrough === validThrough;
   const days = previewIsCurrent ? preview?.days ?? [] : [];
   const blockedDay = days.find(day =>
     (kind === 'PUBLISH' ? day.state === 'QUOTE_EXISTS' : day.state !== 'QUOTE_EXISTS')
     || Boolean(day.blocker && (kind !== 'STOP' || day.blocker === 'COMPANY_OR_CURRENCY_INACTIVE')));
-  const canSend = canSubmit && rangeValid && previewIsCurrent && !previewStale && !previewRefreshing
-    && days.length > 0 && !blockedDay && Boolean(source.trim()) && (!needsRate || Boolean(rate.trim())) && !saving;
+  const canSend = canSubmit && rangeValid && rateValid && previewIsCurrent && !previewStale && !previewRefreshing && !previewError
+    && days.length > 0 && !blockedDay && Boolean(source.trim()) && !saving;
+  const blockedDayHint = blockedDay?.blocker && (kind !== 'STOP' || blockedDay.blocker === 'COMPANY_OR_CURRENCY_INACTIVE')
+    ? t(`manualFx.blocker.${blockedDay.blocker}`, t('manualFx.rangeConflict')) : t('manualFx.rangeConflict');
   const makeRequestKey = (ref: { current: IdempotencyKey | null }, payload: unknown) => {
     const fingerprint = JSON.stringify(payload);
     if (ref.current?.fingerprint !== fingerprint) ref.current = { fingerprint, key: globalThis.crypto.randomUUID() };
@@ -72,51 +81,58 @@ export default function FlockArManualFxRequests({ companyCode, onChanged }: { co
 
   useEffect(() => {
     const controller = new AbortController();
-    setRows([]); setPreview(null); setError(''); setNotice(''); setCanSubmit(false); setPreviewStale(false);
-    void refreshList(controller.signal).catch(failure => {
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : t('manualFx.loadError'));
-    });
-    return () => controller.abort();
+    const timer = window.setTimeout(() => {
+      void refreshList(controller.signal).catch(failure => {
+        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : t('manualFx.loadError'));
+      });
+    }, 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
   }, [companyCode, refreshList, t]);
 
   useEffect(() => {
-    setPreviewRefreshing(false);
     if (!rangeValid) return;
     const controller = new AbortController();
     const current = ++seq.current;
-    setError('');
     const timer = window.setTimeout(() => {
       const query = new URLSearchParams({ companyCode, validFrom, validThrough });
       void request<PreviewResult>(`/v2/finance/ar/manual-fx/preview?${query}`, { cache: 'no-store', signal: controller.signal })
         .then(result => { if (!controller.signal.aborted && current === seq.current) {
           setPreview({ ...result, days: result.days ?? [], companyCode, validFrom, validThrough });
-          setPreviewStale(false); setFinanceDate(result.finance_date ?? '');
+          setPreviewStale(false); setPreviewError(''); setFinanceDate(result.finance_date ?? '');
         } })
-        .catch(failure => { if (!controller.signal.aborted && current === seq.current) setError(failure instanceof Error ? failure.message : t('manualFx.loadError')); });
+        .catch(failure => { if (!controller.signal.aborted && current === seq.current) setPreviewError(failure instanceof Error ? failure.message : t('manualFx.loadError')); });
     }, 180);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [companyCode, validFrom, validThrough, rangeValid, t]);
 
+  function changeRangeDate(value: string, setDate: (date: string) => void) {
+    seq.current++;
+    setDate(value);
+    setPreview(null);
+    setPreviewRefreshing(false);
+    setPreviewError('');
+  }
+
   async function repreview() {
     if (!rangeValid || saving) return;
     const current = ++seq.current;
-    setPreviewRefreshing(true); setError('');
+    setPreviewRefreshing(true); setPreviewError('');
     try {
       const query = new URLSearchParams({ companyCode, validFrom, validThrough });
       const result = await request<PreviewResult>(`/v2/finance/ar/manual-fx/preview?${query}`, { cache: 'no-store' });
       if (current !== seq.current) return;
       setPreview({ ...result, days: result.days ?? [], companyCode, validFrom, validThrough });
       setPreviewStale(false); setFinanceDate(result.finance_date ?? '');
-    } catch (failure) { if (current === seq.current) setError(failure instanceof Error ? failure.message : t('manualFx.loadError')); }
+    } catch (failure) { if (current === seq.current) setPreviewError(failure instanceof Error ? failure.message : t('manualFx.loadError')); }
     finally { if (current === seq.current) setPreviewRefreshing(false); }
   }
 
   async function submit() {
     if (!canSend) return;
-    setSaving(true); setError(''); setNotice('');
+    setSaving(true); setSubmitError(''); setNotice('');
     try {
       const expectedDays = days.map(day => ({ date: day.date, quoteRevision: day.quote_revision, decisionVersion: day.decision_version }));
-      const payload = { companyCode, kind, validFrom, validThrough, ...(needsRate ? { rate: rate.trim() } : {}),
+      const payload = { companyCode, kind, validFrom, validThrough, ...(needsRate ? { rate: rateValue } : {}),
         sourceReference: source.trim(), expectedDays };
       await request(path, { method: 'POST', retry: false, bindSession: true,
         body: JSON.stringify({ ...payload, requestKey: makeRequestKey(submitIdempotency, payload) }) });
@@ -124,9 +140,10 @@ export default function FlockArManualFxRequests({ companyCode, onChanged }: { co
       setNotice(t('manualFx.submitted')); setRate(''); setSource('');
       try { await refreshList(); } catch (failure) { setError(failure instanceof Error ? failure.message : t('manualFx.loadError')); }
     } catch (failure) {
+      setSubmitError(failure instanceof Error ? failure.message : t('manualFx.actionError'));
       if ((failure as { status?: number })?.status === 409) {
         setPreviewStale(true);
-      } else setError(failure instanceof Error ? failure.message : t('manualFx.actionError'));
+      }
     }
     finally { setSaving(false); }
   }
@@ -158,18 +175,33 @@ export default function FlockArManualFxRequests({ companyCode, onChanged }: { co
       <label className={css.field}>{t('manualFx.kind')}<select value={kind} disabled={saving} onChange={event => setKind(event.target.value as Kind)}>
         <option value="PUBLISH">{t('manualFx.kind.publish')}</option><option value="REPLACE">{t('manualFx.kind.replace')}</option><option value="STOP">{t('manualFx.kind.stop')}</option>
       </select></label>
-      <label className={css.field}>{t('manualFx.validFrom')}<input type="date" value={validFrom} disabled={saving} onChange={event => setValidFrom(event.target.value)} /></label>
-      <label className={css.field}>{t('manualFx.validThrough')}<input type="date" value={validThrough} disabled={saving} onChange={event => setValidThrough(event.target.value)} /></label>
-      {needsRate && <label className={css.field}>{t('manualFx.rate')}<input inputMode="decimal" value={rate} disabled={saving} onChange={event => setRate(event.target.value)} placeholder="0.00000000" /></label>}
+      <label className={css.field}>{t('manualFx.validFrom')}<input type="date" max="9999-12-31" value={validFrom} disabled={saving}
+        aria-invalid={!startDateValid} aria-describedby={!rangeValid ? 'flock-manual-range-error' : undefined}
+        onChange={event => changeRangeDate(event.target.value, setValidFrom)} /></label>
+      <label className={css.field}>{t('manualFx.validThrough')}<input type="date" max="9999-12-30" value={validThrough} disabled={saving}
+        aria-invalid={!rangeValid} aria-describedby={!rangeValid ? 'flock-manual-range-error' : undefined}
+        onChange={event => changeRangeDate(event.target.value, setValidThrough)} /></label>
+      {needsRate && <label className={css.field}>{t('manualFx.rate')}<input inputMode="decimal" value={rate} disabled={saving}
+        aria-invalid={!!rateValue && !rateValid} aria-describedby="flock-manual-rate-hint"
+        onChange={event => setRate(event.target.value)} placeholder="0.00000000" /></label>}
       <label className={css.field}>{t('manualFx.source')}<input maxLength={250} value={source} disabled={saving} onChange={event => setSource(event.target.value)} /></label>
-      <div className={css.actions}><button type="button" style={primaryActionButton} disabled={!canSend} onClick={() => void submit()}>{t('manualFx.submit')}</button>
+      <div className={css.actions}><button type="button" className={css.submitButton} style={{ ...primaryActionButton, cursor: canSend ? 'pointer' : 'not-allowed' }}
+        disabled={!canSend} aria-describedby={!canSend ? 'flock-manual-submit-hint' : undefined} onClick={() => void submit()}>{t('manualFx.submit')}</button>
         <button type="button" style={secondaryActionButton} disabled={previewRefreshing || saving || !rangeValid} onClick={() => void repreview()}>{t('manualFx.repreview')}</button></div>
     </div>
-    {!canSubmit && <p className={css.muted}>{t('manualFx.submitUnavailable')}</p>}
+    <div id="flock-manual-submit-hint" className={css.formFeedback}>
+      {!canSubmit && <p className={css.muted}>{t('manualFx.submitUnavailable')}</p>}
+      {!rangeValid && <p className={css.error} id="flock-manual-range-error">{t('manualFx.invalidRange')}</p>}
+      {needsRate && <p id="flock-manual-rate-hint" className={!rateValid && rateValue ? css.error : css.muted}>{t('manualFx.rateInputHint')}</p>}
+      {blockedDay && <p className={css.muted}>{blockedDay.date} · {blockedDayHint}</p>}
+      {blockedDay?.blocker === 'PERIOD_NOT_OPEN' && kind !== 'STOP' && <p className={css.muted}>{t('manualFx.periodSetupHint')}</p>}
+      {rangeValid && !previewStale && !previewError && (previewRefreshing || !previewIsCurrent) && <p className={css.muted}>{t('manualFx.previewLoading')}</p>}
+      {canSubmit && rangeValid && !source.trim() && <p className={css.muted}>{t('manualFx.sourceRequired')}</p>}
+      {previewError && <p className={css.error} role="alert">{previewError}</p>}
+      {submitError && <p className={css.error} role="alert">{submitError}</p>}
+      {previewStale && <p className={css.error} role="alert">{t('manualFx.previewStale')}</p>}
+    </div>
     <h4>{t('manualFx.preview')}</h4>
-    {previewStale && <p className={css.error} role="alert">{t('manualFx.previewStale')}</p>}
-    {!rangeValid && <p className={css.error} role="alert">{t('manualFx.invalidRange')}</p>}
-    {blockedDay && <p className={css.muted}>{blockedDay.date} · {t('manualFx.rangeConflict')}</p>}
     <div className={css.tableWrap}><table className={css.table} data-testid="manual-fx-days"><thead><tr>
       <th>{t('manualFx.date')}</th><th>{t('manualFx.quoteRevision')}</th><th>{t('manualFx.rate')}</th><th>{t('manualFx.decisionVersion')}</th><th>{t('manualFx.dayState')}</th>
     </tr></thead><tbody>{days.map(day => <tr key={day.date}><td>{day.date}</td><td>{day.quote_revision ?? '—'}</td><td>{day.rate ?? '—'}</td><td>{day.decision_version ?? '—'}</td>
