@@ -13,7 +13,7 @@ export function isFlockFxPilotDate(day: string) {
 }
 
 export function isFlockFxTestQuote(quote: { source_reference?: string } | null | undefined) {
-  return quote?.source_reference?.trim().toUpperCase() === authorizedFlockFxTestReference;
+  return quote?.source_reference?.replace(/\s+/g, '').toUpperCase() === authorizedFlockFxTestReference;
 }
 
 export function requireFlockFxPilotDate(day: string) {

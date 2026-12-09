@@ -443,7 +443,11 @@ export class ArInvoicesService {
             else {
               if (create) await lockFlockFxQuote(manager, settlement.company_code, settlement.business_date);
               quote = await findFlockFxQuote(manager, settlement.company_code, settlement.business_date, managed);
-              if (!quote) reason = 'FX_QUOTE_MISSING';
+              if (!quote) {
+                const held = await hasFlockManualFxSchema(manager)
+                  && (await readFlockFxDayDecision(manager, settlement.company_code, settlement.business_date))?.action === 'STOP';
+                reason = held ? 'FX_QUOTE_STOPPED' : 'FX_QUOTE_MISSING';
+              }
               else if (isFlockFxTestQuote(quote)) reason = 'FX_QUOTE_TEST_ONLY';
               else if (create && String(quote.revision) !== quoteRevision) {
                 reason = 'FX_QUOTE_CHANGED';

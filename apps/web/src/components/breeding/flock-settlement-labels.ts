@@ -14,6 +14,7 @@ const reasonLabels: Readonly<Record<string, string>> = {
   FX_DELIVERY_DATE_IN_FUTURE: 'flockFx.futureDelivery',
   FX_AMOUNT_ROUNDS_TO_ZERO: 'flockFx.amountRoundsToZero',
   FX_QUOTE_MISSING: 'flockFx.quoteMissing',
+  FX_QUOTE_STOPPED: 'manualFx.day.stopped',
   FX_QUOTE_TEST_ONLY: 'flockFx.legacyQuoteMissing',
   FX_QUOTE_CHANGED: 'flockFx.quoteChanged',
   FX_AMOUNT_OUT_OF_RANGE: 'flockFx.amountOutOfRange',
