@@ -1,201 +1,201 @@
-name: Production Identity Diagnostic
+name: Phoenix GHCR recovery verification
+run-name: Phoenix GHCR readonly digest and blob audit
 
 on:
   workflow_dispatch:
     inputs:
       confirm_readonly:
-        description: 'Type RUN_PRODUCTION_IDENTITY_DIAGNOSTIC to authorize the read-only check'
+        description: Bound identity of the read-only manifest
         required: true
         type: string
 
 permissions:
-  contents: read
-
-concurrency:
-  group: production-identity-diagnostic
-  cancel-in-progress: false
+  packages: read
 
 jobs:
-  production-identity-diagnostic:
-    name: Production identity diagnostic
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+  verify:
+    if: github.repository == 'ivanzhao299/phoenix-erp-v3' && github.ref == 'refs/heads/codex/ghcr-readonly-20261209-bef8c43a49' && inputs.confirm_readonly == 'bef8c43a49fccec49e25f40f96af10ac8a375843827d69fd0d6b6ef56636dd42'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: production-readonly
-    env:
-      EXPECTED_SHA: ${{ github.sha }}
-      CONFIRM_READONLY: ${{ inputs.confirm_readonly }}
-
+    timeout-minutes: 25
     steps:
-      - name: Validate manual read-only invocation
+      - name: Verify GHCR manifests and blobs without a local image cache
+        env:
+          REGISTRY_JOB_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/main
-          test "$CONFIRM_READONLY" = RUN_PRODUCTION_IDENTITY_DIAGNOSTIC
+          python3 - <<'PYTHON_PROBE'
+          import base64
+          import hashlib
+          import http.client
+          import json
+          import os
+          import re
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
 
-      - name: Validate deployment credential presence
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          DEPLOY_PROXY_HOST: ${{ secrets.DEPLOY_PROXY_HOST }}
-          DEPLOY_PROXY_USER: ${{ secrets.DEPLOY_PROXY_USER }}
-          DEPLOY_PROXY_KEY: ${{ secrets.DEPLOY_PROXY_SSH_KEY || secrets.DEPLOY_SSH_KEY }}
-        run: |
-          set -euo pipefail
-          present() { [ -n "$1" ] && echo true || echo false; }
-          echo "DEPLOY_HOST_PRESENT=$(present "$DEPLOY_HOST")"
-          echo "DEPLOY_USER_PRESENT=$(present "$DEPLOY_USER")"
-          echo "DEPLOY_PORT_PRESENT=$(present "$DEPLOY_PORT")"
-          echo "DEPLOY_SSH_KEY_PRESENT=$(present "$DEPLOY_SSH_KEY")"
-          echo "DEPLOY_PATH_PRESENT=$(present "$DEPLOY_PATH")"
-          echo "DEPLOY_PROXY_HOST_PRESENT=$(present "$DEPLOY_PROXY_HOST")"
-          echo "DEPLOY_PROXY_USER_PRESENT=$(present "$DEPLOY_PROXY_USER")"
-          test -n "$DEPLOY_HOST"
-          test -n "$DEPLOY_USER"
-          test -n "$DEPLOY_SSH_KEY"
-          test -n "$DEPLOY_PROXY_HOST"
-          test -n "$DEPLOY_PROXY_USER"
-          test -n "$DEPLOY_PROXY_KEY"
+          ROOT = "https://ghcr.io"
+          REPO = "ivanzhao299/phoenix-erp-v3"
+          ACCEPT = ", ".join((
+              "application/vnd.oci.image.index.v1+json",
+              "application/vnd.docker.distribution.manifest.list.v2+json",
+              "application/vnd.oci.image.manifest.v1+json",
+              "application/vnd.docker.distribution.manifest.v2+json",
+          ))
+          ITEMS = [['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:052f8cfc961484c870d39597c467dcd42d6de87ab50a10bbffe7069c88859cff', 'bee2daae8b1a687bcdb56c752c26631b978eba54'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:fbc5ff2fcaff6d2c8961498d041c1b220eebd2bb82cbe2b04972f68b1a9120df', '7df90894c2abb3327505726478258cc89b1a8182'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:60439f1d4c9b6ed79559434ce38e38f620899e796510b440875df90796f87cec', '7df90894c2abb3327505726478258cc89b1a8182'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:2eab60277ecae48099a364ada685c3f60f4dc9ec18243b1b3511c95717ca4cb6', '461de44ac7eb864f42885aac31d0964be2d37a55'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:ac20d5f8116ea45ad52f1ee1b33214e1dff3d6bf33aaa3e5d5ee3fd28d080370', '461de44ac7eb864f42885aac31d0964be2d37a55'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:61c97f7bf110dd4236b2f41c725a142076333c6959e66e43fb81a4d845d00fc5', '4e4212f6fa87836cfe0e246b0423974120286379'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:f054ff2acb65bca98bf7d6681230abfe1f26978c70ca4087616f6e00af4d1160', '4e4212f6fa87836cfe0e246b0423974120286379'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:454f506317b2bb7c01e9709fee9d3aad882ae4ac154dab4264260f53b670c834', '8e432eee2660e46db18a45cfb17ac22c9a78ae2c'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:dcb3f05fbc5f66817d1327be18b2a6af896cfe4b94b7020878f3a20122d0ebb2', '531ff47e8364dfca68743155d76a33f8f2955f23'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:bf3b079be7ea4aade76dd86210cc442eddf7c2e2d7ac5cd93f7fa547f8a7ce4d', '531ff47e8364dfca68743155d76a33f8f2955f23'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:05c81471762abeb3ff0fb154bceab8e97f95893280d602f3c4971428202f4216', '97d6c7451d1a7426cbdd6a7167a28400a7cf17bb'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:6dd4c193984d00cb2c3e3140fd22198fd5416ea05d593d3e50ce12b14054ef0f', '97d6c7451d1a7426cbdd6a7167a28400a7cf17bb'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:836dddf2abd00b3b0367e7207331efb2ad69e86db8533475372a242785a4c075', '20fe4b3bfae663b7444dc6bf583f07f121637a09'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:b920545a1eb03494c88a966e426eb7acb5cd3114a145832c07694481904155c2', '20fe4b3bfae663b7444dc6bf583f07f121637a09'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:b6e892d07bbb1b28989f3e8b150185e88d73d8fd9c0598202d685e0930cfdd04', '843410f70694608a9b24d84f76c2661f826c10fa'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:2ae30c79d668b5ef6fe901b2b0ab5b1b83deac0119174f0fe8ca711c660ff931', '843410f70694608a9b24d84f76c2661f826c10fa'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:f3a9ff1ab8bf0ab6b2bfcb8ee83a61d942ede344cca6f96fb548e34a7095fd96', '5c124dbb837616847c68ea5fd175abd7898b2565'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:8b888203c51a7f2380fe301acdf9f1448c78e9bfceb93bd6c5b2efed2706e4e1', '5c124dbb837616847c68ea5fd175abd7898b2565'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:f3a20603fddd2c6b9312f769ed7e067d68ed113964b4bc141877189d469449f4', '70824f7f20b6225a1896bc3b75c6a6ad938544f2'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:b442d0c62d5c20c27791572c685741a5ede729ab433c20be95d1d0dd764b620a', '70824f7f20b6225a1896bc3b75c6a6ad938544f2'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:f7ce879726ccd83ace73f12626b62be7d0501f00f900fc01fe9ebc9597947fe8', '75dac412ec423d7ceccec62a2e40e2978b367cb5'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:ef7f50c4baa1c073c78cc241c5384536805d604d2322219a3a7b105734f40621', 'cd75acda74d7952778322fba80932291974f3e5e'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:5d988d47c9c626690c59c1dee72c9224b0f78dd86ebf8b89f0b9890ba40bd24f', 'cd75acda74d7952778322fba80932291974f3e5e'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:fdd4db269a66513c8341f63a826c471980411121434549075a4377f243999f24', '0ddb17fc808dd1598a2df50f11794ff65fc245d2'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:afc2e5da0bab6d79a417242a6a6dafdaf427e3d56f19cf225ef1f07db1705c44', '57fccff5d13ce3a227f46fc05fc26684c1652a99'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:584a2b585df6fb2ddc3aea8559b2a2c3ee5cdb54f6e25d4a68fcbd6286fd2b8c', '57fccff5d13ce3a227f46fc05fc26684c1652a99'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:e1945a9b8abbb73d6189faf52f4c57467eb91e8d23cba0e54df48c71f8328366', 'a1283096aea74b2433e1c1399a2310a784630ee3'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:90ee3b7f6b72acdb2015a5a05591c2fa04f56e2200ef777335d7fe368a579fbe', 'e646b5ad599098f3331cd0c1c82dad3b1902cebd'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:f045d3d287a62432511d3d8be96c0b99daa84096e559f9c38f4c097285caa377', 'e646b5ad599098f3331cd0c1c82dad3b1902cebd'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:19cce8c6b5a909e8ddabfff45559adf4708273b89715fc59e91943a9d60b4e5b', 'bee2daae8b1a687bcdb56c752c26631b978eba54'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:0e57c3bda15374939a9c90d955501d81e317a085332ca350691bebcf87de20f5', '2d82f4ac5e3dd427ee81a8f956064a1ef51446a8'], ['ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:9620618b1dccaf741613739d7ee5f2408b81e5c2e55dcd9aa517df215ba1f29b', '2d82f4ac5e3dd427ee81a8f956064a1ef51446a8']]
+          DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+          TOKENS = {}
+          BLOBS = {}
 
-      - name: Run production identity diagnostic over read-only SSH
-        uses: appleboy/ssh-action@v1
-        env:
-          EXPECTED_SHA: ${{ github.sha }}
-          DEPLOY_PATH: /data/phoenix-erp
-        with:
-          host: ${{ secrets.DEPLOY_HOST }}
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          port: ${{ secrets.DEPLOY_PORT || 22 }}
-          proxy_host: ${{ secrets.DEPLOY_PROXY_HOST }}
-          proxy_username: ${{ secrets.DEPLOY_PROXY_USER || secrets.DEPLOY_USER }}
-          proxy_key: ${{ secrets.DEPLOY_PROXY_SSH_KEY || secrets.DEPLOY_SSH_KEY }}
-          proxy_port: 22
-          envs: EXPECTED_SHA,DEPLOY_PATH
-          timeout: 30s
-          proxy_timeout: 30s
-          command_timeout: 2m
-          script: |
-            set -u
-            set +x
-            echo "DIAG_STAGE=SSH_CONNECTED"
-            echo "REMOTE_UID=$(id -u)"
-            echo "REMOTE_USER=$(id -un)"
 
-            if [ ! -d "$DEPLOY_PATH" ]; then
-              echo "DIAG_FAILURE=DEPLOY_PATH_MISSING"
-              exit 31
-            fi
-            if ! cd "$DEPLOY_PATH"; then
-              echo "DIAG_FAILURE=DEPLOY_PATH_NOT_ACCESSIBLE"
-              exit 32
-            fi
-            echo "DIAG_STAGE=DEPLOY_PATH_OK"
-            stat -c 'DEPLOY_PATH_STAT=%U:%G:%a:%n' "$DEPLOY_PATH" 2>/dev/null || true
-            ls -ld "$DEPLOY_PATH/.git" 2>/dev/null || true
+          class CheckFailed(Exception):
+              pass
 
-            if ! git -c "safe.directory=$DEPLOY_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-              echo "DIAG_FAILURE=NOT_GIT_REPOSITORY"
-              exit 33
-            fi
-            echo "DIAG_STAGE=GIT_REPOSITORY_OK"
 
-            CURRENT_SHA="$(git -c "safe.directory=$DEPLOY_PATH" rev-parse HEAD 2>/dev/null || true)"
-            echo "PRODUCTION_SHA=$CURRENT_SHA"
-            echo "EXPECTED_SHA=$EXPECTED_SHA"
-            if [ "$CURRENT_SHA" != "$EXPECTED_SHA" ]; then
-              echo "HEAD_MATCH=false"
-              HEAD_MATCH=false
-            else
-              echo "HEAD_MATCH=true"
-              HEAD_MATCH=true
-            fi
-            echo "DIAG_STAGE=HEAD_CAPTURED"
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  old, new = map(urllib.parse.urlparse, (req.full_url, newurl))
+                  if new.scheme != "https" or new.username or new.password:
+                      raise CheckFailed("DISALLOWED_REDIRECT")
+                  follow = super().redirect_request(req, fp, code, msg, headers, newurl)
+                  if (new.scheme, new.netloc) != (old.scheme, old.netloc):
+                      follow.remove_header("Authorization")
+                  return follow
 
-            BRANCH="$(git -c "safe.directory=$DEPLOY_PATH" branch --show-current 2>/dev/null || true)"
-            echo "PRODUCTION_BRANCH=${BRANCH:-detached}"
 
-            ORIGIN_URL="$(git -c "safe.directory=$DEPLOY_PATH" config --get remote.origin.url 2>/dev/null || true)"
-            if [ -z "$ORIGIN_URL" ]; then
-              echo "ORIGIN_PRESENT=false"
-              echo "ORIGIN_MATCHES_UPSTREAM=false"
-              ORIGIN_MATCHES_UPSTREAM=false
-            else
-              echo "ORIGIN_PRESENT=true"
-              case "$ORIGIN_URL" in
-                git@github.com:ivanzhao299/phoenix-erp-v3.git|\
-                https://github.com/ivanzhao299/phoenix-erp-v3.git|\
-                https://github.com/ivanzhao299/phoenix-erp-v3)
-                  echo "ORIGIN_IDENTITY=ivanzhao299/phoenix-erp-v3"
-                  echo "ORIGIN_MATCHES_UPSTREAM=true"
-                  ORIGIN_MATCHES_UPSTREAM=true ;;
-                *)
-                  echo "ORIGIN_MATCHES_UPSTREAM=false"
-                  ORIGIN_MATCHES_UPSTREAM=false ;;
-              esac
-            fi
-            echo "DIAG_STAGE=ORIGIN_CHECKED"
+          OPENER = urllib.request.build_opener(Redirect())
 
-            WORKTREE_STATUS="$(git -c "safe.directory=$DEPLOY_PATH" status --porcelain --untracked-files=all)"
-            if [ -n "$WORKTREE_STATUS" ]; then
-              echo "WORKTREE_CLEAN=false"
-              printf '%s\n' "$WORKTREE_STATUS" | sed -n '1,40p'
-              WORKTREE_CLEAN=false
-            else
-              echo "WORKTREE_CLEAN=true"
-              WORKTREE_CLEAN=true
-            fi
-            echo "DIAG_STAGE=WORKTREE_CHECKED"
 
-            if [ ! -f scripts/ledger-preflight.mjs ]; then
-              echo "LEDGER_PREFLIGHT_PRESENT=false"
-              LEDGER_PREFLIGHT_PRESENT=false
-            else
-              echo "LEDGER_PREFLIGHT_PRESENT=true"
-              LEDGER_PREFLIGHT_PRESENT=true
-            fi
-            echo "DIAG_STAGE=LEDGER_SCRIPT_CHECKED"
+          def fetch(url, headers, stage, expected=None, expected_size=None, as_json=False):
+              for attempt in range(3):
+                  try:
+                      request = urllib.request.Request(url)
+                      for name, value in headers.items():
+                          if name.lower() == "authorization":
+                              request.add_unredirected_header(name, value)
+                          else:
+                              request.add_header(name, value)
+                      digest = hashlib.sha256()
+                      captured = bytearray() if as_json else None
+                      size = 0
+                      with OPENER.open(request, timeout=35) as response:
+                          for chunk in iter(lambda: response.read(1024 * 1024), b""):
+                              size += len(chunk)
+                              if (expected_size is not None and size > expected_size) or (as_json and size > 8 * 1024 * 1024):
+                                  raise CheckFailed(stage + "_SIZE")
+                              digest.update(chunk)
+                              if captured is not None:
+                                  captured.extend(chunk)
+                      if expected_size is not None and size != expected_size:
+                          raise CheckFailed(stage + "_SIZE")
+                      if expected is not None and "sha256:" + digest.hexdigest() != expected:
+                          raise CheckFailed(stage + "_DIGEST")
+                      if as_json:
+                          try:
+                              obj = json.loads(captured)
+                          except (UnicodeError, ValueError):
+                              raise CheckFailed(stage + "_JSON") from None
+                          if not isinstance(obj, dict):
+                              raise CheckFailed(stage + "_JSON_SHAPE")
+                          return obj
+                      return {"digest": expected, "size": size}
+                  except urllib.error.HTTPError as err:
+                      code = err.code
+                      err.close()
+                      if attempt == 2 or code not in (408, 429, 500, 502, 503, 504):
+                          raise CheckFailed(f"{stage}_HTTP_{code}") from None
+                  except (OSError, http.client.HTTPException):
+                      if attempt == 2:
+                          raise CheckFailed(stage + "_TRANSPORT") from None
+                  time.sleep(attempt + 1)
 
-            if ! command -v node >/dev/null 2>&1; then
-              echo "NODE_PRESENT=false"
-              NODE_PRESENT=false
-            else
-              echo "NODE_PRESENT=true"
-              NODE_PRESENT=true
-              node --version
-            fi
-            echo "DIAG_STAGE=NODE_CHECKED"
-            STATE_DIR=/var/lib/phoenix-erp/production-deployment-state
-            if [ -r "$STATE_DIR/floor.json" ] && [ -r "$STATE_DIR/active.json" ]; then
-              STATE_DIR="$STATE_DIR" node -e 'const fs=require("fs");const f=JSON.parse(fs.readFileSync(process.env.STATE_DIR+"/floor.json"));const a=JSON.parse(fs.readFileSync(process.env.STATE_DIR+"/active.json"));console.log("FLOOR_SHA="+(f.floorSha||""));console.log("ACTIVE_API_REVISION="+(a.active?.api?.revision||""));console.log("ACTIVE_WEB_REVISION="+(a.active?.web?.revision||""));'
-            fi
 
-            if [ "$ORIGIN_MATCHES_UPSTREAM" = false ]; then
-              echo "DIAG_RESULT=BLOCKED"
-              echo "DIAG_FAILURE=ORIGIN_MISMATCH"
-              exit 35
-            fi
-            if [ "$WORKTREE_CLEAN" = false ]; then
-              echo "DIAG_RESULT=BLOCKED"
-              echo "DIAG_FAILURE=WORKTREE_DIRTY"
-              exit 36
-            fi
-            if [ "$NODE_PRESENT" = false ]; then
-              echo "DIAG_RESULT=BLOCKED"
-              echo "DIAG_FAILURE=NODE_MISSING"
-              exit 38
-            fi
-            if [ "$HEAD_MATCH" = false ]; then
-              echo "DIAG_RESULT=RELEASE_NOT_ALIGNED"
-              echo "DIAG_FAILURE=HEAD_MISMATCH"
-              exit 34
-            fi
-            if [ "$LEDGER_PREFLIGHT_PRESENT" = false ]; then
-              echo "DIAG_RESULT=BLOCKED"
-              echo "DIAG_FAILURE=LEDGER_SCRIPT_MISSING"
-              exit 37
-            fi
-            echo "DIAG_RESULT=PASS"
+          def auth(package):
+              if package not in TOKENS:
+                  owner = os.environ["GITHUB_REPOSITORY_OWNER"]
+                  credential = os.environ["REGISTRY_JOB_TOKEN"]
+                  basic = base64.b64encode(f"{owner}:{credential}".encode()).decode()
+                  query = urllib.parse.urlencode({"service": "ghcr.io", "scope": f"repository:{package}:pull"})
+                  payload = fetch(ROOT + "/token?" + query, {"Authorization": "Basic " + basic}, "PULL_TOKEN", as_json=True)
+                  token = payload.get("token") or payload.get("access_token")
+                  if not isinstance(token, str) or not token:
+                      raise CheckFailed("PULL_TOKEN_MISSING")
+                  TOKENS[package] = token
+              return {"Authorization": "Bearer " + TOKENS[package]}
+
+
+          def descriptor(value, stage):
+              digest, size = value.get("digest"), value.get("size")
+              if not isinstance(digest, str) or not DIGEST.fullmatch(digest) or type(size) is not int or size <= 0:
+                  raise CheckFailed(stage + "_DESCRIPTOR")
+              return digest, size
+
+
+          def blob(package, item, stage, as_json=False):
+              expected, size = descriptor(item, stage)
+              key = (package, expected, size, as_json)
+              if key not in BLOBS:
+                  BLOBS[key] = fetch(f"{ROOT}/v2/{package}/blobs/{expected}", auth(package), stage, expected, size, as_json)
+              return BLOBS[key]
+
+
+          def verify(ref, revision):
+              result = {"ref": ref, "revision": revision, "root": None, "amd64": None, "config": None, "layers": []}
+              try:
+                  match = re.fullmatch(r"ghcr\.io/(ivanzhao299/phoenix-erp-v3/(?:api|web))@(sha256:[0-9a-f]{64})", ref)
+                  if not match:
+                      raise CheckFailed("REFERENCE_SCOPE")
+                  package, digest = match.groups()
+                  headers = {**auth(package), "Accept": ACCEPT}
+                  prefix = f"{ROOT}/v2/{package}/manifests/"
+                  manifest = fetch(prefix + digest, headers, "ROOT_MANIFEST", digest, as_json=True)
+                  result["root"] = digest
+                  platform = digest
+                  if "manifests" in manifest:
+                      slots = [m for m in manifest["manifests"] if m.get("platform", {}).get("os") == "linux"
+                               and m.get("platform", {}).get("architecture") == "amd64"]
+                      if len(slots) != 1:
+                          raise CheckFailed("AMD64_MANIFEST_AMBIGUOUS_OR_MISSING")
+                      platform, size = descriptor(slots[0], "AMD64_MANIFEST")
+                      manifest = fetch(prefix + platform, headers, "AMD64_MANIFEST", platform, size, as_json=True)
+                  result["amd64"] = platform
+                  if manifest.get("schemaVersion") != 2 or not manifest.get("layers"):
+                      raise CheckFailed("AMD64_SCHEMA")
+                  config_digest, config_size = descriptor(manifest["config"], "CONFIG")
+                  config = blob(package, manifest["config"], "CONFIG", as_json=True)
+                  if config.get("os") != "linux" or config.get("architecture") != "amd64":
+                      raise CheckFailed("CONFIG_PLATFORM")
+                  if ((config.get("config") or {}).get("Labels") or {}).get("org.opencontainers.image.revision") != revision:
+                      raise CheckFailed("CONFIG_REVISION")
+                  result["config"] = {"digest": config_digest, "size": config_size}
+                  for layer in manifest["layers"]:
+                      result["layers"].append(blob(package, layer, "LAYER"))
+                  result["result"] = "PASS"
+              except CheckFailed as error:
+                  result["result"] = str(error)
+              except (AttributeError, KeyError, TypeError, ValueError):
+                  result["result"] = "REGISTRY_RESPONSE_SCHEMA"
+              return result
+
+
+          def entrypoint():
+              snapshot_hash = hashlib.sha256(json.dumps(ITEMS, separators=(",", ":")).encode()).hexdigest()
+              print("GHCR_AUDIT_BEGIN " + json.dumps({
+                  "commit": os.environ["GITHUB_SHA"], "snapshotSha256": snapshot_hash,
+                  "run": os.environ["GITHUB_RUN_ID"], "count": len(ITEMS),
+              }), flush=True)
+              success = 0
+              for number, (ref, revision) in enumerate(ITEMS, 1):
+                  row = verify(ref, revision)
+                  row["number"] = number
+                  print("GHCR_AUDIT_RESULT " + json.dumps(row, separators=(",", ":")), flush=True)
+                  success += row["result"] == "PASS"
+              print("GHCR_AUDIT_END " + json.dumps({"passed": success, "count": len(ITEMS)}), flush=True)
+              return 0 if success == len(ITEMS) else 1
+
+
+          if __name__ == "__main__":
+              raise SystemExit(entrypoint())
+          PYTHON_PROBE
