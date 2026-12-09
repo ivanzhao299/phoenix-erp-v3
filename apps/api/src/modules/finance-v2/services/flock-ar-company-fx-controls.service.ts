@@ -8,7 +8,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { ClsService } from 'nestjs-cls';
 import { DataSource, EntityManager } from 'typeorm';
 import { hasPerm } from '../../../auth/permissions.util';
-import { flockFxToday } from './flock-ar-fx';
+import { findFlockFxQuote, flockFxToday, hasFlockManualFxSchema, isFlockFxTestQuote, readFlockFxDayDecision } from './flock-ar-fx';
 import type { DataScopeContext } from '../../org/services/data-scope.service';
 import type {
   ApproveFlockArCompanyFxQuoteDto,
@@ -67,11 +67,9 @@ export class FlockArCompanyFxControlsService {
         source_reference,approved_by,approved_at::text,control_purpose,request_key
       FROM fin_flock_ar_fx_quotes WHERE company_code=$1 AND rate_date=$2::date
       ORDER BY revision DESC LIMIT 1`, [dto.companyCode, dto.rateDate]) as QuoteRow[];
-    const [quote] = await this.ds.query(`SELECT id::text,company_code,rate_date::text,rate::text,revision,
-        source_reference,approved_by,approved_at::text,control_purpose,request_key
-      FROM fin_flock_ar_fx_quotes WHERE company_code=$1 AND rate_date=$2::date
-        AND control_purpose='PRODUCTION'
-      ORDER BY revision DESC LIMIT 1`, [dto.companyCode, dto.rateDate]) as QuoteRow[];
+    const rangeSchema = await hasFlockManualFxSchema(this.ds.manager);
+    const decision = rangeSchema ? await readFlockFxDayDecision(this.ds.manager, dto.companyCode, dto.rateDate) : undefined;
+    const quote = await findFlockFxQuote(this.ds.manager, dto.companyCode, dto.rateDate, true, true);
     const eligible = await this.hasApprovedCurrencyPolicy(this.ds.manager, dto.companyCode, dto.rateDate);
     const periodCurrencies = await this.approvedPeriodCurrencies(this.ds.manager, dto.companyCode, month,
       this.nextMonth(month));
@@ -95,6 +93,11 @@ export class FlockArCompanyFxControlsService {
         && period?.control_purpose !== 'TEST',
       period: period ?? null,
       quote: quote ?? null,
+      ...(rangeSchema ? {
+        can_approve_quote: canManage && !decision && dto.rateDate <= this.laoToday(),
+        quote_state: decision?.action === 'STOP' ? 'STOPPED'
+          : quote ? (dto.rateDate > this.laoToday() ? 'SCHEDULED' : 'AVAILABLE') : 'MISSING',
+      } : {}),
       latest_quote_snapshot: latestQuoteSnapshot ?? null,
       can_manage: canManage,
     };
@@ -107,6 +110,9 @@ export class FlockArCompanyFxControlsService {
     this.requireSource(dto.sourceReference);
     this.requireRequestKey(dto.requestKey);
     const reference = dto.sourceReference.trim();
+    if (isFlockFxTestQuote({ source_reference: reference })) {
+      throw new BadRequestException('正式报价须使用独立的生产来源');
+    }
     const requestKey = dto.requestKey.trim();
     const parsedRate = this.requireRate(dto.rate);
     if (!Number.isSafeInteger(dto.expectedRevision) || dto.expectedRevision < 0) {
@@ -141,6 +147,13 @@ export class FlockArCompanyFxControlsService {
         ORDER BY revision DESC LIMIT 1`, [dto.companyCode, dto.rateDate]) as QuoteRow[];
       const currentRevision = Number(latest?.revision ?? 0);
       if (currentRevision !== dto.expectedRevision) throw new ConflictException('报价版本已变化，请刷新后重试');
+      if (await hasFlockManualFxSchema(manager)
+        && await readFlockFxDayDecision(manager, dto.companyCode, dto.rateDate)) {
+        throw new ConflictException({
+          message: '该日已配置正式报价或受区间管理，请通过人工汇率区间办理更正',
+          reason_code: 'FX_MANUAL_RANGE_REQUIRED',
+        });
+      }
 
       const eligible = await this.hasApprovedCurrencyPolicy(manager, dto.companyCode, dto.rateDate);
       let continuation: { invoiceId: string; receiptId?: string } | undefined;
@@ -152,8 +165,10 @@ export class FlockArCompanyFxControlsService {
       } else if (dto.continuationInvoiceId || dto.continuationReceiptId) {
         continuation = await this.assertExistingArContinuation(manager, dto);
       }
-      if (latest?.control_purpose === 'LEGACY_UNVERIFIED'
-        && latest.source_reference.trim() === reference) {
+      const [unverifiedSource] = await manager.query(`SELECT 1 FROM fin_flock_ar_fx_quotes
+        WHERE company_code=$1 AND rate_date=$2::date AND control_purpose<>'PRODUCTION'
+          AND upper(btrim(source_reference))=upper($3) LIMIT 1`, [dto.companyCode, dto.rateDate, reference]);
+      if (unverifiedSource) {
         throw new BadRequestException('生产报价须提供独立于历史未核验报价的来源凭据');
       }
 

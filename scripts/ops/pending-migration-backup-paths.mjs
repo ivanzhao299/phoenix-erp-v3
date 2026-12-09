@@ -7,8 +7,8 @@ import {CONTRACT,verifyContext} from './production-config-guard.mjs';
 import {assertRegularFile,assertRootIdentity,inspectTrustedDirectory,assertSameDirectory,readPinnedFile} from './production-trusted-paths.mjs';
 import {physicalParent,physicalPins,archiveEvidence} from './vet-1124-backup-volume.mjs';
 import {atomicState} from './production-atomic-state.mjs';
-const physicalScopes=['vet-1124','egg-source-1125','production-ui-1125','egg-source-permissions-1126','egg-source-house-1126','egg-source-legacy-creation-1126','inventory-1127','egg-source-standard-1127','egg-source-retirement-1127','egg-source-operations-1127','procurement-ap-1128','packaging-shift-close-1128','egg-inventory-daily-1202','egg-test-case-1203','feed-ledger-1202','flock-ar-fx-1205','dongpeng-1207','flock-ar-company-1208'];
-const inspectionScopes=['egg-source-house-1126','egg-source-legacy-creation-1126','inventory-1127','egg-source-standard-1127','egg-source-retirement-1127','egg-source-operations-1127','procurement-ap-1128','packaging-shift-close-1128','egg-inventory-daily-1202','egg-test-case-1203','feed-ledger-1202','flock-ar-fx-1205','dongpeng-1207','flock-ar-company-1208'];
+const physicalScopes=['vet-1124','egg-source-1125','production-ui-1125','egg-source-permissions-1126','egg-source-house-1126','egg-source-legacy-creation-1126','inventory-1127','egg-source-standard-1127','egg-source-retirement-1127','egg-source-operations-1127','procurement-ap-1128','packaging-shift-close-1128','egg-inventory-daily-1202','egg-test-case-1203','feed-ledger-1202','flock-ar-fx-1205','dongpeng-1207','flock-ar-company-1208','flock-ar-manual-fx-1209'];
+const inspectionScopes=['egg-source-house-1126','egg-source-legacy-creation-1126','inventory-1127','egg-source-standard-1127','egg-source-retirement-1127','egg-source-operations-1127','procurement-ap-1128','packaging-shift-close-1128','egg-inventory-daily-1202','egg-test-case-1203','feed-ledger-1202','flock-ar-fx-1205','dongpeng-1207','flock-ar-company-1208','flock-ar-manual-fx-1209'];
 const legacyParent='/opt/phoenix-erp-backups';
 const hold=reason=>{throw Error('BACKUP_PATH_HOLD='+reason);};
 function context(runId,dependencies){
@@ -76,7 +76,7 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
   const scope=process.env.AUDIT_SCOPE||'ordinary';
   if(operation==='recover'){
    const target=process.env.TARGET_SHA,before=process.env.EXPECTED_BEFORE_LEDGER_SHA256,inspection=process.env.EXPECTED_VET_INSPECTION_SHA256;
-   if(scope==='flock-ar-fx-1205'||scope==='dongpeng-1207'||scope==='flock-ar-company-1208'||!inspectionScopes.includes(scope)||!/^\d+-\d+$/.test(runId||'')||!/^[a-f0-9]{40}$/.test(target||'')
+   if(scope==='flock-ar-fx-1205'||scope==='dongpeng-1207'||scope==='flock-ar-company-1208'||scope==='flock-ar-manual-fx-1209'||!inspectionScopes.includes(scope)||!/^\d+-\d+$/.test(runId||'')||!/^[a-f0-9]{40}$/.test(target||'')
       ||!/^[a-f0-9]{64}$/.test(before||'')||!/^[a-f0-9]{64}$/.test(inspection||''))hold('RECOVERY_BINDING');
    verifyContext(CONTRACT.repository,CONTRACT.stateDirectory);
    const directory=path.join(physicalParent,'pending-migration-'+runId);

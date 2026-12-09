@@ -9,9 +9,9 @@ import { hasPerm } from '../../../auth/permissions.util';
 import { flockArNumber, flockMoneyCents, isFlockArNumber } from './flock-ar-receipts';
 import { resolveFlockArCompanyEligibility, flockArCompanyPolicies } from './flock-ar-company-policy';
 import { authorizedFlockFxTestReference, canUseFlockFx, findFlockFxQuote, flockFxBase, flockFxCompany, flockFxToday,
-  isFlockFxCurrencyPair, isFlockFxPilotDate, isFlockFxSchemaReady, isFlockFxTestQuote,
+  hasFlockManualFxSchema, isFlockFxCurrencyPair, isFlockFxPilotDate, isFlockFxSchemaReady, isFlockFxTestQuote,
   lockFlockFxPeriodChange, lockFlockFxQuote, normalizeFlockFxRate,
-  readFlockFxPeriod, requireFlockFxDate, requireFlockFxPilotDate, requireFlockFxSchema,
+  readFlockFxDayDecision, readFlockFxPeriod, requireFlockFxDate, requireFlockFxPilotDate, requireFlockFxSchema,
   requireOpenFlockFxPeriod, usesFlockProductionFx, usesFlockRuntimeControls } from './flock-ar-fx';
 import type { ApproveFlockFxQuoteDto, SetFlockFxPeriodDto } from '../dto/ar-receipt.dto';
 import type { DataScopeContext } from '../../org/services/data-scope.service';
@@ -271,8 +271,10 @@ export class ArInvoicesService {
     await requireFlockFxSchema(this.ds.manager);
     const quote = await findFlockFxQuote(this.ds.manager, flockFxCompany, day);
     const period = await readFlockFxPeriod(this.ds.manager, flockFxCompany, day);
+    const decision = await hasFlockManualFxSchema(this.ds.manager)
+      ? await readFlockFxDayDecision(this.ds.manager, flockFxCompany, day) : undefined;
     const canManage = !this.cls.get('user')?.impersonatedBy;
-    const canApproveQuote = canManage && isFlockFxPilotDate(day)
+    const canApproveQuote = canManage && !decision && isFlockFxPilotDate(day)
       && day <= flockFxToday() && period?.state === 'OPEN';
     return { quote: quote ?? null, period: period ?? null, can_manage: canManage,
       rate_date: day, can_approve_quote: canApproveQuote };
@@ -290,9 +292,16 @@ export class ArInvoicesService {
       if (isFlockFxTestQuote({ source_reference: reference })) {
         throw new ConflictException({ message: '该凭据为保留的历史合成测试标记，不可用于新报价', reason_code: 'FX_QUOTE_TEST_ONLY' });
       }
-      // Use the same period→quote lock order as draft/confirmation posting.
+      // Serialize with company range approvals before taking the period and daily locks.
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`flock-ar-currency-policy:${flockFxCompany}:LAK`]);
       await requireOpenFlockFxPeriod(manager, flockFxCompany, day);
       await lockFlockFxQuote(manager, flockFxCompany, day);
+      if (await hasFlockManualFxSchema(manager) && await readFlockFxDayDecision(manager, flockFxCompany, day)) {
+        throw new ConflictException({
+          message: '该日已受区间管理，请通过公司人工汇率区间办理',
+          reason_code: 'FX_MANUAL_RANGE_REQUIRED',
+        });
+      }
       if (await usesFlockProductionFx(manager, flockFxCompany)
         || await findFlockFxQuote(manager, flockFxCompany, day, true)) {
         throw new ConflictException('请使用公司级日报价维护入口');
@@ -488,7 +497,8 @@ export class ArInvoicesService {
         creation_status: creationStatus, reason_code: reason ?? null,
         ...(creationStatus === 'OUT_OF_SCOPE' && allowedCurrencyCodes ? {allowed_currency_codes:allowedCurrencyCodes} : {}),
         ...(creationStatus === 'READY' && quote ? { base_currency: flockFxBase, exchange_rate: quote.rate,
-          amount_base: amountBase, rate_date: quote.rate_date, quote_revision: quote.revision } : {}),
+          amount_base: amountBase, rate_date: quote.rate_date, quote_revision: quote.revision,
+          quote_source_reference: quote.source_reference } : {}),
         ...(creationStatus === 'EXISTING' ? summary : undefined),
       };
     };
@@ -500,7 +510,7 @@ export class ArInvoicesService {
     const fx = fxEligible && await isFlockFxSchemaReady(manager);
     const [summary] = await manager.query(`SELECT i.id::text AS invoice_id,i.ar_no,
       i.amount_original::text AS amount,
-      ${fx ? 'i.base_currency,i.amount_base::text,i.exchange_rate::text,q.rate_date::text,q.revision AS quote_revision,' : ''}
+      ${fx ? 'i.base_currency,i.amount_base::text,i.exchange_rate::text,q.rate_date::text,q.revision AS quote_revision,q.source_reference AS quote_source_reference,' : ''}
       COALESCE(paid.total,0)::numeric(18,2)::text AS received_amount,
       (i.amount_original-COALESCE(paid.total,0))::numeric(18,2)::text AS outstanding_amount,
       CASE ${fx ? "WHEN i.flock_fx_quote_id IS NOT NULL AND COALESCE(paid.total,0)<>i.received_amount_original THEN 'REVIEW_REQUIRED'" : ''}
