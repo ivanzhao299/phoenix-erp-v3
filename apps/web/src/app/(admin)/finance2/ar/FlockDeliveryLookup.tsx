@@ -35,6 +35,7 @@ type Delivery = {
   exchange_rate?: string;
   rate_date?: string;
   quote_revision?: number;
+  quote_source_reference?: string;
   company_currency_rollout?: boolean;
   creation_status?: 'READY' | 'EXISTING' | 'REVIEW_REQUIRED' | 'OUT_OF_SCOPE';
   reason_code?: string | null;
@@ -286,6 +287,8 @@ function DeliveryLookup({ editable, canApprove, onOpenInvoice, onLinked, refresh
         {result.exchange_rate && baseCurrency && <p className={css.inlineMeta}>
           {t('flockFx.quote')} · 1 {result.currency_code} = {result.exchange_rate} {baseCurrency}
           {result.rate_date && <> · {result.rate_date}</>}
+          {result.quote_revision && <> · #{result.quote_revision}</>}
+          {result.quote_source_reference && <> · {t('flockCash.configurationSource')} · {result.quote_source_reference}</>}
         </p>}
       </section>
       {result.creation_status === 'OUT_OF_SCOPE' && !fxRestriction && <FlockSettlementRestriction

@@ -14,6 +14,7 @@ interface Controls {
   period: { company_code?: string; state: 'OPEN' | 'CLOSED'; period_month?: string; version: number; source_reference: string; control_purpose?: string } | null;
   can_manage: boolean;
   can_approve_quote?: boolean;
+  quote_state?: 'AVAILABLE' | 'SCHEDULED' | 'STOPPED' | 'MISSING';
   rate_date?: string;
   company_code?: string;
   currency_eligible_for_new_business?: boolean;
@@ -121,7 +122,9 @@ export default function FlockFxControls({ onChanged, originalDate, companyCode, 
   }
 
   async function approveQuote() {
-    if (!values || !(companyRollout ? values.can_manage && values.currency_eligible_for_new_business : values.can_approve_quote)
+    if (!values || !(companyRollout
+      ? values.can_manage && values.currency_eligible_for_new_business && values.can_approve_quote !== false
+      : values.can_approve_quote)
       || !isValidRate(rate) || !sourceReference.trim() || (companyRollout && !productionPeriodOpen)) return;
     const expectedRevision = companyRollout ? (values.latest_quote_revision ?? 0) : (values.quote?.revision ?? 0);
     const selectedDate = quoteDate;
@@ -182,7 +185,10 @@ export default function FlockFxControls({ onChanged, originalDate, companyCode, 
   const quoteUsable = Boolean(values?.quote && (companyRollout ? quoteIsProduction : !quoteIsSynthetic));
   const productionPeriodOpen = companyRollout && values?.period?.control_purpose === 'PRODUCTION'
     && values.period.state === 'OPEN' && values.period.company_code === companyCode;
-  const canApprove = Boolean((companyRollout ? values?.can_manage && values.currency_eligible_for_new_business && productionPeriodOpen : values?.can_approve_quote)
+  const canEnterQuote = companyRollout
+    ? values?.can_manage && values.currency_eligible_for_new_business && productionPeriodOpen && values.can_approve_quote !== false
+    : values?.can_approve_quote;
+  const canApprove = Boolean(canEnterQuote
     && (companyRollout || (quoteDate >= pilotStart && quoteDate <= pilotEnd))
     && isValidRate(rate) && sourceReference.trim().length > 0);
   const periodMonth = quoteDate.slice(0, 7);
@@ -211,9 +217,10 @@ export default function FlockFxControls({ onChanged, originalDate, companyCode, 
             {quoteIsSynthetic && <p role="note">{t('flockFx.legacyTestQuoteWarning')}</p>}
             {quoteUsable && <p className={css.inlineMeta}>{t('flockFx.quoteVersionHistory')}</p>}
           </>}
-          {!quoteUsable && <p>{t('flockFx.quoteMissing')} · {quoteDate}</p>}
+          {!quoteUsable && <p>{values.quote_state === 'STOPPED'
+            ? t('flockPolicy.state.suspended') : t('flockFx.quoteMissing')} · {quoteDate}</p>}
           {companyRollout && values.has_unverified_quote && <p role="note">{t('flockFx.companyUnverifiedQuote')}</p>}
-          {(companyRollout ? values.can_manage && values.currency_eligible_for_new_business && productionPeriodOpen : values.can_approve_quote) && <div className={css.fxQuoteForm}>
+          {canEnterQuote && <div className={css.fxQuoteForm}>
             <label>{t('flockFx.rateDirection')}
               <input aria-label={t('flockFx.rateDirection')} value="1 LAK = ___ CNY" readOnly style={inputField} />
             </label>

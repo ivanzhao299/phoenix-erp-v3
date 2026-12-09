@@ -64,14 +64,54 @@ export function flockFxToday() {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Vientiane', dateStyle: 'short' }).format(new Date());
 }
 
-export async function findFlockFxQuote(db: EntityManager, company: string, day: string, productionOnly = false) {
+type FlockFxQuote = {
+  id: string;
+  company_code: string;
+  rate: string;
+  rate_date: string;
+  revision: number;
+  source_reference: string;
+  control_purpose: string;
+  approved_by: string;
+  approved_at: string;
+  request_key: string;
+};
+
+export async function hasFlockManualFxSchema(db: EntityManager) {
+  const [schema] = await db.query("SELECT to_regclass('fin_flock_ar_fx_day_decisions') IS NOT NULL AS ready");
+  return schema?.ready === true;
+}
+
+export async function readFlockFxDayDecision(db: EntityManager, company: string, day: string) {
+  const [decision] = await db.query(`SELECT version,action FROM fin_flock_ar_fx_day_decisions
+    WHERE company_code=$1 AND rate_date=$2::date ORDER BY version DESC LIMIT 1`,
+  [company, day]) as Array<{ version: number; action: 'APPLY' | 'STOP' }>;
+  return decision;
+}
+
+export async function findFlockFxQuote(
+  db: EntityManager, company: string, day: string, productionOnly = false, includeFuture = false,
+) {
+  if (productionOnly && !includeFuture && day > flockFxToday()) return undefined;
+  if (await hasFlockManualFxSchema(db)) {
+    if (productionOnly) {
+      const [quote] = await db.query(`SELECT id::text,company_code,rate::text,rate_date::text,revision,
+          source_reference,control_purpose,approved_by,approved_at::text,request_key
+        FROM fin_flock_ar_fx_production_daily_quotes
+        WHERE company_code=$1 AND rate_date=$2::date`, [company, day]) as FlockFxQuote[];
+      return quote;
+    }
+    if ((await readFlockFxDayDecision(db, company, day))?.action === 'STOP') return undefined;
+  }
   const [quote] = await db.query(`
-    SELECT id::text, rate::text, rate_date::text, revision, source_reference
+    SELECT id::text,company_code,rate::text,rate_date::text,revision,source_reference,approved_by,approved_at::text,
+      COALESCE(to_jsonb(q)->>'control_purpose', 'LEGACY_UNVERIFIED') AS control_purpose,
+      COALESCE(to_jsonb(q)->>'request_key','') AS request_key
     FROM fin_flock_ar_fx_quotes q WHERE company_code=$1 AND rate_date=$2
       AND COALESCE(to_jsonb(q)->>'control_purpose', 'LEGACY_UNVERIFIED')=$3
     ORDER BY revision DESC LIMIT 1
-  `, [company, day, productionOnly ? 'PRODUCTION' : 'LEGACY_UNVERIFIED']) as
-      Array<{ id: string; rate: string; rate_date: string; revision: number; source_reference: string }>;
+  `, [company, day, productionOnly ? 'PRODUCTION' : 'LEGACY_UNVERIFIED']) as FlockFxQuote[];
+  if (productionOnly && isFlockFxTestQuote(quote)) return undefined;
   return quote;
 }
 

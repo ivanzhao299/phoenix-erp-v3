@@ -5,13 +5,15 @@ import { DataSource } from 'typeorm';
 import { FlockArCurrencyPolicies1796731200000 } from '../../../database/migrations/1796731200000-FlockArCurrencyPolicies';
 import { FlockArFxPilot1796475600000 } from '../../../database/migrations/1796475600000-FlockArFxPilot';
 import { FlockArCompanyFxControls1796731300000 } from '../../../database/migrations/1796731300000-FlockArCompanyFxControls';
+import { FlockArManualFxRanges1796821200000 } from '../../../database/migrations/1796821200000-FlockArManualFxRanges';
 import { FlockArCompanyFxControlsService } from './flock-ar-company-fx-controls.service';
+import { findFlockFxQuote } from './flock-ar-fx';
 
 const url = process.env.FLOCK_FINANCE_PG_URL;
 const suite = url ? describe : describe.skip;
 let company = 'COMP-FX-CONTROL-QUOTE';
 const secondCompany = 'COMP-FX-CONTROL-OTHER';
-const fixtureCompanies = [company, 'COMP-FX-CONTROL-LEGACY', 'COMP-FX-CONTROL-BALANCE', 'COMP-FX-CONTROL-REFUND', 'COMP-FX-CONTROL-SCOPE', 'COMP-FX-CONTROL-LOCK', 'COMP-FX-CONTROL-CNY'];
+const fixtureCompanies = [company, 'COMP-FX-CONTROL-LEGACY', 'COMP-FX-CONTROL-BALANCE', 'COMP-FX-CONTROL-REFUND', 'COMP-FX-CONTROL-SCOPE', 'COMP-FX-CONTROL-LOCK', 'COMP-FX-CONTROL-CNY', 'COMP-FX-CONTROL-MANUAL'];
 const permissions = ['MENU_FIN2_AR:A', 'MENU_FIN2_AR_LEDGER:E,V'];
 
 suite('company daily FX and period controls PostgreSQL service', () => {
@@ -376,5 +378,65 @@ suite('company daily FX and period controls PostgreSQL service', () => {
       companyCode: company, rateDate: '2027-01-01', rate: '0.00030000',
       sourceReference: 'FUTURE-DAY', requestKey: 'future-day-quote', expectedRevision: 0,
     })).rejects.toThrow('不能批准未来老挝业务日');
+  });
+
+  it('adopts the daily decision and prevents stopped quotes or a superseded test quote from becoming usable', async () => {
+    const runner = db.createQueryRunner();
+    try {
+      await new FlockArManualFxRanges1796821200000().up(runner);
+    } finally {
+      await runner.release();
+    }
+    company = 'COMP-FX-CONTROL-MANUAL';
+    identity.companyCodes = [company];
+    const date = '2026-12-08';
+    await approveLakPolicy();
+    await service.openPeriod({
+      companyCode: company, periodMonth: '2026-12-01', sourceReference: 'PERIOD',
+      requestKey: 'manual-period', expectedVersion: 0,
+    });
+    const quote = (day: string, revision: number, reference: string, rate = '0.00030000') => db.query(`
+      INSERT INTO fin_flock_ar_fx_quotes(company_code,rate_date,rate,revision,source_reference,approved_by,control_purpose)
+      VALUES($1,$2,$3,$4,$5,'finance-approver','PRODUCTION') RETURNING id::text`, [company, day, rate, revision, reference]);
+    const [original] = await quote(date, 1, 'INITIAL');
+    await quote('2026-12-07', 1, 'UNTESTED-PREVIOUS-VERSION');
+    await quote('2026-12-07', 2, ' issue-677-synthetic-2026-12-05 ');
+    expect(await findFlockFxQuote(db.manager, company, '2026-12-07', true)).toBeUndefined();
+    expect(await findFlockFxQuote(db.manager, company, date, true)).toMatchObject({ id: original.id });
+
+    const approve = async (kind: 'REPLACE' | 'STOP', rate: string | null) => {
+      const [request] = await db.query(`INSERT INTO fin_flock_ar_fx_range_events
+        (company_code,event_type,request_kind,valid_from,valid_through_exclusive,rate,source_reference,actor,request_key,expected_days)
+        VALUES($1,'SUBMITTED',$2,$3::date,$3::date+1,$4,$2,'finance-maker',$2,'[]') RETURNING id::text`,
+      [company, kind, date, rate]);
+      await expect(db.query(`INSERT INTO fin_flock_ar_fx_range_events
+        (company_code,event_type,source_reference,actor,request_key,target_request_id)
+        VALUES($1,'APPROVED','APPROVAL','finance-maker',$2,$3)`, [company, kind + '-self', request.id]))
+        .rejects.toThrow('INDEPENDENT_REVIEW');
+      const [approval] = await db.query(`INSERT INTO fin_flock_ar_fx_range_events
+        (company_code,event_type,source_reference,actor,request_key,target_request_id)
+        VALUES($1,'APPROVED','APPROVAL','finance-approver',$2,$3) RETURNING id::text`,
+      [company, kind + '-approved', request.id]);
+      return approval.id;
+    };
+    const replacement = await approve('REPLACE', '0.00031000');
+    const [current] = await quote(date, 2, 'REPLACE', '0.00031000');
+    await db.query(`INSERT INTO fin_flock_ar_fx_day_decisions
+      (company_code,rate_date,version,approval_event_id,action,quote_id) VALUES ($1,$2,1,$3,'APPLY',$4)`,
+    [company, date, replacement, current.id]);
+    expect(await findFlockFxQuote(db.manager, company, date, true)).toMatchObject({ id: current.id });
+
+    const stop = await approve('STOP', null);
+    await db.query(`INSERT INTO fin_flock_ar_fx_day_decisions
+      (company_code,rate_date,version,approval_event_id,action) VALUES ($1,$2,2,$3,'STOP')`,
+    [company, date, stop]);
+    expect(await findFlockFxQuote(db.manager, company, date, true)).toBeUndefined();
+    expect(await service.read({ companyCode: company, rateDate: date }))
+      .toMatchObject({ quote: null, quote_state: 'STOPPED', can_approve_quote: false });
+    await expect(service.approveQuote({ companyCode: company, rateDate: date, rate: '0.00032000',
+      sourceReference: 'BYPASS', requestKey: 'manual-bypass', expectedRevision: 2 })).rejects.toThrow('受区间管理');
+    expect(await db.query('SELECT rate::text FROM fin_flock_ar_fx_quotes WHERE id=$1', [original.id]))
+      .toEqual([{ rate: '0.00030000' }]);
+    await expect(db.query('TRUNCATE fin_flock_ar_fx_day_decisions')).rejects.toThrow('RANGE_IMMUTABLE');
   });
 });

@@ -30,10 +30,8 @@ LEFT JOIN LATERAL (
   ORDER BY p.version DESC LIMIT 1
 ) period ON true
 LEFT JOIN LATERAL (
-  SELECT q.revision FROM fin_flock_ar_fx_quotes q
+  SELECT q.revision FROM fin_flock_ar_fx_production_daily_quotes q
   WHERE currency.currency_code='LAK' AND q.company_code=company.org_code AND q.rate_date=today.day
-    AND q.control_purpose='PRODUCTION'
-  ORDER BY q.revision DESC LIMIT 1
 ) quote ON true
 WHERE company.org_type='COMPANY' AND company.status='ACTIVE'
 ORDER BY company.org_code, currency.currency_code;
