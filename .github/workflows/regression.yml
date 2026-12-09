@@ -215,7 +215,8 @@ jobs:
             src/modules/finance-v2/services/flock-delivery-receipts.pg.spec.ts \
             src/modules/finance-v2/services/flock-ar-company-fx-controls.pg.spec.ts \
             src/modules/finance-v2/services/flock-ar-company-policy-rollout.pg.spec.ts \
-            src/modules/finance-v2/controllers/fin-flock-ar-currency-policy.pg.spec.ts
+            src/modules/finance-v2/controllers/fin-flock-ar-currency-policy.pg.spec.ts \
+            src/modules/finance-v2/controllers/fin-flock-ar-manual-fx.pg.spec.ts
 
       - name: SALES_ORDER approval — Nest + PostgreSQL integration
         working-directory: apps/api

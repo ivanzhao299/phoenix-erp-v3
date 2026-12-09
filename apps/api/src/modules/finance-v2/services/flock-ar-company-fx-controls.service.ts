@@ -94,7 +94,7 @@ export class FlockArCompanyFxControlsService {
       period: period ?? null,
       quote: quote ?? null,
       ...(rangeSchema ? {
-        can_approve_quote: canManage && !decision && dto.rateDate <= this.laoToday(),
+        can_approve_quote: canManage && !decision && !quote && dto.rateDate <= this.laoToday(),
         quote_state: decision?.action === 'STOP' ? 'STOPPED'
           : quote ? (dto.rateDate > this.laoToday() ? 'SCHEDULED' : 'AVAILABLE') : 'MISSING',
       } : {}),
@@ -148,7 +148,8 @@ export class FlockArCompanyFxControlsService {
       const currentRevision = Number(latest?.revision ?? 0);
       if (currentRevision !== dto.expectedRevision) throw new ConflictException('报价版本已变化，请刷新后重试');
       if (await hasFlockManualFxSchema(manager)
-        && await readFlockFxDayDecision(manager, dto.companyCode, dto.rateDate)) {
+        && (await readFlockFxDayDecision(manager, dto.companyCode, dto.rateDate)
+          || await findFlockFxQuote(manager, dto.companyCode, dto.rateDate, true, true))) {
         throw new ConflictException({
           message: '该日已配置正式报价或受区间管理，请通过人工汇率区间办理更正',
           reason_code: 'FX_MANUAL_RANGE_REQUIRED',

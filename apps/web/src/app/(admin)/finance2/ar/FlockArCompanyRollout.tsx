@@ -6,6 +6,7 @@ import { inputField, primaryActionButton } from '@/components/design-system/cock
 import { useLanguage } from '@/contexts/LanguageContext';
 import request from '@/lib/api-client';
 import FlockFxControls from './FlockFxControls';
+import FlockArManualFxRequests from './FlockArManualFxRequests';
 import css from './FlockArCurrencyPolicies.module.css';
 import { AR_DIALOG_LAYER } from './overlay-layers';
 
@@ -86,6 +87,7 @@ export default function FlockArCompanyRollout({ companyCode, currencyCode }: {
       {state.blockers.includes('ROLLOUT_ACCOUNT_UNAVAILABLE') &&
         <a href="/finance2/cash-accounts">{t('flockRollout.accounts')}</a>}
       {state.can_manage && <FlockFxControls companyCode={companyCode} companyRollout originalDate={state.finance_date} onChanged={reload} />}
+      {currencyCode === 'LAK' && <FlockArManualFxRequests companyCode={companyCode} onChanged={reload} />}
       {state.can_manage && <div className={css.actions}>
         <label className={css.field}>{t('flockRollout.reference')}<input value={source} maxLength={250} style={inputField}
           onChange={event => setSource(event.target.value)} /></label>

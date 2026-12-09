@@ -211,7 +211,8 @@ export default function FlockFxControls({ onChanged, originalDate, companyCode, 
         <section className={css.fxControlCard} aria-label={t('flockFx.quote')}>
           <h4>{t('flockFx.dailyQuote')}</h4>
           {values.quote && <>
-            <p>{quoteIsSynthetic ? t('flockFx.legacyTestQuote') : t('flockFx.quoteApproved')} · {values.quote.rate_date ?? values.rate_date ?? quoteDate}
+            <p>{quoteIsSynthetic ? t('flockFx.legacyTestQuote') : values.quote_state === 'SCHEDULED'
+              ? t('manualFx.day.scheduled') : t('flockFx.quoteApproved')} · {values.quote.rate_date ?? values.rate_date ?? quoteDate}
               {' · 1 LAK = '}{values.quote.rate}{' CNY · #'}{values.quote.revision}</p>
             <p className={css.inlineMeta}>{t('flockCash.configurationSource')} · {values.quote.source_reference}</p>
             {quoteIsSynthetic && <p role="note">{t('flockFx.legacyTestQuoteWarning')}</p>}
