@@ -30,6 +30,7 @@ type FixtureRole = {
   actor: string;
   permissions: string[];
   companyCodes: string[];
+  arCompanyCodes?: string[];
   shadow: boolean;
   project: boolean;
 };
@@ -109,11 +110,12 @@ suite('manual FX validity range HTTP and PostgreSQL acceptance', () => {
     const dataScopeService = {
       resolve: async () => {
         const current = contexts.getStore() ?? role;
+        const companyCodes = current.arCompanyCodes ?? current.companyCodes;
         return {
           isGlobal: false, userId: current.actor, scopeLevel: current.project ? 'PROJECT' : 'COMPANY',
-          allowedCompanyCodes: current.companyCodes,
-          allowedBreedingCompanyCodes: current.project ? current.companyCodes : [],
-          allowedExplicitBreedingCompanyCodes: current.project ? [] : current.companyCodes,
+          allowedCompanyCodes: companyCodes,
+          allowedBreedingCompanyCodes: current.project ? companyCodes : [],
+          allowedExplicitBreedingCompanyCodes: current.project ? [] : companyCodes,
         };
       },
     };
@@ -142,6 +144,7 @@ suite('manual FX validity range HTTP and PostgreSQL acceptance', () => {
         actor: req.header('x-fixture-actor') || 'finance-maker',
         permissions: viewerOnly ? ['MENU_FIN2_AR_LEDGER:V', 'MENU_FIN2_AR:V'] : permissions,
         companyCodes: req.header('x-fixture-other-company') ? [secondCompany] : [company],
+        arCompanyCodes: req.header('x-fixture-ar-other-company') ? [secondCompany] : undefined,
         shadow: !!req.header('x-fixture-shadow'),
         project: !!req.header('x-fixture-project'),
       }, next);
@@ -165,6 +168,9 @@ suite('manual FX validity range HTTP and PostgreSQL acceptance', () => {
 
     await preview('2026-12-15', '2026-12-17').set('x-fixture-viewer', '1').expect(200);
     await api.get(base + '/preview').query({ companyCode: secondCompany, validFrom: '2026-12-15', validThrough: '2026-12-17' }).expect(403);
+    await preview('2026-12-15', '2026-12-17').set('x-fixture-ar-other-company', '1').expect(403);
+    await api.get(base + '/preview').set('x-fixture-ar-other-company', '1')
+      .query({ companyCode: secondCompany, validFrom: '2026-12-15', validThrough: '2026-12-17' }).expect(403);
     await api.get(base + '/preview').query({ companyCode: company, validFrom: '2026-12-31', validThrough: '2027-01-01' }).expect(400);
 
     const firstPreview = (await preview('2026-12-15', '2026-12-17').expect(200)).body;
@@ -199,11 +205,11 @@ suite('manual FX validity range HTTP and PostgreSQL acceptance', () => {
       companyCode: company, decision: 'APPROVED', sourceReference: 'FX-CHECK-DEC-15', requestKey: 'decision-range-dec-15',
     };
     await api.post(`${base}/requests/${requestId}/decisions`).send(decision).expect(403);
-    const approved = await api.post(`${base}/requests/${requestId}/decisions`)
+    const approveRequest = () => api.post(`${base}/requests/${requestId}/decisions`)
       .set('x-fixture-actor', 'finance-checker').send(decision).expect(201);
+    const [approved, duplicate] = await Promise.all([approveRequest(), approveRequest()]);
     expect(approved.body).toMatchObject({ id: requestId, status: 'APPROVED' });
-    expect((await api.post(`${base}/requests/${requestId}/decisions`)
-      .set('x-fixture-actor', 'finance-checker').send(decision).expect(201)).body.id).toBe(requestId);
+    expect(duplicate.body).toEqual(approved.body);
 
     const effective = (await preview('2026-12-15', '2026-12-18').expect(200)).body.days;
     expect(effective).toEqual(expect.arrayContaining([

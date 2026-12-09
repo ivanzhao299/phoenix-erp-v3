@@ -3,7 +3,8 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { ClsService } from 'nestjs-cls';
 import { DataSource, EntityManager } from 'typeorm';
 import { hasPerm } from '../../../auth/permissions.util';
-import { flockFxToday } from './flock-ar-fx';
+import { flockFxToday, isFlockFxTestQuote, lockFlockFxPeriodChange, lockFlockFxQuote,
+  normalizeFlockFxRate, readFlockFxPeriod, requireFlockFxDate } from './flock-ar-fx';
 import { FlockArCurrencyPoliciesService } from './flock-ar-currency-policies.service';
 import {
   DecideFlockArManualFxRangeDto,
@@ -25,8 +26,6 @@ type DayState = {
   rate?: string;
   blocker?: string;
 };
-
-const SYNTHETIC_REFERENCE = 'ISSUE-677-SYNTHETIC-2026-12-05';
 
 /** Manual, append-only daily quote issuance from an inclusive same-month range request. */
 @Injectable()
@@ -134,7 +133,7 @@ export class FlockArManualFxService {
     await this.policies.assertCompanyScope(dto.companyCode);
     const source = this.requireReference(dto.sourceReference, '请填写汇率依据或停止依据');
     const requestKey = dto.requestKey.trim();
-    const rate = dto.kind === 'STOP' ? null : this.normalizeRate(dto.rate);
+    const rate = dto.kind === 'STOP' ? null : normalizeFlockFxRate(dto.rate ?? '');
     const expected = this.normalizeExpectedDays(dto.expectedDays, range.dates);
 
     return this.ds.transaction(async manager => {
@@ -169,7 +168,7 @@ export class FlockArManualFxService {
     await this.policies.assertCompanyScope(dto.companyCode);
     const source = this.requireReference(dto.sourceReference, dto.decision === 'REJECTED'
       ? '拒绝申请须填写原因或凭据' : '批准申请须填写审批凭据');
-    if (this.isSyntheticReference(source)) throw new BadRequestException('禁止将已知合成测试凭据作为生产审批依据');
+    if (isFlockFxTestQuote({ source_reference: source })) throw new BadRequestException('禁止将已知合成测试凭据作为生产审批依据');
     const key = dto.requestKey.trim();
 
     return this.ds.transaction(async manager => {
@@ -229,7 +228,7 @@ export class FlockArManualFxService {
           (company_code,rate_date,rate,revision,source_reference,approved_by,control_purpose,request_key)
           VALUES($1,$2::date,$3::numeric,$4,$5,$6,'PRODUCTION',$7)
           RETURNING id::text,revision,rate::text`,
-        [company, date, this.normalizeRate(rawRate), Number(latest.revision) + 1, sourceReference,
+        [company, date, rawRate, Number(latest.revision) + 1, sourceReference,
           actor, `MANUAL-RANGE-${requestSuffix}`]) as Array<{ id: string }>;
         quoteId = quote.id;
         action = 'APPLY';
@@ -243,7 +242,7 @@ export class FlockArManualFxService {
   private async validateExpectedSnapshot(manager: EntityManager, company: string, kind: RequestKind,
     range: ManualRange, expected: ExpectedDay[]) {
     await this.assertCompanyAndCurrencyActive(manager, company);
-    if (kind !== 'STOP' && !(await this.readProductionPeriod(manager, company, range.validFrom))) {
+    if (kind !== 'STOP' && (await readFlockFxPeriod(manager, company, range.validFrom, false, true))?.state !== 'OPEN') {
       throw new ConflictException('该范围没有已开放的生产记账期间');
     }
     for (let index = 0; index < range.dates.length; index++) {
@@ -267,9 +266,9 @@ export class FlockArManualFxService {
 
   private async lockRange(manager: EntityManager, company: string, month: string, dates: string[]) {
     await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`flock-ar-currency-policy:${company}:LAK`]);
-    await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`flock-ar-fx-period:${company}:${month}`]);
+    await lockFlockFxPeriodChange(manager, company, month);
     for (const date of dates) {
-      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`flock-ar-fx:${company}:${date}`]);
+      await lockFlockFxQuote(manager, company, date);
     }
   }
 
@@ -284,15 +283,6 @@ export class FlockArManualFxService {
       WHERE company_code=$1 AND rate_date=$2::date ORDER BY version DESC LIMIT 1`, [company, date]) as
       Array<{ version: number; action: 'APPLY' | 'STOP'; quote_id: string | null }>;
     return row;
-  }
-
-  private async readProductionPeriod(manager: EntityManager, company: string, date: string) {
-    const month = date.slice(0, 7) + '-01';
-    const [row] = await manager.query(`SELECT p.state FROM fin_flock_ar_fx_periods p
-      WHERE p.company_code=$1 AND p.period_month=$2::date
-        AND COALESCE(to_jsonb(p)->>'control_purpose','LEGACY_UNVERIFIED')='PRODUCTION'
-      ORDER BY p.version DESC LIMIT 1`, [company, month]) as Array<{ state: string }>;
-    return row?.state === 'OPEN';
   }
 
   private async hasApprovedCurrencyPolicy(manager: EntityManager, company: string, date: string) {
@@ -333,9 +323,9 @@ export class FlockArManualFxService {
   }
 
   private async assertSourceNotLegacy(manager: EntityManager, company: string, source: string) {
-    if (this.isSyntheticReference(source)) throw new BadRequestException('禁止将已知合成测试凭据作为生产汇率依据');
+    if (isFlockFxTestQuote({ source_reference: source })) throw new BadRequestException('禁止将已知合成测试凭据作为生产汇率依据');
     const [row] = await manager.query(`SELECT EXISTS(SELECT 1 FROM fin_flock_ar_fx_quotes
-      WHERE company_code=$1 AND COALESCE(to_jsonb(fin_flock_ar_fx_quotes)->>'control_purpose','LEGACY_UNVERIFIED')='LEGACY_UNVERIFIED'
+      WHERE company_code=$1 AND control_purpose<>'PRODUCTION'
         AND upper(btrim(source_reference))=upper(btrim($2))) AS reused`, [company, source]);
     if (row?.reused) throw new ConflictException('该来源凭据已用于历史未核验报价，不能重复作为生产依据');
   }
@@ -344,13 +334,13 @@ export class FlockArManualFxService {
     if (dto.kind === 'STOP' && dto.rate !== undefined) throw new BadRequestException('暂停申请不接受汇率值');
     if (dto.kind !== 'STOP' && dto.rate === undefined) throw new BadRequestException('发布或更正申请须填写汇率');
     const source = this.requireReference(dto.sourceReference, '请填写汇率依据或停止依据');
-    if (this.isSyntheticReference(source)) throw new BadRequestException('禁止将已知合成测试凭据作为生产汇率依据');
+    if (isFlockFxTestQuote({ source_reference: source })) throw new BadRequestException('禁止将已知合成测试凭据作为生产汇率依据');
     return this.validateRange(dto.validFrom, dto.validThrough);
   }
 
   private validateRange(validFrom: string, validThrough: string): ManualRange {
-    this.requireDate(validFrom);
-    this.requireDate(validThrough);
+    requireFlockFxDate(validFrom);
+    requireFlockFxDate(validThrough);
     if (validThrough < validFrom) throw new BadRequestException('有效期结束日不能早于生效日');
     if (validFrom.slice(0, 7) !== validThrough.slice(0, 7)) throw new BadRequestException('人工汇率范围必须在同一个公司本地自然月内');
     if (validFrom.startsWith('0000') || validThrough === '9999-12-31') {
@@ -451,29 +441,10 @@ export class FlockArManualFxService {
     }
   }
 
-  private normalizeRate(input?: string) {
-    if (!input || !/^\d{1,10}(?:\.\d{1,8})?$/.test(input) || !/[1-9]/.test(input)) {
-      throw new BadRequestException('汇率须为正数，最多八位小数');
-    }
-    const [whole, fraction = ''] = input.split('.');
-    return `${whole.replace(/^0+(?=\d)/, '')}.${fraction.padEnd(8, '0')}`;
-  }
-
   private requireReference(input: string, message: string) {
     const source = String(input ?? '').trim();
     if (!source || source.length > 250) throw new BadRequestException(message);
     return source;
-  }
-
-  private isSyntheticReference(input: string) {
-    return input.replace(/\s+/g, '').toUpperCase() === SYNTHETIC_REFERENCE;
-  }
-
-  private requireDate(value: string) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(`${value}T00:00:00Z`))
-      || new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value) {
-      throw new BadRequestException('日期须为有效的 YYYY-MM-DD');
-    }
   }
 
   private addDays(date: string, amount: number) {
