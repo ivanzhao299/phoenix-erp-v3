@@ -21,6 +21,10 @@ on:
         required: false
         default: false
         type: boolean
+      image_retention_ids:
+        description: 'Check production image retention evidence for 1–20 exact image IDs (whitespace separated)'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -30,8 +34,90 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  collect_image_retention:
+    if: inputs.image_retention_ids != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production-readonly
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Validate and stage the reviewed read-only probe
+        env:
+          CONFIRM: ${{ inputs.confirm_readonly }}
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          IMAGE_IDS: ${{ inputs.image_retention_ids }}
+          INCLUDE_CONTAINER_INVENTORY: ${{ inputs.include_container_inventory }}
+          RECORD_NAME: ${{ inputs.record_name }}
+        run: |
+          set -euo pipefail
+          test "$CONFIRM" = COLLECT_PRODUCTION_STATE_READONLY
+          test "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$INCLUDE_CONTAINER_INVENTORY" = false
+          test -z "$RECORD_NAME"
+          validated_ids="$(python3 -I -c 'import base64,json,os,re; ids=os.environ["IMAGE_IDS"].split(); assert 1<=len(ids)<=20 and len(set(ids))==len(ids) and all(re.fullmatch(r"sha256:[a-f0-9]{64}", i) for i in ids); print(base64.b64encode(json.dumps(ids).encode()).decode())')"
+          {
+            printf 'IMAGE_IDS_B64=%s\n' "$validated_ids"
+            printf 'PROBE_B64=%s\n' "$(base64 -w0 scripts/ops/collect-production-image-retention.mjs)"
+            printf 'TRUST_B64=%s\n' "$(base64 -w0 scripts/ops/production-trusted-paths.mjs)"
+            printf 'CONTRACT_B64=%s\n' "$(base64 -w0 scripts/ops/production-config-contract.json)"
+          } >> "$GITHUB_ENV"
+      - name: Sample the production lock and read image references
+        id: image_retention
+        uses: appleboy/ssh-action@v1
+        env:
+          IMAGE_IDS_B64: ${{ env.IMAGE_IDS_B64 }}
+          PROBE_B64: ${{ env.PROBE_B64 }}
+          TRUST_B64: ${{ env.TRUST_B64 }}
+          CONTRACT_B64: ${{ env.CONTRACT_B64 }}
+        with:
+          host: 47.236.122.224
+          port: 22
+          fingerprint: SHA256:Y4WEXMJ24a4r1KxOw0det4qcCFNxj65mZeIG9oQOJcI
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          envs: IMAGE_IDS_B64,PROBE_B64,TRUST_B64,CONTRACT_B64
+          capture_stdout: true
+          command_timeout: 1m
+          script: |
+            set -eu
+            node --input-type=module <<'IMAGE_RETENTION_JS'
+            try {
+              const decode = name => JSON.parse(Buffer.from(process.env[name], 'base64').toString('utf8'));
+              const contract = decode('CONTRACT_B64');
+              const trusted = await import('data:text/javascript;base64,' + process.env.TRUST_B64);
+              const probe = await import('data:text/javascript;base64,' + process.env.PROBE_B64);
+              const evidence = probe.collectImageRetention(decode('IMAGE_IDS_B64'), contract, trusted);
+              console.log('IMAGE_RETENTION_EVIDENCE=' + JSON.stringify(evidence));
+            } catch {
+              console.log('IMAGE_RETENTION_HOLD=HOST_OBSERVATION_UNAVAILABLE');
+              process.exitCode = 1;
+            }
+            IMAGE_RETENTION_JS
+      - name: Extract the evidence projection
+        env:
+          STATE_DUMP: ${{ steps.image_retention.outputs.stdout }}
+        run: |
+          set -euo pipefail
+          node --input-type=module > production-image-retention.json <<'IMAGE_RETENTION_JS'
+          const prefix = 'IMAGE_RETENTION_EVIDENCE=';
+          const entries = process.env.STATE_DUMP.split(/\r?\n/).filter(line => line.startsWith(prefix));
+          if (entries.length !== 1) throw new Error('Expected one controlled evidence projection');
+          const evidence = JSON.parse(entries[0].slice(prefix.length));
+          if (evidence.schema !== 'phoenix.production-image-retention-evidence/v1') throw new Error('Unexpected evidence schema');
+          console.log(JSON.stringify(evidence, null, 2));
+          IMAGE_RETENTION_JS
+      - name: Retain the image retention evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-image-retention-${{ github.run_id }}-${{ github.run_attempt }}
+          path: production-image-retention.json
+          if-no-files-found: error
+
   collect:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && inputs.image_retention_ids == '' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: production-readonly
