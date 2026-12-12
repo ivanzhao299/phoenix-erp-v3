@@ -121,6 +121,8 @@ class Docker:
         if production:
             require(os.path.realpath(root) == "/data/docker" and os.path.ismount("/data") and
                     os.stat(root).st_dev == os.stat("/data").st_dev, "PRODUCTION_DOCKER_DATA_MOUNT")
+        require(re.fullmatch(r"[a-f0-9]{7,40}", str(server.get("GitCommit", ""))), "ENGINE_BUILD_ID_REQUIRED")
+        result["engineGitCommit"] = server["GitCommit"]
         return result, root
 
     def image(self, locator, allow_absent=False):

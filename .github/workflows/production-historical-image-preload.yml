@@ -79,7 +79,7 @@ jobs:
             --setenv="PATH=$lab/docker:/usr/sbin:/usr/bin:/sbin:/bin" "$lab/docker/dockerd" \
             --config-file "$lab/daemon.json" --data-root "$lab/data" --exec-root "$lab/exec" \
             --pidfile "$lab/dockerd.pid" --host "unix://$lab/docker.sock" --group "$(id -gn)" \
-            --bridge=none --iptables=false --ip6tables=false --ip-masq=false
+            --bridge=none --iptables=false --ip6tables=false --ip-masq=false --userland-proxy=false
           for attempt in $(seq 1 40); do
             if "$lab/docker/docker" --host "unix://$lab/docker.sock" info >/dev/null 2>&1; then exit 0; fi
             sleep 1
