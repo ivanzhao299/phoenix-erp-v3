@@ -1,0 +1,371 @@
+{
+  "caseId": "2026-12-12-phoenix-history-8",
+  "productionVerificationRun": 48925907042,
+  "productionRetentionRun": 48926090518,
+  "activeRecordSha256": "68086a9f71f571debec98a53b7f6f94cf06db80d574d9ce73f2ed368ed4eb085",
+  "activeImages": {
+    "api": "sha256:f1e99680ff4117300b335dd2977dde17c618767afb6172d79be951b77ba65500",
+    "web": "sha256:ec66f6ff194848b35fd1bee734997d3af96ef0a0e7435dc39f32c77a83c73efc"
+  },
+  "databaseImageId": "sha256:16bc17c64a573ef34162af9298258d1aec548232985b33ed7b1eac33ba35c229",
+  "protected": [
+    {
+      "imageId": "sha256:8c61e12c10b60cf1e8c76be0b9b62bee9f1d5182fdaf047a05f10598eccf10ab",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:8c61e12c10b60cf1e8c76be0b9b62bee9f1d5182fdaf047a05f10598eccf10ab",
+      "revision": "7dee8f5f955b7c8346e8b4b60dec27122d0cc072"
+    },
+    {
+      "imageId": "sha256:35d0ca226e262908b3b014aac8e46b83e1337df68a189b750c901fa046db24ec",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:35d0ca226e262908b3b014aac8e46b83e1337df68a189b750c901fa046db24ec",
+      "revision": "7dee8f5f955b7c8346e8b4b60dec27122d0cc072"
+    },
+    {
+      "imageId": "sha256:f1e99680ff4117300b335dd2977dde17c618767afb6172d79be951b77ba65500",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:f1e99680ff4117300b335dd2977dde17c618767afb6172d79be951b77ba65500",
+      "revision": "ef504f44149939e81a9d1239e4f749e7e3007a3f"
+    },
+    {
+      "imageId": "sha256:ec66f6ff194848b35fd1bee734997d3af96ef0a0e7435dc39f32c77a83c73efc",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:ec66f6ff194848b35fd1bee734997d3af96ef0a0e7435dc39f32c77a83c73efc",
+      "revision": "ef504f44149939e81a9d1239e4f749e7e3007a3f"
+    }
+  ],
+  "migrationHolds": [
+    {
+      "imageId": "sha256:06a03d0399d0abb48c42c70e61d5f092872ec6255546e1b8f797a8efeb7fb55e",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:06a03d0399d0abb48c42c70e61d5f092872ec6255546e1b8f797a8efeb7fb55e",
+      "revision": "28e44ca7cf431f1ec716f241ff54c9c794bde6e6"
+    },
+    {
+      "imageId": "sha256:3ce06aef7e7a5fc7aad8eb79f5164a20e9a54592586e843ca9afad0c404dc2a0",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:3ce06aef7e7a5fc7aad8eb79f5164a20e9a54592586e843ca9afad0c404dc2a0",
+      "revision": "90f0f0c201e738fc90ad55ed21aa5bf79374962c"
+    },
+    {
+      "imageId": "sha256:5a17c1e824e863e833377d59030e6724cce9018db400fc3c92f3e75bf1765c93",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:5a17c1e824e863e833377d59030e6724cce9018db400fc3c92f3e75bf1765c93",
+      "revision": "42bf0cd3b27ef2a78486c0967f04f4ceb9fdc5f3"
+    },
+    {
+      "imageId": "sha256:fb3502fa418bd47540efcdb1302a74cada28ffa186f97ae10c58eb0a5ad09448",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:fb3502fa418bd47540efcdb1302a74cada28ffa186f97ae10c58eb0a5ad09448",
+      "revision": "51fc002e4bc87501b361301d7ea893a02e6f4b38"
+    },
+    {
+      "imageId": "sha256:df855048cc348a8508237dd7f80a9d2363b4b6161acb2a957fc266ef4f72368a",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:df855048cc348a8508237dd7f80a9d2363b4b6161acb2a957fc266ef4f72368a",
+      "revision": "1e0dc1ee81f7e7233d8c365b2f99a816e2e37a57"
+    },
+    {
+      "imageId": "sha256:a930e290dec18bad0c771a8eb7e33351ff84f6fc664cd931345ab2070d20008a",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:a930e290dec18bad0c771a8eb7e33351ff84f6fc664cd931345ab2070d20008a",
+      "revision": "f3257015b4eb114440daa0d731341bd080e22ba0"
+    }
+  ],
+  "candidateReferences": {
+    "sha256:657afe4c979200453ea376d506b4658bd53d42c6b870ee54b966de586740d05c": [
+      {
+        "record": "deploy-48210057079-1-post-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-48210057079-1.json",
+        "roles": [
+          "ACTIVE_AT_RECORD",
+          "OTHER_REFERENCE",
+          "PROTECTED_IN_RECORD"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-09T02:41:43.750Z"
+      },
+      {
+        "record": "deploy-48213067407-1-pre-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-48213067407-1.json",
+        "roles": [
+          "PROTECTED_IN_RECORD",
+          "ROLLBACK_PIN"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-09T03:03:11.163Z"
+      }
+    ],
+    "sha256:ad7533b8b5825340c31611f71df0c9fe78bb233ab948cb12a6215c5691827aba": [
+      {
+        "record": "deploy-48210057079-1-post-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-48210057079-1.json",
+        "roles": [
+          "ACTIVE_AT_RECORD",
+          "OTHER_REFERENCE",
+          "PROTECTED_IN_RECORD"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-09T02:41:43.750Z"
+      },
+      {
+        "record": "deploy-48213067407-1-pre-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-48213067407-1.json",
+        "roles": [
+          "PROTECTED_IN_RECORD",
+          "ROLLBACK_PIN"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-09T03:03:11.163Z"
+      }
+    ],
+    "sha256:a8371ecc1c4db825821aeadafa8859897b5e3b3e3d574bbf86cfe7e300133cfb": [
+      {
+        "record": "deploy-48025367387-1-post-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-48025367387-1.json",
+        "roles": [
+          "ACTIVE_AT_RECORD",
+          "OTHER_REFERENCE",
+          "PROTECTED_IN_RECORD"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-08T09:38:59.502Z"
+      },
+      {
+        "record": "deploy-48210057079-1-pre-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-48210057079-1.json",
+        "roles": [
+          "PROTECTED_IN_RECORD",
+          "ROLLBACK_PIN"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-09T02:41:43.750Z"
+      }
+    ],
+    "sha256:2bbbba3fb24fffa10c28a78127f02e73bb1b16fc6238eb66ae0a7d2900584f48": [
+      {
+        "record": "deploy-48020817713-1-post-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-48020817713-1.json",
+        "roles": [
+          "ACTIVE_AT_RECORD",
+          "OTHER_REFERENCE",
+          "PROTECTED_IN_RECORD"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-08T09:11:42.466Z"
+      },
+      {
+        "record": "deploy-48025367387-1-pre-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-48025367387-1.json",
+        "roles": [
+          "PROTECTED_IN_RECORD",
+          "ROLLBACK_PIN"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-08T09:38:59.502Z"
+      }
+    ],
+    "sha256:eb40fd5ef8737d26f5482f55dfede845eb0ab7df59410d119ac7b4f2559017ae": [
+      {
+        "record": "deploy-47977720853-1-post-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-47977720853-1.json",
+        "roles": [
+          "ACTIVE_AT_RECORD",
+          "OTHER_REFERENCE",
+          "PROTECTED_IN_RECORD"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-08T04:05:37.735Z"
+      },
+      {
+        "record": "deploy-48020817713-1-pre-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-48020817713-1.json",
+        "roles": [
+          "PROTECTED_IN_RECORD",
+          "ROLLBACK_PIN"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-08T09:11:42.466Z"
+      }
+    ],
+    "sha256:820d7009294106dcb87d622d9f19340925f47a8892da55f48b05cff20f0c46a1": [
+      {
+        "record": "deploy-47794905012-1-post-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-47794905012-1.json",
+        "roles": [
+          "ACTIVE_AT_RECORD",
+          "OTHER_REFERENCE",
+          "PROTECTED_IN_RECORD"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-07T10:41:18.016Z"
+      },
+      {
+        "record": "deploy-47977720853-1-pre-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-47977720853-1.json",
+        "roles": [
+          "PROTECTED_IN_RECORD",
+          "ROLLBACK_PIN"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-08T04:05:37.735Z"
+      }
+    ],
+    "sha256:49e0c330e36fb1e9025cc50c1a7404c2526e3626ce4a5ce099464e1db8d1bb6b": [
+      {
+        "record": "deploy-47790865993-1-post-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-47790865993-1.json",
+        "roles": [
+          "ACTIVE_AT_RECORD",
+          "OTHER_REFERENCE",
+          "PROTECTED_IN_RECORD"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-07T10:07:33.355Z"
+      },
+      {
+        "record": "deploy-47794905012-1-pre-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-47794905012-1.json",
+        "roles": [
+          "PROTECTED_IN_RECORD",
+          "ROLLBACK_PIN"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-07T10:41:18.016Z"
+      }
+    ],
+    "sha256:d0822f255dddad5633d22c020218202f999b622df67e7000faef08d9d70c101f": [
+      {
+        "record": "deploy-47737402217-1-post-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-47737402217-1.json",
+        "roles": [
+          "ACTIVE_AT_RECORD",
+          "OTHER_REFERENCE",
+          "PROTECTED_IN_RECORD"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-07T03:19:50.196Z"
+      },
+      {
+        "record": "deploy-47776676713-1-pre-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-47790865993-1-pre-evidence.json",
+        "roles": [
+          "OTHER_REFERENCE"
+        ],
+        "outcome": null,
+        "transitionExpiresAt": null
+      },
+      {
+        "record": "deploy-47790865993-1.json",
+        "roles": [
+          "PROTECTED_IN_RECORD",
+          "ROLLBACK_PIN"
+        ],
+        "outcome": "SUCCESS",
+        "transitionExpiresAt": "2026-12-07T10:07:33.355Z"
+      }
+    ]
+  }
+}
