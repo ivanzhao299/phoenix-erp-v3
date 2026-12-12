@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+from subprocess import CompletedProcess
 import unittest
 from unittest.mock import patch
 
@@ -81,6 +82,17 @@ class PreloadTest(unittest.TestCase):
             for call, pin in zip(client.verify.call_args_list, pins):
                 self.assertEqual(call.args, (pin["repoDigest"],))
                 self.assertEqual(call.kwargs, {"fetch_layers": False, "expected_revision": pin["revision"]})
+
+    def test_empty_cold_store_uses_the_private_socket_and_rejects_existing_images(self):
+        docker = preload.Docker("/docker", "unix:///lab/docker.sock")
+        with patch.object(preload.subprocess, "run", return_value=CompletedProcess([], 0, b"[]")) as invoke:
+            docker.require_empty_cold_store()
+            self.assertEqual(invoke.call_args.args[0][-3:], [
+                "--unix-socket", "/lab/docker.sock", "http://localhost/images/json?all=1",
+            ])
+            invoke.return_value.stdout = b'[{"Id":"fixture"}]'
+            with self.assertRaisesRegex(preload.Hold, "STORE_NOT_EMPTY_COUNT_1"):
+                docker.require_empty_cold_store()
 
 
 if __name__ == "__main__":
