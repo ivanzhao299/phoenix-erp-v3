@@ -7,7 +7,7 @@ on:
         description: 'inspect = read-only state dump; reconcile = clear the stranded hold; reconcile-prepared-public = clear the exact stale public projection after prepared recovery'
         required: true
         type: choice
-        options: [inspect, reconcile, reconcile-prepared-public, revive-participant, revive-disconnected-open, abort-prepared-promotion, complete-background-open, rollback-dead-transaction]
+        options: [inspect, reconcile, reconcile-prepared-public, revive-participant, revive-disconnected-open, preview-open-rebind, recover-disconnected-open, abort-prepared-promotion, complete-background-open, rollback-dead-transaction]
       confirm_reconciliation:
         description: 'Type RECONCILE_PRODUCTION_BACKGROUND_CONTROL to authorize the targeted recovery'
         required: true
@@ -21,11 +21,11 @@ on:
         required: false
         type: string
       session_owner:
-        description: 'reconcile or complete-background-open: the exact <run>-<attempt> that owns the fence'
+        description: 'Exact <run>-<attempt> owning the fence or OPEN authority'
         required: false
         type: string
       expected_fence_target_sha:
-        description: 'reconcile only: the full SHA recorded in the stranded fence, distinct from expected_main_sha'
+        description: 'Full SHA recorded in the fence or OPEN authority, distinct from expected_main_sha'
         required: false
         type: string
       dead_run_id:
@@ -44,9 +44,14 @@ on:
         description: 'reconcile-prepared-public only: exact previous production floor SHA'
         required: false
         type: string
+      expected_open_generation:
+        description: 'OPEN rebind only: exact generation from the read-only production diagnostic'
+        required: false
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: production-background-reconciliation
@@ -68,6 +73,8 @@ jobs:
           PHASE: ${{ inputs.phase }}
           SESSION_OWNER: ${{ inputs.session_owner }}
           EXPECTED_FENCE_TARGET_SHA: ${{ inputs.expected_fence_target_sha }}
+          EXPECTED_OPEN_GENERATION: ${{ inputs.expected_open_generation }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
@@ -79,6 +86,14 @@ jobs:
           if [ "$PHASE" = "reconcile" ]; then
             [[ "$SESSION_OWNER" =~ ^[0-9]+-[0-9]+$ ]]
             [[ "$EXPECTED_FENCE_TARGET_SHA" =~ ^[a-f0-9]{40}$ ]]
+          fi
+          if [[ "$PHASE" = preview-open-rebind || "$PHASE" = recover-disconnected-open ]]; then
+            [[ "$SESSION_OWNER" =~ ^[0-9]+-[0-9]+$ ]]
+            [[ "$EXPECTED_FENCE_TARGET_SHA" =~ ^[a-f0-9]{40}$ ]]
+            [[ "$EXPECTED_OPEN_GENERATION" =~ ^[1-9][0-9]{0,14}$ ]]
+            in_flight=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&per_page=100" \
+              --jq '.workflow_runs[] | select(.status != "completed") | .id')
+            test -z "$in_flight"
           fi
       - name: Prepare trusted helpers
         run: |
@@ -96,6 +111,7 @@ jobs:
           PROMOTION_RUN_ID: ${{ inputs.promotion_run_id }}
           SESSION_OWNER: ${{ inputs.session_owner }}
           EXPECTED_FENCE_TARGET_SHA: ${{ inputs.expected_fence_target_sha }}
+          EXPECTED_OPEN_GENERATION: ${{ inputs.expected_open_generation }}
           DEAD_RUN_ID: ${{ inputs.dead_run_id }}
           PREPARED_RUN_ID: ${{ inputs.prepared_run_id }}
           PREPARED_TARGET_SHA: ${{ inputs.prepared_target_sha }}
@@ -112,7 +128,7 @@ jobs:
           proxy_username: ${{ secrets.DEPLOY_PROXY_USER || secrets.DEPLOY_USER }}
           proxy_key: ${{ secrets.DEPLOY_PROXY_SSH_KEY || secrets.DEPLOY_SSH_KEY }}
           proxy_port: 22
-          envs: TARGET_SHA,PHASE,PROMOTION_RUN_ID,SESSION_OWNER,EXPECTED_FENCE_TARGET_SHA,DEAD_RUN_ID,PREPARED_RUN_ID,PREPARED_TARGET_SHA,PREPARED_PREVIOUS_FLOOR_SHA,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
+          envs: TARGET_SHA,PHASE,PROMOTION_RUN_ID,SESSION_OWNER,EXPECTED_FENCE_TARGET_SHA,DEAD_RUN_ID,PREPARED_RUN_ID,PREPARED_TARGET_SHA,PREPARED_PREVIOUS_FLOOR_SHA,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64,EXPECTED_OPEN_GENERATION
           command_timeout: 8m
           script: |
             set -Eeuo pipefail
@@ -130,6 +146,9 @@ jobs:
             case "$PHASE" in inspect|revive-participant|revive-disconnected-open)
               # Inspection and participant restarts never move the production checkout.
               echo "READONLY_PHASE_CHECKOUT=$(git_safe rev-parse HEAD)"
+            ;; preview-open-rebind|recover-disconnected-open)
+              # Same-image recovery is bound to the live configuration checkout.
+              echo "RECOVERY_CHECKOUT=$(git_safe rev-parse HEAD)"
             ;; reconcile)
               # The helper checks the requested fence under FD9 before fast-forwarding.
             ;; *)
@@ -143,8 +162,50 @@ jobs:
             test ! -e "$STAGE"
             mkdir -m 700 "$STAGE"
             trap 'rm -rf "$STAGE"' EXIT
+            if [[ "$PHASE" = preview-open-rebind || "$PHASE" = recover-disconnected-open ]]; then
+              git_safe archive "$TARGET_SHA" scripts/ops | tar -xf - -C "$STAGE"
+              if [ "$PHASE" = preview-open-rebind ]; then
+                node "$STAGE/scripts/ops/rebind-disconnected-background-open.mjs" preview
+              else
+                node "$STAGE/scripts/ops/rebind-disconnected-background-open.mjs" recover
+              fi
+              exit 0
+            fi
             for helper in reconcile-background-control.mjs production-config-guard.mjs production-config-contract.json production-atomic-state.mjs production-trusted-paths.mjs capture-production-runtime.mjs update-managed-chanjet-env.mjs chanjet-readonly-policy.mjs background-control-manifest.mjs background-control-coordinator.mjs background-deployment-session.mjs chanjet-admission-schema-receipt.mjs production-deployment-evidence.mjs production-maintenance-admission.mjs production-maintenance-owner-authority.mjs production-maintenance-receipts.mjs; do
               git_safe show "$TARGET_SHA:scripts/ops/$helper" > "$STAGE/$helper"
               chmod 600 "$STAGE/$helper"
             done
             TARGET_SHA="$TARGET_SHA" node "$STAGE/reconcile-background-control.mjs" "$PHASE"
+      - name: Verify public readiness and approved smoke-account login
+        if: inputs.phase == 'recover-disconnected-open'
+        env:
+          SMOKE_USER: ${{ secrets.PHOENIX_SMOKE_USER }}
+          SMOKE_PASS: ${{ secrets.PHOENIX_SMOKE_PASS }}
+        run: |
+          node --input-type=module <<'JS'
+          const base = 'https://erp.eggslao.com';
+          const request = (path, options = {}) => fetch(base + path, {
+            ...options, redirect: 'error', signal: AbortSignal.timeout(15_000),
+          });
+          const credentials = process.env.SMOKE_USER && process.env.SMOKE_PASS;
+          const readiness = await request('/api/readiness');
+          if (readiness.status !== 200) throw new Error('PUBLIC_API_READINESS_FAILED');
+          await readiness.body?.cancel();
+          const login = await request('/api/auth/login', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(credentials ? { username: process.env.SMOKE_USER, password: process.env.SMOKE_PASS } : {}),
+          });
+          let body;
+          try { body = await login.json(); } catch { throw new Error('LOGIN_RESPONSE_INVALID'); }
+          if (!credentials) {
+            if (login.status !== 200 || body.code !== 400) throw new Error('LOGIN_ADMISSION_NOT_VERIFIED');
+            console.log('PUBLIC_READINESS=200 LOGIN_ADMISSION=PASSED');
+            console.log('::warning::AUTHENTICATED_LOGIN=TEST_IDENTITY_UNAVAILABLE');
+            process.exit(0);
+          }
+          if (login.status !== 200 || body.code !== 200 || typeof body.token !== 'string' || !body.token) throw new Error('AUTHENTICATED_LOGIN_FAILED');
+          const me = await request('/api/auth/me', { headers: { authorization: 'Bearer ' + body.token } });
+          if (me.status !== 200) throw new Error('AUTHENTICATED_SESSION_FAILED');
+          await me.body?.cancel();
+          console.log('PUBLIC_READINESS=200 AUTHENTICATED_LOGIN=200 AUTHENTICATED_SESSION=200');
+          JS

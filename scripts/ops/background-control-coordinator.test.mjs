@@ -204,3 +204,54 @@ test('a later FENCE must validate the previous OPEN projection digest and exact 
   f.manifest.participants[0].allowedKinds = ['LOCAL'];
   assert.throws(() => f.publisher.fence({ owner: '999-1', previousFloorSha: target, targetSha: 'c'.repeat(40) }, [next]), /UNRECONCILED_PUBLIC_STATE/);
 });
+
+test('disconnected OPEN recovery keeps the exact grants and commits private authority before public', async () => {
+  const f = fixture();
+  f.publisher.fence(binding, [p]);
+  await f.publisher.open(binding, [next], async () => true);
+  const expected = { generation: f.record.generation, manifestDigest: f.record.manifestDigest, bootId: next.bootId };
+  const restarted = { ...next, bootId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' };
+  const mark = f.events.length;
+  const open = await f.publisher.rebindDisconnectedOpen(binding, expected, restarted, async () => true);
+  assert.equal(open.generation, 3);
+  assert.deepEqual(open.participants, [restarted]);
+  assert.equal(f.record.phase, 'OPEN');
+  const writes = f.events.slice(mark).filter(event => event !== 'root-fd9');
+  assert.deepEqual(writes, ['highwater:3', 'private:OPEN', 'public:OPEN']);
+  await assert.rejects(() => f.publisher.rebindDisconnectedOpen(binding, expected, restarted, async () => true),
+    /OPEN_REBIND_AUTHORITY_CHANGED/);
+});
+
+test('disconnected OPEN recovery holds on unproven sessions or a changed container or grant', async () => {
+  const f = fixture();
+  f.publisher.fence(binding, [p]);
+  await f.publisher.open(binding, [next], async () => true);
+  const expected = { generation: f.record.generation, manifestDigest: f.record.manifestDigest, bootId: next.bootId };
+  const restarted = { ...next, bootId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' };
+  for (const changed of [next, { ...restarted, containerId: p.containerId }, { ...restarted, allowedKinds: ['LOCAL'] }]) {
+    await assert.rejects(() => f.publisher.rebindDisconnectedOpen(binding, expected, changed, async () => true),
+      /OPEN_REBIND_PARTICIPANT_CHANGED/);
+  }
+  await assert.rejects(() => f.publisher.rebindDisconnectedOpen(binding, expected, restarted, async () => false),
+    /OPEN_REBIND_PROOF_REQUIRED/);
+  await assert.rejects(() => f.publisher.rebindDisconnectedOpen(binding, expected, restarted, async () => {
+    f.clear();
+    return true;
+  }), /OWNER_OR_TRANSACTION_MISMATCH/);
+  assert.ok(!f.events.includes('highwater:3'));
+});
+
+test('same-container API restart can recover after a historical DB restart, but rejects new DB or Web drift', async () => {
+  const { assertPinnedRecoveryRuntime } = await import('./rebind-disconnected-background-open.mjs');
+  const liveRow = { id: 'container', image: 'image', created: 't0', startedAt: 't0', health: 'healthy', running: true, mounts: [] };
+  const archived = { api: {...liveRow}, web: {...liveRow}, db: {...liveRow} };
+  const before = structuredClone(archived);
+  before.db.startedAt = 'incident';
+  const resumed = structuredClone(before);
+  resumed.api.startedAt = 'recovery';
+  assertPinnedRecoveryRuntime(archived, before, resumed);
+  assert.throws(() => assertPinnedRecoveryRuntime(archived, before, { ...resumed, db: { ...resumed.db, startedAt: 'changed' } }),
+    /REBIND_UNRELATED_RUNTIME_CHANGED/);
+  assert.throws(() => assertPinnedRecoveryRuntime(archived, before, { ...resumed, api: { ...resumed.api, image: 'changed' } }),
+    /REBIND_IMMUTABLE_RUNTIME_MISMATCH/);
+});
