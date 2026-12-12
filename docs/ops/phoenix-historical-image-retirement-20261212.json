@@ -18,6 +18,11 @@
     "imageStore": "io.containerd.snapshotter.v1",
     "driver": "overlayfs"
   },
+  "preloadCapacity": {
+    "budgetSource": "Reported whole-image Docker Engine /system/df Size from the read-only production snapshot before retirement",
+    "budgetMultiplier": 2,
+    "minimumReserveBytes": 2147483648
+  },
   "images": [
     {
       "imageId": "sha256:657afe4c979200453ea376d506b4658bd53d42c6b870ee54b966de586740d05c",

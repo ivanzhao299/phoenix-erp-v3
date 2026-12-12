@@ -25,7 +25,7 @@ class PreloadTest(unittest.TestCase):
         self.assertEqual(len(pins), 8)
         self.assertEqual(sum(pin["service"] == "api" for pin in pins), 1)
         self.assertEqual(preload.select_one(pins, pins[0]["imageId"], "2147483648"), (pins[0], 2147483648))
-        for image, reserve in (("sha256:" + "f" * 64, "1"), (pins[0]["imageId"], "0"), (pins[0]["imageId"], "")):
+        for image, reserve in (("sha256:" + "f" * 64, "2147483648"), (pins[0]["imageId"], "1"), (pins[0]["imageId"], "")):
             with self.assertRaises(preload.Hold):
                 preload.select_one(pins, image, reserve)
 

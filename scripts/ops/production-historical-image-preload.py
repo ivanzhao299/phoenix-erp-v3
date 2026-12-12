@@ -22,6 +22,7 @@ FULL_PROFILE = {
     "imageStore": "io.containerd.snapshotter.v1", "driver": "overlayfs",
 }
 FIXTURE_ROOT = "phoenix-2951"
+MIN_FREE_BYTES = 2 * 1024**3
 
 
 class Hold(Exception):
@@ -62,6 +63,7 @@ def validate_record(value):
 def select_one(records, image_id, reserve):
     require(ID.fullmatch(image_id), "INVALID_REQUEST_ID")
     require(re.fullmatch(r"[1-9][0-9]{0,15}", reserve), "INVALID_REQUEST_RESERVE")
+    require(int(reserve) >= MIN_FREE_BYTES, "RESERVE_BELOW_MINIMUM")
     for entry in records:
         if entry["imageId"] == image_id:
             return entry, int(reserve)
@@ -92,11 +94,13 @@ class Docker:
         self.socket = socket
         self.config = config
 
-    def invoke(self, *args, data=None, timeout=20, allowed_failure=False):
+    def invoke(self, *args, data=None, timeout=20, allowed_failure=False, discard_output=False):
         try:
             result = subprocess.run(
                 [self.binary, "--host", self.socket, "--config", self.config, *args],
-                input=data, capture_output=True, text=True, timeout=timeout,
+                input=data, stderr=subprocess.PIPE,
+                stdout=subprocess.DEVNULL if discard_output else subprocess.PIPE,
+                text=True, timeout=timeout,
                 env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
             )
         except (OSError, subprocess.TimeoutExpired):
@@ -105,7 +109,7 @@ class Docker:
             if allowed_failure:
                 return None
             raise Hold("DOCKER_" + args[0].upper() + "_FAILED")
-        return result.stdout.strip()
+        return (result.stdout or "").strip()
 
     def profile(self, production):
         server = json.loads(self.invoke("version", "--format", "{{json .Server}}"))
@@ -165,6 +169,9 @@ def authenticated_pull(rows, docker, username, token, *, cold):
                 puller.invoke("pull", "--platform", "linux/amd64", row["repoDigest"], timeout=240)
                 puller.exact_pin(row, row["repoDigest"])
                 puller.exact_pin(row, row["imageId"])
+                if cold:
+                    puller.invoke("image", "save", "--platform", "linux/amd64", row["imageId"],
+                                  timeout=150, discard_output=True)
         finally:
             puller.invoke("logout", "ghcr.io", allowed_failure=True)
 
@@ -193,6 +200,9 @@ def run():
                 os.environ.get("GITHUB_REF") == "refs/heads/main", "UNTRUSTED_RUNNER")
         lab = Path(os.environ["RUNNER_TEMP"]) / FIXTURE_ROOT
         docker = Docker(str(lab / "docker/docker"), "unix://" + str(lab / "docker.sock"))
+        if os.environ.get("PHOENIX_REQUEST_PRELOAD") == "true":
+            row, _ = select_one(records, os.environ.get("PHOENIX_PRELOAD_ID", ""), os.environ.get("PHOENIX_MIN_FREE", ""))
+            records = [row]
     else:
         require(os.geteuid() == 0, "PRODUCTION_ROOT_IDENTITY_REQUIRED")
         docker = Docker("/usr/bin/docker", HOST_SOCKET)
@@ -218,9 +228,12 @@ def run():
         require(os.environ.get("PHOENIX_FD9_PROVEN") == "true" and os.path.exists("/proc/self/fd/9"),
                 "PRODUCTION_LOCK_REQUIRED")
         before = docker.core()
+        access = read_auth_registry([row], username, token)
+        require(access[0]["result"] == "MANIFEST_CONFIG_VERIFIED", "PRELOAD_REGISTRY_AUTH_FAILED")
+        result["availableBytesBefore"] = available_at(docker_root)
         local = docker.image(row["imageId"], allow_absent=True)
         if local is None:
-            require(available_at(docker_root) >= row["pullStorageBudgetBytes"] + minimum_after,
+            require(result["availableBytesBefore"] >= 2 * row["pullStorageBudgetBytes"] + minimum_after,
                     "PULL_SPACE_INSUFFICIENT")
             authenticated_pull([row], docker, username, token, cold=False)
             result["result"] = "PRELOADED_EXACT_ID"
@@ -236,6 +249,7 @@ def run():
     else:
         authenticated_pull(records, docker, username, token, cold=True)
         result["images"] = [{"repoDigest": row["repoDigest"], "imageId": row["imageId"], "revision": row["revision"],
+                             "platformExportVerified": True,
                              "result": "EXACT_ID_RESTORED_FROM_EMPTY_STORE"} for row in records]
     emit(result)
     return 0
