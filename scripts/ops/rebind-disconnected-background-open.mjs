@@ -197,6 +197,7 @@ export async function run({ owner, target, generation, preview = false }) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
+    hold(['preview', 'recover'].includes(process.argv[2]), 'REBIND_OPERATION_INVALID');
     const result = await run({ owner: process.env.SESSION_OWNER, target: process.env.EXPECTED_FENCE_TARGET_SHA,
       generation: Number(process.env.EXPECTED_OPEN_GENERATION), preview: process.argv[2] === 'preview' });
     console.log('BACKGROUND_OPEN_REBIND=' + JSON.stringify(result));

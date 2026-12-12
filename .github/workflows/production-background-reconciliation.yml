@@ -91,7 +91,7 @@ jobs:
             [[ "$SESSION_OWNER" =~ ^[0-9]+-[0-9]+$ ]]
             [[ "$EXPECTED_FENCE_TARGET_SHA" =~ ^[a-f0-9]{40}$ ]]
             [[ "$EXPECTED_OPEN_GENERATION" =~ ^[1-9][0-9]{0,14}$ ]]
-            in_flight=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&event=workflow_dispatch&per_page=100" \
+            in_flight=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&per_page=100" \
               --jq '.workflow_runs[] | select(.status != "completed") | .id')
             test -z "$in_flight"
           fi
@@ -199,7 +199,8 @@ jobs:
           try { body = await login.json(); } catch { throw new Error('LOGIN_RESPONSE_INVALID'); }
           if (!credentials) {
             if (login.status !== 200 || body.code !== 400) throw new Error('LOGIN_ADMISSION_NOT_VERIFIED');
-            console.log('PUBLIC_READINESS=200 LOGIN_ADMISSION=PASSED AUTHENTICATED_LOGIN=TEST_IDENTITY_UNAVAILABLE');
+            console.log('PUBLIC_READINESS=200 LOGIN_ADMISSION=PASSED');
+            console.log('::warning::AUTHENTICATED_LOGIN=TEST_IDENTITY_UNAVAILABLE');
             process.exit(0);
           }
           if (login.status !== 200 || body.code !== 200 || typeof body.token !== 'string' || !body.token) throw new Error('AUTHENTICATED_LOGIN_FAILED');
