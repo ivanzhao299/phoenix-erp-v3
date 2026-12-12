@@ -173,6 +173,15 @@ K8s readinessProbe 用，执行 `SELECT 1`：成功 `{status:'READY', db:'connec
 - DR 演练 SOP：[ops/DR_RESTORE_DRILL.md](./ops/DR_RESTORE_DRILL.md)；本次新增的端到端演练脚本：`scripts/dr-rehearsal.sh`（DRY-RUN 默认，串联 backup→restore-drill→migrate→smoke）。
 - 回滚：见 [ROLLBACK.md](./ROLLBACK.md)。
 
+### 5.1 API 控制会话断线（后台门禁恢复）
+
+生产登录或其他非只读请求返回 HTTP 503 `BACKGROUND_CONTROL_HOLD` 时，在 API 容器内从回环地址读取 `GET http://127.0.0.1:3100/api/internal/background/status`。同时核对主机公开和私有控制记录。常规 readiness 返回 200 时，仍需单独检查后台控制会话。 [HTTP 门禁](../apps/api/src/modules/background-control/background-http.interceptor.ts#L9-L18) · [只读状态接口](../apps/api/src/modules/background-control/background-status.controller.ts#L8-L16)
+
+1. **核对适用条件。** 私有记录和公开投影均为同一 `OPEN` 归属、目标和代际，旧 API 启动身份与投影一致。API 状态为 `HOLD`、`poisoned=true`，专用 PostgreSQL 控制会话已断开，`inFlight`、`pendingChildren` 和 `taskGraphs` 均为 0。确认没有在途发布或迁移，当前发布为正式 `SUCCESS` 的全量发布，迁移路径为空。floor 须为 `READY`，畅捷通策略为 `HOLD` 且没有只读授权。核对 API、Web、数据库和回退镜像的固定身份。数据库已恢复健康时，用当前启动时间作为本次恢复的数据库基线。 [恢复前置条件](../scripts/ops/rebind-disconnected-background-open.mjs) · [旧实例状态校验](../scripts/ops/reconcile-background-control.mjs#L91-L105)
+2. **持锁预检。** 在 [Production Background Control Reconciliation](https://github.com/ivanzhao299/phoenix-erp-v3/actions/workflows/production-background-reconciliation.yml) 的 `main` 分支运行 `preview-open-rebind`。填写已审核的 `expected_main_sha`、实时 `session_owner`、实时 `expected_open_generation`，以及 `expected_fence_target_sha`（本分支为当前 `OPEN` 投影的目标修订）。按审批填写 `confirm_reconciliation=RECONCILE_PRODUCTION_BACKGROUND_CONTROL`。保留 `PREVIEW_PASSED` 结果。 [工作流输入与门禁](../.github/workflows/production-background-reconciliation.yml)
+3. **重建会话并重绑。** 经生产恢复授权后，用相同且仍有效的绑定运行 `recover-disconnected-open`。作业持有生产 `mutation.lock` 和 PostgreSQL 的两个控制 advisory locks，重启原 API 容器，核对新启动身份和实际数据库后端，再用原授权集合发布更高一代 `OPEN`。PostgreSQL、Web 和当前镜像均按预检身份复核。发现发布在途、绑定改变、专用会话异常或仍有 `FENCED`、`CODE_HOLD` 等事务状态时，暂停并按对应发布的受控恢复流程处理。 [重绑操作](../scripts/ops/rebind-disconnected-background-open.mjs) · [OPEN 原子发布](../scripts/ops/background-control-manifest.mjs)
+4. **复核并归档。** 要求作业返回 `OPEN_REBOUND`，API 实例观测到新 `OPEN` 代际，控制会话为 `connected=true`、`broken=false`，公网登录页和 API readiness 均为 HTTP 200。区分登录请求通过门禁与有效账号完成登录。使用已批准的冒烟账号验证后者，或由请求人使用原账号确认。核对当前和上一版 API/Web 的 RepoDigest、完整镜像 ID，以及 PostgreSQL 和 Web 启动时间。归档作业链接、起止时间、代际、登录结果和回退结果。 [工作流登录复核](../.github/workflows/production-background-reconciliation.yml) · [2026-12-12 故障归档](./ops/phoenix-background-control-hold-20261212.md)
+
 ---
 
 ## 6. 生产主机 Git 属主治理（root 部署账号 vs 受限诊断账号）

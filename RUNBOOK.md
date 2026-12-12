@@ -114,6 +114,7 @@ docker compose restart api
 |------|------|------|
 | **健康检查 503** | `curl /api/readiness` | 看响应 db 字段：`disconnected` → 见 §3.1 |
 | **登录 401** | `curl -v /api/auth/login` 看 body | `INVALID_TOKEN` → 用户被锁定/密码错；`NO_TOKEN` → header 缺失 |
+| **登录 503 `BACKGROUND_CONTROL_HOLD`** | 核对 API 控制会话和 `OPEN` 投影，即使 readiness 为 200 | 走 [API 控制会话断线恢复 SOP](docs/ops-runbook.md#51-api-控制会话断线后台门禁恢复) |
 | **登录 500** | API 日志 | bcrypt 不可用？JWT_SECRET 缺失？ |
 | **EADDRINUSE 3100** | `lsof -i:3100` | `kill -9 PID` |
 | **boot migration 卡死** | `docker compose logs api` | 看具体 SQL；找 `_archive/v2-migration-scripts/` 历史脚本 |
