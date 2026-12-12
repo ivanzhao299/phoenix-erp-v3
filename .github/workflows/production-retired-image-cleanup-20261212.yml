@@ -1,0 +1,170 @@
+name: Production retired image cleanup 2026-12-12
+run-name: Phoenix retired image cleanup (${{ inputs.operation || 'contract' }})
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/production-retired-image-cleanup-20261212.yml
+      - docs/ops/retirement-cleanup-20261212.json
+      - docs/ops/phoenix-historical-image-retirement-20261212.json
+      - scripts/ops/retirement-cleanup-20261212*.mjs
+      - scripts/ops/collect-production-image-retention.mjs
+      - scripts/ops/production-trusted-paths.mjs
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Exact reviewed main commit
+        type: string
+        required: true
+      operation:
+        description: Preview under the production lock, or execute the case once
+        type: choice
+        options: [preview, execute]
+        default: preview
+      confirmation:
+        description: Execute only. Type DELETE_EIGHT_RETIRED_PHOENIX_IMAGES_20261212
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup_contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: node --test scripts/ops/retirement-cleanup-20261212.test.mjs scripts/ops/collect-production-image-retention.test.mjs
+
+  controlled_cleanup:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'ivanzhao299/phoenix-erp-v3' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: phoenix-retired-image-cleanup-20261212
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate the case and stage the reviewed cleanup
+        env:
+          REVIEWED_SHA: ${{ inputs.expected_main_sha }}
+          RETIREMENT_OPERATION: ${{ inputs.operation }}
+          RETIREMENT_CONFIRMATION: ${{ inputs.confirmation }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$REVIEWED_SHA"
+          test "$(git rev-parse HEAD)" = "$REVIEWED_SHA"
+          sha256sum -c <<'PINS'
+          55a8c72c06c93ea350d5bb895ab7efdaafd72d33de6b7b4d1708a7724dd499b7  docs/ops/retirement-cleanup-20261212.json
+          aedd93d91fefd56c57700459e2dfbe22dc8bf1d595ffb619b4f900b0239e260e  docs/ops/phoenix-historical-image-retirement-20261212.json
+          PINS
+          case "$RETIREMENT_OPERATION" in
+            preview) test -z "$RETIREMENT_CONFIRMATION" ;;
+            execute)
+              test "$GITHUB_RUN_ATTEMPT" = 1
+              test "$RETIREMENT_CONFIRMATION" = DELETE_EIGHT_RETIRED_PHOENIX_IMAGES_20261212
+              prior=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/production-retired-image-cleanup-20261212.yml/runs?event=workflow_dispatch&per_page=100" \
+                --jq ".workflow_runs[] | select(.display_title==\"Phoenix retired image cleanup (execute)\" and .id < $GITHUB_RUN_ID) | .id")
+              test -z "$prior"
+              in_flight=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&event=workflow_dispatch&per_page=100" \
+                --jq '.workflow_runs[] | select(.status != "completed") | .id')
+              test -z "$in_flight"
+              ;;
+            *) exit 1 ;;
+          esac
+          node --test scripts/ops/retirement-cleanup-20261212.test.mjs scripts/ops/collect-production-image-retention.test.mjs
+          {
+            printf 'CLEANUP_SOURCE_B64=%s\n' "$(base64 -w0 scripts/ops/retirement-cleanup-20261212.mjs)"
+            printf 'CLEANUP_SCOPE_B64=%s\n' "$(base64 -w0 docs/ops/retirement-cleanup-20261212.json)"
+            printf 'RETIREMENT_RECORD_B64=%s\n' "$(base64 -w0 docs/ops/phoenix-historical-image-retirement-20261212.json)"
+            printf 'RETENTION_COLLECTOR_B64=%s\n' "$(base64 -w0 scripts/ops/collect-production-image-retention.mjs)"
+            printf 'PRODUCTION_CONTRACT_B64=%s\n' "$(base64 -w0 scripts/ops/production-config-contract.json)"
+            printf 'PRODUCTION_PATH_HELPER_B64=%s\n' "$(base64 -w0 scripts/ops/production-trusted-paths.mjs)"
+            printf 'PRODUCTION_CONTROL_BOOTSTRAP_B64=%s\n' "$(base64 -w0 scripts/ops/production-control-bootstrap.sh)"
+          } >> "$GITHUB_ENV"
+      - name: Apply the exact case under the production mutation lock
+        id: cleanup
+        uses: appleboy/ssh-action@v1
+        env:
+          RETIREMENT_OPERATION: ${{ inputs.operation }}
+          RETIREMENT_CONFIRMATION: ${{ inputs.confirmation }}
+          CLEANUP_SOURCE_B64: ${{ env.CLEANUP_SOURCE_B64 }}
+          CLEANUP_SCOPE_B64: ${{ env.CLEANUP_SCOPE_B64 }}
+          RETIREMENT_RECORD_B64: ${{ env.RETIREMENT_RECORD_B64 }}
+          RETENTION_COLLECTOR_B64: ${{ env.RETENTION_COLLECTOR_B64 }}
+          PRODUCTION_CONTRACT_B64: ${{ env.PRODUCTION_CONTRACT_B64 }}
+          PRODUCTION_PATH_HELPER_B64: ${{ env.PRODUCTION_PATH_HELPER_B64 }}
+          PRODUCTION_CONTROL_BOOTSTRAP_B64: ${{ env.PRODUCTION_CONTROL_BOOTSTRAP_B64 }}
+        with:
+          host: 47.236.122.224
+          port: 22
+          fingerprint: SHA256:Y4WEXMJ24a4r1KxOw0det4qcCFNxj65mZeIG9oQOJcI
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          envs: RETIREMENT_OPERATION,RETIREMENT_CONFIRMATION,CLEANUP_SOURCE_B64,CLEANUP_SCOPE_B64,RETIREMENT_RECORD_B64,RETENTION_COLLECTOR_B64,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
+          capture_stdout: true
+          command_timeout: 6m
+          script: |
+            set -eu
+            set +x
+            case "$RETIREMENT_OPERATION" in
+              preview) test -z "$RETIREMENT_CONFIRMATION" ;;
+              execute) test "$RETIREMENT_CONFIRMATION" = DELETE_EIGHT_RETIRED_PHOENIX_IMAGES_20261212 ;;
+              *) exit 1 ;;
+            esac
+            cd /data/phoenix-erp
+            export DEPLOY_REPO_ROOT=/data/phoenix-erp
+            unset DEPLOY_RUN_ID
+            eval "$(printf '%s' "$PRODUCTION_CONTROL_BOOTSTRAP_B64" | base64 -d)"
+            exec node --input-type=module -e '
+              import path from "node:path";
+              const load = name => import("data:text/javascript;base64," + process.env[name]);
+              const data = name => JSON.parse(Buffer.from(process.env[name], "base64").toString("utf8"));
+              try {
+                const contract = data("PRODUCTION_CONTRACT_B64");
+                const trusted = await load("PRODUCTION_PATH_HELPER_B64");
+                const { collectImageRetention } = await load("RETENTION_COLLECTOR_B64");
+                const cleanup = await load("CLEANUP_SOURCE_B64");
+                const { requireCleanMain, secureJson, verifyContext } = await import("./scripts/ops/production-config-guard.mjs");
+                const { assertModernReleaseAdmission } = await import("./scripts/ops/production-maintenance-admission.mjs");
+                verifyContext(process.cwd(), contract.stateDirectory);
+                const active = secureJson(path.join(contract.stateDirectory, "active.json"));
+                requireCleanMain(process.cwd(), active.configSha);
+                assertModernReleaseAdmission({directory: contract.stateDirectory});
+                await cleanup.run({trusted, collectImageRetention, contract, record: data("RETIREMENT_RECORD_B64"),
+                  scope: data("CLEANUP_SCOPE_B64"), mode: process.env.RETIREMENT_OPERATION});
+              } catch (error) {
+                const reason = /^(?:[A-Z_0-9]+|(?:CONFIG|MAINTENANCE)_HOLD=[A-Z_0-9]+)$/.test(error.message)
+                  ? error.message : "PRODUCTION_CLEANUP_PROBE_FAILED";
+                console.log("PHOENIX_CLEANUP_HOLD=" + reason);
+                process.exitCode = 1;
+              }
+            '
+      - name: Extract the batch evidence
+        if: always() && steps.cleanup.outputs.stdout != ''
+        env:
+          OUTPUT: ${{ steps.cleanup.outputs.stdout }}
+        run: |
+          python3 -B - <<'PY'
+          import json, os, pathlib
+          prefix = "PHOENIX_CLEANUP_EVIDENCE="
+          rows = [json.loads(line[len(prefix):]) for line in os.environ["OUTPUT"].splitlines() if line.startswith(prefix)]
+          path = pathlib.Path(os.environ["RUNNER_TEMP"], "phoenix-retirement-cleanup.json")
+          path.write_text(json.dumps(rows, indent=2) + "\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.cleanup.outputs.stdout != ''
+        with:
+          name: phoenix-retirement-cleanup-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/phoenix-retirement-cleanup.json
+          if-no-files-found: error
