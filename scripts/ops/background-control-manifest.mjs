@@ -316,6 +316,38 @@ export class BackgroundManifestPublisher {
     assertNoCutoverControlState(record);
     return manifest;
   }
+  /** Rebind an existing OPEN grant to a new boot of the same executor. */
+  async rebindDisconnectedOpen(binding, expected, participant, verifyRecovery) {
+    const readBound = () => {
+      this.guard();
+      const record = this.readPrivate(), manifest = this.readPublic();
+      if (this.readSchemaReleasePending() !== null) fail('SCHEMA_RELEASE_DEDICATED_RECOVERY_REQUIRED');
+      assertNoCutoverControlState(record, this.readCutoverPending());
+      assertSameBinding(record, binding);
+      if (record.phase !== 'OPEN' || record.holdReason || manifest?.phase !== 'OPEN' ||
+        record.generation !== expected.generation || manifest.generation !== expected.generation ||
+        manifest.owner !== binding.owner || manifest.targetSha !== binding.targetSha ||
+        manifest.participants.length !== 1 || manifest.participants[0].bootId !== expected.bootId ||
+        record.manifestDigest !== expected.manifestDigest || projectionDigest(manifest) !== expected.manifestDigest) {
+        fail('OPEN_REBIND_AUTHORITY_CHANGED');
+      }
+      return { record, old: manifest.participants[0] };
+    };
+    const { old } = readBound();
+    validateParticipants([participant], { targetSha: binding.targetSha });
+    if (participant.bootId === old.bootId || participant.containerId !== old.containerId ||
+      participant.revision !== old.revision || JSON.stringify([...participant.allowedKinds].sort()) !==
+      JSON.stringify([...old.allowedKinds].sort())) fail('OPEN_REBIND_PARTICIPANT_CHANGED');
+    if (typeof verifyRecovery !== 'function' || await verifyRecovery() !== true) fail('OPEN_REBIND_PROOF_REQUIRED');
+    const { record } = readBound();
+    const generation = this.nextGeneration();
+    const next = { protocolVersion: 1, phase: 'OPEN', owner: binding.owner, generation,
+      targetSha: binding.targetSha, participants: [participant] };
+    this.writeHighWater(generation);
+    this.writePrivate({ ...record, generation, manifestDigest: projectionDigest(next), updatedAt: this.now() });
+    this.writePublic(next);
+    return next;
+  }
   async open(binding, participants, verifySuccess) {
     const { record } = this.assertOwned(binding);
     const releaseAdmission=()=>{
