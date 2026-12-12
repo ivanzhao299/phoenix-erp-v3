@@ -1,0 +1,89 @@
+name: Historical image rollback rehearsal
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/historical-image-rollback-rehearsal.yml
+      - scripts/ops/historical-image-rollback-rehearsal*.mjs
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Exact reviewed main commit
+        required: true
+        type: string
+      image_evidence:
+        description: JSON with the production floor, current API/Web pins and 14 historical RepoDigests and revisions
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test_contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+      - run: node --test scripts/ops/historical-image-rollback-rehearsal.test.mjs
+
+  rehearse:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'ivanzhao299/phoenix-erp-v3' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Bind this run to reviewed main
+        env:
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+      - name: Validate inputs and configure the disposable Docker image store
+        env:
+          PHOENIX_IMAGE_EVIDENCE: ${{ inputs.image_evidence }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(docker --host unix:///var/run/docker.sock ps -aq)"
+          node scripts/ops/historical-image-rollback-rehearsal.mjs validate
+          if ! docker --host unix:///var/run/docker.sock info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter.v1; then
+            if sudo test -f /etc/docker/daemon.json; then
+              sudo cat /etc/docker/daemon.json
+            else
+              printf '{}\n'
+            fi | jq '.features["containerd-snapshotter"] = true | .features["lazy-pull"] = false' > "$RUNNER_TEMP/phoenix-docker-daemon.json"
+            sudo install -m 0644 "$RUNNER_TEMP/phoenix-docker-daemon.json" /etc/docker/daemon.json
+            sudo systemctl restart docker
+          fi
+          docker --host unix:///var/run/docker.sock info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter.v1
+      - name: Restore the exact images into the runner
+        env:
+          GHCR_READ_TOKEN: ${{ github.token }}
+        run: node scripts/ops/historical-image-rollback-rehearsal.mjs restore
+      - name: Run the rollback CLI against the isolated Compose fixture
+        if: success()
+        run: node scripts/ops/historical-image-rollback-rehearsal.mjs rehearse
+      - name: Retain the per-image evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: historical-image-rollback-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/phoenix-historical-rollback/result.json
+          if-no-files-found: error
