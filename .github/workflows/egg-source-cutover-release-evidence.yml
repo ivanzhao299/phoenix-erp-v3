@@ -6,11 +6,19 @@ on:
       deploy_run:
         description: Completed full production deployment run ID for this revision
         type: string
-        required: true
+        required: false
       install_proof:
         description: Install the verified image evidence on the running API and Web
         type: boolean
         default: false
+      image_refs:
+        description: Verify 1–20 exact Phoenix API/Web GHCR repository digests (whitespace separated)
+        type: string
+        required: false
+      expected_main_sha:
+        description: Exact reviewed main commit for digest verification
+        type: string
+        required: false
 
 permissions:
   actions: read
@@ -18,12 +26,50 @@ permissions:
   packages: read
 
 concurrency:
-  group: cicd-${{ github.ref }}
+  group: ${{ inputs.image_refs != '' && 'phoenix-ghcr-digest-readonly' || format('cicd-{0}', github.ref) }}
   cancel-in-progress: false
 
 jobs:
+  verify_digests:
+    if: inputs.image_refs != '' && github.ref == 'refs/heads/main' && github.repository == 'ivanzhao299/phoenix-erp-v3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Validate the reviewed main revision and registry-only inputs
+        env:
+          DEPLOY_RUN: ${{ inputs.deploy_run }}
+          INSTALL_PROOF: ${{ inputs.install_proof }}
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+        run: |
+          set -euo pipefail
+          test -z "$DEPLOY_RUN"
+          test "$INSTALL_PROOF" = false
+          test "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA"
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact OCI manifests, config and layers
+        env:
+          PHOENIX_IMAGE_REFS: ${{ inputs.image_refs }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I -B scripts/ops/verify-ghcr-image-digests.py
+      - name: Retain digest verification results
+        if: always() && hashFiles('phoenix-ghcr-digest-verification.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: phoenix-ghcr-digest-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: phoenix-ghcr-digest-verification.json
+          if-no-files-found: error
+
   accept:
-    if: github.ref == 'refs/heads/main'
+    if: inputs.image_refs == '' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -99,7 +145,7 @@ jobs:
           retention-days: 30
 
   install:
-    if: inputs.install_proof == true
+    if: inputs.image_refs == '' && inputs.install_proof == true
     needs: accept
     environment: production
     runs-on: ubuntu-latest
