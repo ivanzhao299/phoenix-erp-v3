@@ -1,0 +1,103 @@
+{
+  "schema": "phoenix.historical-image-retirement/v1",
+  "caseId": "2026-12-12-phoenix-history-8",
+  "authorization": {
+    "date": "2026-12-12",
+    "status": "APPROVED_AFTER_VERIFICATION",
+    "imageDeletionAuthorized": false,
+    "scope": "The eight exact pins listed here may leave local historical retention after successful authenticated production GHCR read, isolated exact-engine recovery and a fresh no-reference/protection check. Preserve the original release/rollback records and all currently protected or schema-held images. Image removal is not authorized by this record."
+  },
+  "evidence": {
+    "ghcrContentsRun": 48911348679,
+    "rollbackRehearsalRun": 48916814347,
+    "productionHistoryRun": 48920840668
+  },
+  "profile": {
+    "version": "29.5.1",
+    "platform": "linux/amd64",
+    "imageStore": "io.containerd.snapshotter.v1",
+    "driver": "overlayfs"
+  },
+  "images": [
+    {
+      "imageId": "sha256:657afe4c979200453ea376d506b4658bd53d42c6b870ee54b966de586740d05c",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:657afe4c979200453ea376d506b4658bd53d42c6b870ee54b966de586740d05c",
+      "revision": "56c2b1e439afc0531c4cbabaefeda62c305a9633",
+      "service": "web",
+      "historicalRollbackRecords": [
+        "deploy-48213067407-1.json"
+      ],
+      "pullStorageBudgetBytes": 547289762
+    },
+    {
+      "imageId": "sha256:ad7533b8b5825340c31611f71df0c9fe78bb233ab948cb12a6215c5691827aba",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/api@sha256:ad7533b8b5825340c31611f71df0c9fe78bb233ab948cb12a6215c5691827aba",
+      "revision": "56c2b1e439afc0531c4cbabaefeda62c305a9633",
+      "service": "api",
+      "historicalRollbackRecords": [
+        "deploy-48213067407-1.json"
+      ],
+      "pullStorageBudgetBytes": 784131189
+    },
+    {
+      "imageId": "sha256:a8371ecc1c4db825821aeadafa8859897b5e3b3e3d574bbf86cfe7e300133cfb",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:a8371ecc1c4db825821aeadafa8859897b5e3b3e3d574bbf86cfe7e300133cfb",
+      "revision": "28e44ca7cf431f1ec716f241ff54c9c794bde6e6",
+      "service": "web",
+      "historicalRollbackRecords": [
+        "deploy-48210057079-1.json"
+      ],
+      "pullStorageBudgetBytes": 547289474
+    },
+    {
+      "imageId": "sha256:2bbbba3fb24fffa10c28a78127f02e73bb1b16fc6238eb66ae0a7d2900584f48",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:2bbbba3fb24fffa10c28a78127f02e73bb1b16fc6238eb66ae0a7d2900584f48",
+      "revision": "90f0f0c201e738fc90ad55ed21aa5bf79374962c",
+      "service": "web",
+      "historicalRollbackRecords": [
+        "deploy-48025367387-1.json"
+      ],
+      "pullStorageBudgetBytes": 547214875
+    },
+    {
+      "imageId": "sha256:eb40fd5ef8737d26f5482f55dfede845eb0ab7df59410d119ac7b4f2559017ae",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:eb40fd5ef8737d26f5482f55dfede845eb0ab7df59410d119ac7b4f2559017ae",
+      "revision": "42bf0cd3b27ef2a78486c0967f04f4ceb9fdc5f3",
+      "service": "web",
+      "historicalRollbackRecords": [
+        "deploy-48020817713-1.json"
+      ],
+      "pullStorageBudgetBytes": 547059017
+    },
+    {
+      "imageId": "sha256:820d7009294106dcb87d622d9f19340925f47a8892da55f48b05cff20f0c46a1",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:820d7009294106dcb87d622d9f19340925f47a8892da55f48b05cff20f0c46a1",
+      "revision": "51fc002e4bc87501b361301d7ea893a02e6f4b38",
+      "service": "web",
+      "historicalRollbackRecords": [
+        "deploy-47977720853-1.json"
+      ],
+      "pullStorageBudgetBytes": 547050639
+    },
+    {
+      "imageId": "sha256:49e0c330e36fb1e9025cc50c1a7404c2526e3626ce4a5ce099464e1db8d1bb6b",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:49e0c330e36fb1e9025cc50c1a7404c2526e3626ce4a5ce099464e1db8d1bb6b",
+      "revision": "1e0dc1ee81f7e7233d8c365b2f99a816e2e37a57",
+      "service": "web",
+      "historicalRollbackRecords": [
+        "deploy-47794905012-1.json"
+      ],
+      "pullStorageBudgetBytes": 547053195
+    },
+    {
+      "imageId": "sha256:d0822f255dddad5633d22c020218202f999b622df67e7000faef08d9d70c101f",
+      "repoDigest": "ghcr.io/ivanzhao299/phoenix-erp-v3/web@sha256:d0822f255dddad5633d22c020218202f999b622df67e7000faef08d9d70c101f",
+      "revision": "f3257015b4eb114440daa0d731341bd080e22ba0",
+      "service": "web",
+      "historicalRollbackRecords": [
+        "deploy-47790865993-1.json"
+      ],
+      "pullStorageBudgetBytes": 547053040
+    }
+  ]
+}

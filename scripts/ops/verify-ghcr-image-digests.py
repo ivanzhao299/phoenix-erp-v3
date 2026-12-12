@@ -143,7 +143,7 @@ class Registry:
 
         return self.read(f"https://{REGISTRY}/v2/{repo}/{resource}/{digest}", headers, consume)
 
-    def verify(self, ref):
+    def verify(self, ref, *, fetch_layers=True, expected_revision=None):
         location, top_digest = ref.split("@")
         repo = location.removeprefix(f"{REGISTRY}/")
         result = {"reference": ref, "platform": "linux/amd64"}
@@ -182,11 +182,21 @@ class Registry:
             config = self.content(repo, "blobs", config_digest, config_size, keep=True)
             if config.get("os") != "linux" or config.get("architecture") != "amd64":
                 raise VerificationError("CONFIG_PLATFORM_MISMATCH")
+            if expected_revision is not None:
+                container_config = config.get("config")
+                labels = container_config.get("Labels") if isinstance(container_config, dict) else None
+                if not isinstance(labels, dict) or labels.get("org.opencontainers.image.revision") != expected_revision:
+                    raise VerificationError("CONFIG_REVISION_MISMATCH")
             result["configDigest"] = config_digest
             stage = "layers"
             layers = manifest.get("layers")
             if not isinstance(layers, list) or not 1 <= len(layers) <= 256:
                 raise VerificationError("INVALID_LAYER_LIST")
+            if not fetch_layers:
+                for layer in layers:
+                    descriptor(layer)
+                result.update({"declaredLayerCount": len(layers), "result": "MANIFEST_CONFIG_VERIFIED"})
+                return result
             verified = []
             for layer in layers:
                 digest, size = descriptor(layer)

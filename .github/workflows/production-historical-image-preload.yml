@@ -1,0 +1,217 @@
+name: Production historical image preload
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/production-historical-image-preload.yml
+      - docs/ops/phoenix-historical-image-retirement-20261212.json
+      - scripts/ops/production-historical-image-preload.py
+      - scripts/ops/test-production-historical-image-preload.py
+      - scripts/ops/verify-ghcr-image-digests.py
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Exact reviewed main commit
+        required: true
+        type: string
+      operation:
+        description: Verify only, or separately authorize preloading one exact approved pin
+        type: choice
+        options: [verify, preload]
+        default: verify
+      image_id:
+        description: Preload only. Complete approved sha256 image ID
+        type: string
+      minimum_free_bytes_after:
+        description: Preload only. Operator-approved remaining free bytes on the Docker filesystem
+        type: string
+      confirm_preload:
+        description: Preload only. Type PRELOAD_ONE_IMAGE_NO_SWITCH to authorize one pull
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -I -B scripts/ops/test-production-historical-image-preload.py
+          python3 -I -B scripts/ops/test-verify-ghcr-image-digests.py
+
+  cold_restore:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'ivanzhao299/phoenix-erp-v3' && github.ref == 'refs/heads/main' && inputs.operation == 'verify'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Start a fresh production-version Docker image store
+        env:
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          IMAGE_ID: ${{ inputs.image_id }}
+          FREE_BYTES: ${{ inputs.minimum_free_bytes_after }}
+          CONFIRM_PRELOAD: ${{ inputs.confirm_preload }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$IMAGE_ID$FREE_BYTES$CONFIRM_PRELOAD"
+          lab="$RUNNER_TEMP/phoenix-2951"
+          mkdir -m 700 "$lab"
+          curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 100 \
+            https://download.docker.com/linux/static/stable/x86_64/docker-29.5.1.tgz -o "$lab/docker.tgz"
+          printf '%s  %s\n' dfa6e37ffe24e71a637f737ec911e24dcd7a106e01973636cb33a201728a9bd6 "$lab/docker.tgz" | sha256sum -c
+          tar --no-same-owner -xzf "$lab/docker.tgz" -C "$lab"
+          printf '%s\n' '{"features":{"containerd-snapshotter":true}}' > "$lab/daemon.json"
+          sudo systemd-run --unit=phoenix-cold-2951 --collect \
+            --setenv="PATH=$lab/docker:/usr/sbin:/usr/bin:/sbin:/bin" "$lab/docker/dockerd" \
+            --config-file "$lab/daemon.json" --data-root "$lab/data" --exec-root "$lab/exec" \
+            --pidfile "$lab/dockerd.pid" --host "unix://$lab/docker.sock" --group "$(id -gn)" \
+            --bridge=none --iptables=false --ip6tables=false --ip-masq=false
+          for attempt in $(seq 1 40); do
+            if "$lab/docker/docker" --host "unix://$lab/docker.sock" info >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          sudo journalctl -u phoenix-cold-2951 --no-pager -n 30
+          exit 1
+      - name: Restore each approved pin into the empty store
+        env:
+          PHOENIX_PRELOAD_OPERATION: cold
+          PHOENIX_RETIREMENT_PATH: docs/ops/phoenix-historical-image-retirement-20261212.json
+          PHOENIX_REGISTRY_USER: ${{ github.repository_owner }}
+          PHOENIX_REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I -B scripts/ops/production-historical-image-preload.py |
+            sed -n 's/^PHOENIX_PRELOAD_EVIDENCE=//p' > "$RUNNER_TEMP/exact-engine-cold-restore.json"
+          test -s "$RUNNER_TEMP/exact-engine-cold-restore.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exact-engine-cold-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/exact-engine-cold-restore.json
+          if-no-files-found: error
+
+  production_origin:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'ivanzhao299/phoenix-erp-v3' && github.ref == 'refs/heads/main' && (inputs.operation == 'verify' || inputs.operation == 'preload')
+    environment: ${{ inputs.operation == 'preload' && 'production' || 'production-readonly' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate the reviewed case and stage the exact probe
+        env:
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          PHOENIX_REQUEST_PRELOAD: ${{ inputs.operation == 'preload' }}
+          PHOENIX_PRELOAD_ID: ${{ inputs.image_id }}
+          PHOENIX_MIN_FREE: ${{ inputs.minimum_free_bytes_after }}
+          PHOENIX_PRELOAD_CONFIRM: ${{ inputs.confirm_preload }}
+          PHOENIX_PRELOAD_OPERATION: validate
+          PHOENIX_RETIREMENT_PATH: docs/ops/phoenix-historical-image-retirement-20261212.json
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [ "$PHOENIX_REQUEST_PRELOAD" = true ]; then
+            test "$PHOENIX_PRELOAD_CONFIRM" = PRELOAD_ONE_IMAGE_NO_SWITCH
+          else
+            test -z "$PHOENIX_PRELOAD_ID$PHOENIX_MIN_FREE$PHOENIX_PRELOAD_CONFIRM"
+          fi
+          python3 -I -B scripts/ops/production-historical-image-preload.py
+          {
+            printf 'PHOENIX_RETIREMENT_B64=%s\n' "$(base64 -w0 "$PHOENIX_RETIREMENT_PATH")"
+            printf 'PHOENIX_PRELOAD_SOURCE_B64=%s\n' "$(base64 -w0 scripts/ops/production-historical-image-preload.py)"
+            printf 'PHOENIX_REGISTRY_VERIFIER_B64=%s\n' "$(base64 -w0 scripts/ops/verify-ghcr-image-digests.py)"
+            printf 'PRODUCTION_CONTRACT_B64=%s\n' "$(base64 -w0 scripts/ops/production-config-contract.json)"
+            printf 'PRODUCTION_PATH_HELPER_B64=%s\n' "$(base64 -w0 scripts/ops/production-trusted-paths.mjs)"
+            printf 'PRODUCTION_CONTROL_BOOTSTRAP_B64=%s\n' "$(base64 -w0 scripts/ops/production-control-bootstrap.sh)"
+          } >> "$GITHUB_ENV"
+      - name: Run the selected production-origin operation
+        id: production_origin
+        uses: appleboy/ssh-action@v1
+        env:
+          PHOENIX_PRELOAD_OPERATION: ${{ inputs.operation }}
+          PHOENIX_PRELOAD_ID: ${{ inputs.image_id }}
+          PHOENIX_MIN_FREE: ${{ inputs.minimum_free_bytes_after }}
+          PHOENIX_PRELOAD_CONFIRM: ${{ inputs.confirm_preload }}
+          PHOENIX_REGISTRY_USER: ${{ github.repository_owner }}
+          PHOENIX_REGISTRY_TOKEN: ${{ github.token }}
+          PHOENIX_RETIREMENT_B64: ${{ env.PHOENIX_RETIREMENT_B64 }}
+          PHOENIX_PRELOAD_SOURCE_B64: ${{ env.PHOENIX_PRELOAD_SOURCE_B64 }}
+          PHOENIX_REGISTRY_VERIFIER_B64: ${{ env.PHOENIX_REGISTRY_VERIFIER_B64 }}
+          PRODUCTION_CONTRACT_B64: ${{ env.PRODUCTION_CONTRACT_B64 }}
+          PRODUCTION_PATH_HELPER_B64: ${{ env.PRODUCTION_PATH_HELPER_B64 }}
+          PRODUCTION_CONTROL_BOOTSTRAP_B64: ${{ env.PRODUCTION_CONTROL_BOOTSTRAP_B64 }}
+        with:
+          host: 47.236.122.224
+          port: 22
+          fingerprint: SHA256:Y4WEXMJ24a4r1KxOw0det4qcCFNxj65mZeIG9oQOJcI
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          envs: PHOENIX_PRELOAD_OPERATION,PHOENIX_PRELOAD_ID,PHOENIX_MIN_FREE,PHOENIX_PRELOAD_CONFIRM,PHOENIX_REGISTRY_USER,PHOENIX_REGISTRY_TOKEN,PHOENIX_RETIREMENT_B64,PHOENIX_PRELOAD_SOURCE_B64,PHOENIX_REGISTRY_VERIFIER_B64,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
+          capture_stdout: true
+          command_timeout: 5m
+          script: |
+            set -eu
+            set +x
+            if [ "$PHOENIX_PRELOAD_OPERATION" = preload ]; then
+              test "$PHOENIX_PRELOAD_CONFIRM" = PRELOAD_ONE_IMAGE_NO_SWITCH
+              cd /data/phoenix-erp
+              export DEPLOY_REPO_ROOT=/data/phoenix-erp
+              unset DEPLOY_RUN_ID
+              eval "$(printf '%s' "$PRODUCTION_CONTROL_BOOTSTRAP_B64" | base64 -d)"
+              node --input-type=module -e '
+              import path from "node:path";
+              import { CONTRACT, requireCleanMain, guardProduction, secureJson, verifyContext } from "./scripts/ops/production-config-guard.mjs";
+              import { assertModernReleaseAdmission } from "./scripts/ops/production-maintenance-admission.mjs";
+              const root = process.cwd();
+              const state = CONTRACT.stateDirectory;
+              verifyContext(root, state);
+              const active = secureJson(path.join(state, "active.json"));
+              requireCleanMain(root, active.configSha);
+              guardProduction(root, state, active.active);
+              assertModernReleaseAdmission({ directory: state });
+              '
+              export PHOENIX_FD9_PROVEN=true
+            else
+              test "$PHOENIX_PRELOAD_OPERATION" = verify
+            fi
+            exec /usr/bin/python3 -I -B -c 'import base64,os; exec(compile(base64.b64decode(os.environ["PHOENIX_PRELOAD_SOURCE_B64"],validate=True),"production-historical-image-preload.py","exec"))'
+      - name: Extract the controlled evidence
+        env:
+          EVIDENCE: ${{ steps.production_origin.outputs.stdout }}
+          MODE: ${{ inputs.operation }}
+        run: |
+          set -euo pipefail
+          python3 -I -B - <<'PY' > "$RUNNER_TEMP/production-origin-preload.json"
+          import json, os
+          prefix = "PHOENIX_PRELOAD_EVIDENCE="
+          rows = [line[len(prefix):] for line in os.environ["EVIDENCE"].splitlines() if line.startswith(prefix)]
+          assert len(rows) == 1
+          evidence = json.loads(rows[0])
+          assert evidence["schema"] == "phoenix.historical-image-preload-evidence/v1"
+          assert evidence["operation"] == os.environ["MODE"]
+          print(json.dumps(evidence, indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-origin-preload-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/production-origin-preload.json
+          if-no-files-found: error
