@@ -83,10 +83,38 @@ jobs:
           printf '%s  %s\n' dfa6e37ffe24e71a637f737ec911e24dcd7a106e01973636cb33a201728a9bd6 "$lab/docker.tgz" | sha256sum -c
           tar --no-same-owner -xzf "$lab/docker.tgz" -C "$lab"
           printf '%s\n' '{"features":{"containerd-snapshotter":true,"lazy-pull":false}}' > "$lab/daemon.json"
+          cat > "$lab/containerd.toml" <<TOML
+          version = 3
+          root = "$lab/containerd-root"
+          state = "$lab/containerd-state"
+          disabled_plugins = ["io.containerd.nri.v1.nri", "io.containerd.cri.v1.runtime", "io.containerd.cri.v1.images", "io.containerd.grpc.v1.cri"]
+          required_plugins = ["io.containerd.snapshotter.v1.overlayfs"]
+          [grpc]
+          address = "$lab/containerd.sock"
+          [ttrpc]
+          address = "$lab/containerd-ttrpc.sock"
+          TOML
+          # containerd still initializes the default shim directory with a custom state path.
+          mkdir "$lab/containerd-default-state"
+          sudo systemd-run --unit=phoenix-cold-containerd-2951 --collect \
+            --property="BindPaths=$lab/containerd-default-state:/run/containerd" \
+            --property="TemporaryFileSystem=/etc/containerd:ro" \
+            --setenv="PATH=$lab/docker:/usr/sbin:/usr/bin:/sbin:/bin" "$lab/docker/containerd" \
+            --config "$lab/containerd.toml"
+          for attempt in $(seq 1 20); do
+            if sudo "$lab/docker/ctr" --address "$lab/containerd.sock" version >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          if ! sudo "$lab/docker/ctr" --address "$lab/containerd.sock" version >/dev/null 2>&1; then
+            sudo journalctl -u phoenix-cold-containerd-2951 --no-pager -n 30
+            exit 1
+          fi
           sudo systemd-run --unit=phoenix-cold-2951 --collect \
             --setenv="PATH=$lab/docker:/usr/sbin:/usr/bin:/sbin:/bin" "$lab/docker/dockerd" \
             --config-file "$lab/daemon.json" --data-root "$lab/data" --exec-root "$lab/exec" \
             --pidfile "$lab/dockerd.pid" --host "unix://$lab/docker.sock" --group "$(id -gn)" \
+            --containerd "$lab/containerd.sock" --containerd-namespace phoenix-cold \
+            --containerd-plugins-namespace phoenix-cold-plugins \
             --bridge=none --iptables=false --ip6tables=false --ip-masq=false --userland-proxy=false
           for attempt in $(seq 1 40); do
             if "$lab/docker/docker" --host "unix://$lab/docker.sock" info >/dev/null 2>&1; then exit 0; fi

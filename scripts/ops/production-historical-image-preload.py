@@ -142,6 +142,16 @@ class Docker:
                 (row["imageId"], "linux", "amd64", row["revision"]) and row["repoDigest"] in (refs or []),
                 "RESTORED_PIN_MISMATCH")
 
+    def require_empty_cold_store(self):
+        result = subprocess.run(
+            ["/usr/bin/curl", "--silent", "--fail", "--noproxy", "*", "--max-time", "10",
+             "--unix-socket", self.socket.removeprefix("unix://"), "http://localhost/images/json?all=1"],
+            check=True, capture_output=True, timeout=12,
+        )
+        images = json.loads(result.stdout)
+        require(isinstance(images, list), "INVALID_COLD_STORE_INVENTORY")
+        require(not images, f"STORE_NOT_EMPTY_COUNT_{len(images)}")
+
     def core(self):
         values = self.invoke("container", "inspect", "--format",
                              "{{.Id}} {{.Image}} {{.State.Status}} {{.State.Health.Status}} {{.RestartCount}}",
@@ -157,14 +167,14 @@ def available_at(root):
 
 
 def authenticated_pull(rows, docker, username, token, *, cold):
+    if cold:
+        docker.require_empty_cold_store()
     # Use a dedicated volatile directory rather than changing the host's Docker
     # credential configuration. Only send the release token over stdin.
     with tempfile.TemporaryDirectory(prefix="phoenix-preload-", dir="/dev/shm") as config:
         puller = Docker(docker.binary, docker.socket, config)
         puller.invoke("login", "ghcr.io", "--username", username, "--password-stdin", data=token + "\n")
         try:
-            if cold:
-                require(not puller.invoke("image", "ls", "-aq"), "STORE_NOT_EMPTY")
             for row in rows:
                 puller.invoke("pull", "--platform", "linux/amd64", row["repoDigest"], timeout=240)
                 puller.exact_pin(row, row["repoDigest"])
