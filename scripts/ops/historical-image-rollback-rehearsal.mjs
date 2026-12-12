@@ -322,7 +322,8 @@ function runCase(entry, evidence, directory, fixtureOps, index, floor, result) {
   assert.deepEqual(readJson(stateFile).active, previous);
   assert.equal(fs.existsSync(transaction), false);
   result.rehearsal = 'ROLLED_BACK_WITH_HEALTHY_RUNTIME';
-  result.databaseUnchanged = true;
+  result.databaseContainerUnchanged = true;
+  result.migrationLedgerUnchanged = true;
   result.otherServiceUnchanged = true;
   delete result.stage;
 }

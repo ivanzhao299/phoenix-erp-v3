@@ -34,7 +34,7 @@ jobs:
 
   rehearse:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'ivanzhao299/phoenix-erp-v3' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 35
     permissions:
       contents: read
@@ -63,12 +63,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(docker --host unix:///var/run/docker.sock ps -aq)"
           node scripts/ops/historical-image-rollback-rehearsal.mjs validate
+          docker --host unix:///var/run/docker.sock version --format '{{.Server.Version}}'
           if ! docker --host unix:///var/run/docker.sock info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter.v1; then
+            config_filter='.features["containerd-snapshotter"] = true | .features["lazy-pull"] = false'
             if sudo test -f /etc/docker/daemon.json; then
-              sudo cat /etc/docker/daemon.json
+              sudo jq "$config_filter" /etc/docker/daemon.json > "$RUNNER_TEMP/phoenix-docker-daemon.json"
             else
-              printf '{}\n'
-            fi | jq '.features["containerd-snapshotter"] = true | .features["lazy-pull"] = false' > "$RUNNER_TEMP/phoenix-docker-daemon.json"
+              jq -n "$config_filter" > "$RUNNER_TEMP/phoenix-docker-daemon.json"
+            fi
             sudo install -m 0644 "$RUNNER_TEMP/phoenix-docker-daemon.json" /etc/docker/daemon.json
             sudo systemctl restart docker
           fi
