@@ -1,0 +1,152 @@
+name: Production Phoenix root disk audit
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/production-root-disk-audit.yml
+      - scripts/ops/production-root-disk.py
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Exact reviewed main commit
+        type: string
+        required: true
+      operation:
+        description: Read-only artifact inventory or prune the current root pnpm store
+        type: choice
+        options: [audit, prune]
+        default: audit
+      active_sha:
+        description: Prune only. Active record SHA-256 from the read-only audit
+        type: string
+      floor_sha:
+        description: Prune only. Floor record SHA-256 from the read-only audit
+        type: string
+      store_path:
+        description: Prune only. Canonical root v10 store from the audit
+        type: string
+      confirmation:
+        description: Prune only. Type PRUNE_CURRENT_ROOT_PNPM_STORE
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: python3 -I -B -c 'import pathlib; compile(pathlib.Path("scripts/ops/production-root-disk.py").read_bytes(), "production-root-disk.py", "exec")'
+
+  production_root_disk:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'ivanzhao299/phoenix-erp-v3' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 14
+    environment: ${{ inputs.operation == 'audit' && 'production-readonly' || 'production' }}
+    concurrency:
+      group: phoenix-production-disk-maintenance
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Validate and stage the exact reviewed protocol
+        env:
+          EXPECTED_MAIN: ${{ inputs.reviewed_sha }}
+          PHOENIX_ROOT_DISK_MODE: ${{ inputs.operation }}
+          BOUND_ACTIVE_SHA256: ${{ inputs.active_sha }}
+          BOUND_FLOOR_SHA256: ${{ inputs.floor_sha }}
+          BOUND_CURRENT_STORE: ${{ inputs.store_path }}
+          APPROVE_PRUNE: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_MAIN"
+          test "$GITHUB_SHA" = "$EXPECTED_MAIN"
+          case "$PHOENIX_ROOT_DISK_MODE" in
+            audit) test -z "$BOUND_ACTIVE_SHA256$BOUND_FLOOR_SHA256$BOUND_CURRENT_STORE$APPROVE_PRUNE" ;;
+            prune)
+              test "$APPROVE_PRUNE" = PRUNE_CURRENT_ROOT_PNPM_STORE
+              [[ "$BOUND_ACTIVE_SHA256" =~ ^[0-9a-f]{64}$ && "$BOUND_FLOOR_SHA256" =~ ^[0-9a-f]{64}$ ]]
+              [[ "$BOUND_CURRENT_STORE" =~ ^/root/[a-zA-Z0-9_./-]+/v10$ ]]
+              ;;
+            *) exit 2 ;;
+          esac
+          {
+            printf 'ROOT_DISK_SCRIPT_B64=%s\n' "$(base64 -w0 scripts/ops/production-root-disk.py)"
+            printf 'PRODUCTION_CONTRACT_B64=%s\n' "$(base64 -w0 scripts/ops/production-config-contract.json)"
+            printf 'PRODUCTION_PATH_HELPER_B64=%s\n' "$(base64 -w0 scripts/ops/production-trusted-paths.mjs)"
+            printf 'PRODUCTION_CONTROL_BOOTSTRAP_B64=%s\n' "$(base64 -w0 scripts/ops/production-control-bootstrap.sh)"
+          } >> "$GITHUB_ENV"
+      - name: Run the scoped root-only operation
+        id: host
+        uses: appleboy/ssh-action@v1
+        env:
+          PHOENIX_ROOT_DISK_MODE: ${{ inputs.operation }}
+          BOUND_ACTIVE_SHA256: ${{ inputs.active_sha }}
+          BOUND_FLOOR_SHA256: ${{ inputs.floor_sha }}
+          BOUND_CURRENT_STORE: ${{ inputs.store_path }}
+          APPROVE_PRUNE: ${{ inputs.confirmation }}
+          ROOT_DISK_SCRIPT_B64: ${{ env.ROOT_DISK_SCRIPT_B64 }}
+          PRODUCTION_CONTRACT_B64: ${{ env.PRODUCTION_CONTRACT_B64 }}
+          PRODUCTION_PATH_HELPER_B64: ${{ env.PRODUCTION_PATH_HELPER_B64 }}
+          PRODUCTION_CONTROL_BOOTSTRAP_B64: ${{ env.PRODUCTION_CONTROL_BOOTSTRAP_B64 }}
+        with:
+          host: 47.236.122.224
+          fingerprint: SHA256:Y4WEXMJ24a4r1KxOw0det4qcCFNxj65mZeIG9oQOJcI
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: 22
+          envs: PHOENIX_ROOT_DISK_MODE,BOUND_ACTIVE_SHA256,BOUND_FLOOR_SHA256,BOUND_CURRENT_STORE,APPROVE_PRUNE,ROOT_DISK_SCRIPT_B64,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
+          capture_stdout: true
+          command_timeout: 10m
+          script: |
+            set -eu
+            set +x
+            cd /data/phoenix-erp
+            export DEPLOY_REPO_ROOT=/data/phoenix-erp
+            unset DEPLOY_RUN_ID
+            if [ "$PHOENIX_ROOT_DISK_MODE" = prune ]; then
+              test "$APPROVE_PRUNE" = PRUNE_CURRENT_ROOT_PNPM_STORE
+              eval "$(printf '%s' "$PRODUCTION_CONTROL_BOOTSTRAP_B64" | base64 -d)"
+              node --input-type=module -e '
+                import path from "node:path";
+                import {CONTRACT, requireCleanMain, secureJson, verifyContext} from "./scripts/ops/production-config-guard.mjs";
+                import {assertModernReleaseAdmission} from "./scripts/ops/production-maintenance-admission.mjs";
+                const state=CONTRACT.stateDirectory;
+                verifyContext(process.cwd(),state);
+                requireCleanMain(process.cwd(),secureJson(path.join(state,"active.json")).configSha);
+                assertModernReleaseAdmission({directory:state});
+              '
+            else
+              test "$PHOENIX_ROOT_DISK_MODE" = audit
+              node --input-type=module -e '
+                const contract=JSON.parse(Buffer.from(process.env.PRODUCTION_CONTRACT_B64,"base64"));
+                const trusted=await import("data:text/javascript;base64,"+process.env.PRODUCTION_PATH_HELPER_B64);
+                trusted.bootstrapPreflight(contract);
+              '
+            fi
+            exec /usr/bin/ionice -c3 /usr/bin/nice -n 10 /usr/bin/python3 -I -B -c               'import os,base64; exec(compile(base64.b64decode(os.environ.pop("ROOT_DISK_SCRIPT_B64"),validate=True),"production-root-disk.py","exec"))'
+      - name: Extract only the redacted evidence
+        if: always() && steps.host.outputs.stdout != ''
+        env:
+          PROJECTION: ${{ steps.host.outputs.stdout }}
+        run: |
+          python3 -I -B - <<'PY'
+          import json, os
+          from pathlib import Path
+          marker = "PHOENIX_ROOT_DISK_EVIDENCE="
+          lines = [json.loads(line[len(marker):]) for line in os.environ["PROJECTION"].splitlines() if line.startswith(marker)]
+          assert lines
+          Path(os.environ["RUNNER_TEMP"], "phoenix-root-disk.json").write_text(json.dumps(lines, indent=2) + "\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.host.outputs.stdout != ''
+        with:
+          name: phoenix-root-disk-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/phoenix-root-disk.json
+          if-no-files-found: error
