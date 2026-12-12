@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout } from 'node:timers/promises';
 
@@ -42,7 +42,9 @@ export function validateScope(record, scope) {
 
 export function validateControl(state, scope, pins) {
   const protectedIds = scope.protected.map(pin => pin.imageId).sort();
-  requireCheck(state.mutationLock === 'HELD' && state.inFlightMarkers.length === 0 &&
+  // FD9 retains the lock after the acquiring flock process exits. Some
+  // kernels then omit its PID from /proc/locks while fdinfo still proves it.
+  requireCheck(['HELD', 'FREE_AT_SAMPLE'].includes(state.mutationLock) && state.inFlightMarkers.length === 0 &&
     state.unreadableRecords === 0 && isDeepStrictEqual([...state.protectedImages].sort(), protectedIds) &&
     state.activeRecordSha256 === scope.activeRecordSha256 &&
     isDeepStrictEqual(state.activeImages, scope.activeImages), 'PRODUCTION_CONTROL_CHANGED');
@@ -149,7 +151,13 @@ export async function run({ trusted, collectImageRetention, contract, record, sc
   const ids = candidates.map(pin => pin.imageId);
   const lock = path.join(contract.stateDirectory, 'mutation.lock');
   requireCheck(['preview', 'execute'].includes(mode), 'INVALID_CLEANUP_OPERATION');
-  const verifyLock = () => trusted.assertWorkflowFd9Lock(lock, process.pid);
+  const verifyLock = () => {
+    trusted.assertWorkflowFd9Lock(lock, process.pid);
+    const contender = spawnSync('/usr/bin/flock', ['-n', '-E', '24', lock, '/usr/bin/true'], {
+      stdio: 'ignore', timeout: 2000,
+    });
+    requireCheck(contender.status === 24, 'PRODUCTION_LOCK_NOT_EXCLUSIVE');
+  };
   const control = () => {
     verifyLock();
     for (const marker of ['maintenance-current.json', 'cutover-pending.json']) {
@@ -159,7 +167,8 @@ export async function run({ trusted, collectImageRetention, contract, record, sc
     const state = collectImageRetention(ids, contract, trusted);
     validateControl(state, scope, candidates);
     verifyLock();
-    return { lock: 'EXCLUSIVE_OWNED', inFlight: state.inFlightMarkers, protectedImages: state.protectedImages,
+    return { lock: 'EXCLUSIVE_OWNED', lockTableSample: state.mutationLock,
+      inFlight: state.inFlightMarkers, protectedImages: state.protectedImages,
       activeRecordSha256: state.activeRecordSha256, controlRecords: state.scannedRecords };
   };
   const baseline = { disk: disk(), health: health(scope), mainImageIds: imageIds() };

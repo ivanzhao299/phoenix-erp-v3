@@ -32,8 +32,9 @@ test('the reviewed case binds eight retired IDs and ten preserved IDs', () => {
 
 test('rejects busy transition markers, changed protection, and altered historical receipts', () => {
   validateControl(currentControl(), scope, record.images);
+  validateControl({...currentControl(), mutationLock: 'FREE_AT_SAMPLE'}, scope, record.images);
   for (const alter of [
-    state => { state.mutationLock = 'FREE_AT_SAMPLE'; },
+    state => { state.mutationLock = 'CHANGED_DURING_PROBE'; },
     state => { state.inFlightMarkers.push('transaction.json'); },
     state => { state.protectedImages.pop(); },
     state => { state.candidates[0].references[0].record = 'recovery-today.json'; },
