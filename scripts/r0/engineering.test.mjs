@@ -158,3 +158,17 @@ test('reject mutable images, external DB targets and mismatched revisions before
     assert.doesNotMatch(result.stdout, /Evidence/);
   }
 });
+
+test('pilot packages the frozen workspace graph without a second dependency resolution', () => {
+  const script = read('scripts/r0/image.sh');
+  assert.doesNotMatch(script, /\bpnpm --filter [^\n]+\bdeploy\b/);
+  assert.match(script, /cp package\.json pnpm-lock\.yaml pnpm-workspace\.yaml/);
+  for (const app of ['api', 'web']) assert.ok(script.includes('cp apps/' + app + '/package.json '));
+  assert.match(script, /pnpm --filter phoenix-erp-v3-nest install --frozen-lockfile --offline --prod --ignore-scripts/);
+  assert.match(script, /--virtual-store-dir=apps\/api\/node_modules\/\.pnpm/);
+  assert.ok(script.includes('--config.hoist-workspace-packages=false'));
+  assert.ok(script.includes('cmp pnpm-lock.yaml "$dir/deps/pnpm-lock.yaml"'));
+  assert.ok(script.includes('mv "$dir/deps/apps/api/node_modules" "$dir/context/node_modules"'));
+  const verified = script.indexOf('PILOT_LOCKED_RUNTIME=PASS');
+  assert.ok(verified > 0 && verified < script.indexOf('docker build --network=none'));
+});
