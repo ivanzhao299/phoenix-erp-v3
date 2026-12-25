@@ -357,7 +357,7 @@ test('API-only body checks main before each mutation boundary and does not initi
     assert.match(workflow.slice(index - 80, index), /assert_target_main\s*$/);
   }
   assert.doesNotMatch(workflow, /static-overrides|deploy-fast-css/);
-  assert.match(workflow, /if \[ "\$BUILD_WEB" = "true" \]; then\s*# Verify the running image/);
+  assert.match(workflow, /if \[ "\$BUILD_WEB" = "true" \]; then\s*bash scripts\/ops\/verify-web-css\.sh/);
 });
 test('drain and proof precede body; only independently verified success can open', async () => {
   const f = fixture();

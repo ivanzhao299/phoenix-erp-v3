@@ -16,9 +16,12 @@ test('CSS uses the verified Web route, with no independent deployment or host ov
   const nginx = read('nginx/erp.eggslao.com.conf');
   assert.doesNotMatch(nginx, /static-overrides/);
   assert.match(nginx, /X-RDS-Source\s+"web-image"/);
+  assert.match(source, /bash scripts\/ops\/verify-web-css\.sh/);
+  const smoke = read('scripts/ops/verify-web-css.sh');
   for (const fragment of ['X-RDS-Source:', 'web-image', 'sha256sum "apps/web/public/$css"',
-    '127.0.0.1:3000/$css', 'https://erp.eggslao.com/$css', 'HOLD_NGINX_RECOVERY_REQUIRED'])
-    assert.ok(source.includes(fragment), fragment);
+    '127.0.0.1:3000/$css', 'https://erp.eggslao.com/$css'])
+    assert.ok(smoke.includes(fragment), fragment);
+  assert.ok(source.includes('HOLD_NGINX_RECOVERY_REQUIRED'));
 });
 
 test('legacy release requires protected main, approved revision and successful build, never a skipped resume', () => {
@@ -49,10 +52,37 @@ test('archived store and office runner are separate, protected manual targets', 
   const command = store.jobs.execute.steps.find(s => s.with?.script).with.script;
   assert.equal(command.match(/docker compose exec/g)?.length, 1);
   assert.match(command, /default_transaction_read_only=on/);
-  assert.equal(office.jobs.deploy.environment, 'smart-park-204');
+  assert.equal(office.jobs.deploy.environment, undefined);
+  assert.doesNotMatch(JSON.stringify(office.jobs), /ssh|secrets\.|sudo|git clone/i);
+  assert.match(office.jobs.deploy.steps[0].run, /SMART_PARK_HOLD[\s\S]*exit 1/);
   assert.match(office.jobs.deploy.if, /inputs\.enable_auto_release != true/);
   for (const doc of [store, office, { jobs }])
     for (const job of Object.values(doc.jobs))
       for (const step of job.steps || [])
         if (step.uses && !step.uses.startsWith('./')) assert.match(step.uses, /@[a-f0-9]{40}$/);
+});
+
+test('each legacy target binds its own build digest before candidate registration', () => {
+  const deploy = jobs.deploy.steps.find(step => step.name === 'Deploy via SSH');
+  const build = jobs['build-push'];
+  for (const target of ['api', 'web']) {
+    const key = 'VERIFIED_' + target.toUpperCase() + '_DIGEST';
+    assert.ok(build.outputs[target + '_digest'].includes('steps.evidence.outputs.' + target + '_digest'));
+    assert.ok(deploy.env[key].includes('needs.build-push.outputs.' + target + '_digest'));
+    assert.ok(deploy.with.envs.split(',').includes(key));
+    const start = deploy.with.script.indexOf('docker compose pull ' + target);
+    const end = deploy.with.script.indexOf('production_state candidate ' + target, start);
+    assert.ok(start > 0 && end > start);
+    const verified = deploy.with.script.slice(start, end);
+    assert.ok(verified.includes('"$' + key + '" =~ ^sha256:[0-9a-f]{64}$'));
+    assert.ok(verified.includes('.RepoDigests') && verified.includes('@$' + key));
+  }
+});
+
+test('the disposable owner proof is read only and never takes over a previous run', () => {
+  const step = jobs.test.steps.find(s => s.run?.includes('issue381_fixture_owner'));
+  assert.match(step.run, /PGHOST" == 127\.0\.0\.1/);
+  assert.match(step.run, /CREATE DATABASE issue381_fixture/);
+  assert.match(step.run, /CREATE VIEW issue381_fixture_owner/);
+  assert.doesNotMatch(step.run, /TRUNCATE|IF NOT EXISTS|UPDATE |INSERT INTO /);
 });

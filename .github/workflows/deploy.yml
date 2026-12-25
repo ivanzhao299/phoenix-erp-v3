@@ -519,9 +519,10 @@ jobs:
         run: |
           set -euo pipefail
           export PGHOST="$DB_HOST" PGPORT="$DB_PORT" PGUSER="$DB_USER" PGPASSWORD="$DB_PASSWORD" PGDATABASE="$DB_NAME"
-          psql -tAc "SELECT 1 FROM pg_database WHERE datname='issue381_fixture'" | grep -q 1 \
-            || psql -c "CREATE DATABASE issue381_fixture"
-          psql -d issue381_fixture -c "CREATE TABLE IF NOT EXISTS issue381_fixture_owner(owner_key text); TRUNCATE issue381_fixture_owner; INSERT INTO issue381_fixture_owner VALUES ('$ISSUE381_FIXTURE_OWNER')"
+          # One owner per fresh local service. Never truncate or take over an existing fixture.
+          [[ "$PGHOST" == 127.0.0.1 && "$ISSUE381_FIXTURE_OWNER" =~ ^[0-9]+-[0-9]+$ ]]
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE issue381_fixture'
+          psql -X -v ON_ERROR_STOP=1 -d issue381_fixture -c "CREATE VIEW issue381_fixture_owner AS SELECT '$ISSUE381_FIXTURE_OWNER'::text AS owner_key"
           cd apps/api
           ISSUE381_PG_URL="postgresql://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/issue381_fixture" \
             ./node_modules/.bin/jest --runInBand --runTestsByPath \
@@ -619,6 +620,9 @@ jobs:
   build-push:
     name: Build & Push ${{ matrix.target }}
     needs: [detect-changes, test]
+    outputs:
+      api_digest: ${{ steps.evidence.outputs.api_digest }}
+      web_digest: ${{ steps.evidence.outputs.web_digest }}
     if: |
       success() &&
       !inputs.modern_schema_resume_owner &&
@@ -703,14 +707,20 @@ jobs:
           cache-to:   type=gha,scope=${{ matrix.target }},mode=max
 
       - name: Verify published API/Web OCI revision contract
+        id: evidence
         if: steps.skip.outputs.skip != 'true'
         env:
           PUBLISHED_IMAGE: ${{ env.IMAGE_PREFIX }}/${{ matrix.target }}@${{ steps.build.outputs.digest }}
           EXPECTED_REVISION: ${{ github.sha }}
+          TARGET: ${{ matrix.target }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ && "$PUBLISHED_IMAGE" == *"@$DIGEST" ]]
           docker pull "$PUBLISHED_IMAGE" >/dev/null
           ACTUAL_REVISION="$(docker image inspect "$PUBLISHED_IMAGE" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
           test "$ACTUAL_REVISION" = "$EXPECTED_REVISION"
+          echo "${TARGET}_digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "OCI_REVISION_CONTRACT=PASS"
 
   # ════════════════════════════════════════════════════════════════════════
@@ -821,6 +831,8 @@ jobs:
           RUN_MIG:     ${{ needs.detect-changes.outputs.run_mig }}
           HELD_FOLLOW_UP: ${{ inputs.held_follow_up || '' }}
           MODERN_SCHEMA_WEB_SELECTION: ${{ startsWith(inputs.modern_schema_resume_owner, 'web1123-') && inputs.modern_schema_resume_owner || '' }}
+          VERIFIED_API_DIGEST: ${{ needs.build-push.outputs.api_digest }}
+          VERIFIED_WEB_DIGEST: ${{ needs.build-push.outputs.web_digest }}
           NGINX_CONF:  ${{ steps.nginx.outputs.conf }}
           DEPLOY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           DEPLOY_RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -850,7 +862,7 @@ jobs:
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           port: 22
           command_timeout: 35m
-          envs: APPROVED_CONFIG_FLOOR_SHA,APPROVED_PREVIOUS_FLOOR_SHA,HELD_FOLLOW_UP,MODERN_SCHEMA_WEB_SELECTION,SKU_SOURCE_EFFECTIVE_DATE,SKU_SOURCE_PLAN_SHA256,APPROVE_PRODUCTION,MAINTENANCE_RELEASE_INPUT,MAINTENANCE_RELEASE_ARTIFACT_ID,MAINTENANCE_RELEASE_ARTIFACT_DIGEST,DEPLOY_MODE,BUILD_WEB,BUILD_API,RUN_MIG,NGINX_CONF,DEPLOY_RUN_ID,DEPLOY_RUN_ATTEMPT,TARGET_SHA,PRESERVE_ARTIFACTS,ROTATE_CHANJET_CREDENTIALS,ONE_TIME_CONFIG_FLOOR_TRANSITION,GHCR_LOGIN_TOKEN,GHCR_LOGIN_USER,CHANJET_APP_KEY,CHANJET_APP_SECRET,CHANJET_ORG_ID,CHANJET_CERT,CHANJET_MSG_SECRET,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
+          envs: APPROVED_CONFIG_FLOOR_SHA,APPROVED_PREVIOUS_FLOOR_SHA,VERIFIED_API_DIGEST,VERIFIED_WEB_DIGEST,HELD_FOLLOW_UP,MODERN_SCHEMA_WEB_SELECTION,SKU_SOURCE_EFFECTIVE_DATE,SKU_SOURCE_PLAN_SHA256,APPROVE_PRODUCTION,MAINTENANCE_RELEASE_INPUT,MAINTENANCE_RELEASE_ARTIFACT_ID,MAINTENANCE_RELEASE_ARTIFACT_DIGEST,DEPLOY_MODE,BUILD_WEB,BUILD_API,RUN_MIG,NGINX_CONF,DEPLOY_RUN_ID,DEPLOY_RUN_ATTEMPT,TARGET_SHA,PRESERVE_ARTIFACTS,ROTATE_CHANJET_CREDENTIALS,ONE_TIME_CONFIG_FLOOR_TRANSITION,GHCR_LOGIN_TOKEN,GHCR_LOGIN_USER,CHANJET_APP_KEY,CHANJET_APP_SECRET,CHANJET_ORG_ID,CHANJET_CERT,CHANJET_MSG_SECRET,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
           script: |
             set -Eeuo pipefail
             umask 077
@@ -1077,13 +1089,15 @@ jobs:
               else
                 export API_IMAGE="ghcr.io/ivanzhao299/phoenix-erp-v3/api:sha-${TARGET_SHA}"
                 docker compose pull api
+                [[ "$VERIFIED_API_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+                docker image inspect "$API_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -Fx "${API_IMAGE%:*}@$VERIFIED_API_DIGEST" >/dev/null
               fi
               production_state candidate api "$API_IMAGE"
               if [ "${MODERN_SCHEMA_BODY_SUPERVISED:-false}" != true ]; then
                 CANDIDATE_LEDGER_INVENTORY="$(mktemp)"
                 trap 'rm -f "$CANDIDATE_LEDGER_INVENTORY"' EXIT
                 CANDIDATE_TYPEORM_JSON="$(bash scripts/ci/candidate-typeorm-inventory.sh "$API_IMAGE")"
-                node -e 'const fs=require("fs"); const canonicalLegacy=fs.readdirSync("apps/api/migrations").filter(n=>/^2026.*\\.sql$/.test(n)).sort(); const retiredTypeorm=JSON.parse(fs.readFileSync("scripts/ci/retired-typeorm-migrations.json","utf8")); fs.writeFileSync(process.argv[1], JSON.stringify({canonicalTypeorm:JSON.parse(process.argv[2]),canonicalLegacy,retiredTypeorm}));' "$CANDIDATE_LEDGER_INVENTORY" "$CANDIDATE_TYPEORM_JSON"
+                node scripts/ops/write-candidate-ledger.mjs "$CANDIDATE_LEDGER_INVENTORY" "$CANDIDATE_TYPEORM_JSON"
               fi
             fi
             if [ -n "${SKU_SOURCE_EFFECTIVE_DATE:-}" ]; then
@@ -1099,6 +1113,8 @@ jobs:
             if [ "$BUILD_WEB" = "true" ]; then
               export WEB_IMAGE="ghcr.io/ivanzhao299/phoenix-erp-v3/web:sha-${TARGET_SHA}"
               docker compose pull web
+              [[ "$VERIFIED_WEB_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+              docker image inspect "$WEB_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -Fx "${WEB_IMAGE%:*}@$VERIFIED_WEB_DIGEST" >/dev/null
               production_state candidate web "$WEB_IMAGE"
             fi
 
@@ -1214,14 +1230,7 @@ jobs:
             production_api_readiness
             curl -fsSL --max-time 20 http://127.0.0.1:3000/ -o /dev/null
             if [ "$BUILD_WEB" = "true" ]; then
-              # Verify the running image and the active Nginx route. Old host overrides must fail closed.
-              css=runtime-design-system.css
-              curl -fsS --max-time 20 --resolve erp.eggslao.com:443:127.0.0.1 -D "$STATE_DIR/run-${DEPLOY_RUN_ID}/css.headers" -o /dev/null "https://erp.eggslao.com/$css"
-              tr -d '\r' < "$STATE_DIR/run-${DEPLOY_RUN_ID}/css.headers" | grep -Eix 'X-RDS-Source:[[:space:]]*web-image[[:space:]]*'
-              expected=$(sha256sum "apps/web/public/$css" | cut -d' ' -f1)
-              test -n "$expected"
-              test "$(curl -fsS --max-time 20 "http://127.0.0.1:3000/$css" | sha256sum | cut -d' ' -f1)" = "$expected"
-              test "$(curl -fsS --max-time 20 --resolve erp.eggslao.com:443:127.0.0.1 "https://erp.eggslao.com/$css" | sha256sum | cut -d' ' -f1)" = "$expected"
+              bash scripts/ops/verify-web-css.sh
             fi
             export PRODUCTION_READINESS_VERIFIED=true
             export PRODUCTION_WEB_HTTP_VERIFIED=true
