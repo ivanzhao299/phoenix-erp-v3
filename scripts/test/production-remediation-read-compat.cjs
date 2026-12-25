@@ -38,13 +38,13 @@ async function check() {
     const trace = new TraceabilityService(db);
     for (const {grade,qty} of gradeTotals) {
       const batch = 'ASSURANCE-'+grade;
-      const historical = await trace.traceByBatch(batch,['FIXTURE-C']);
+      const historical = await trace.traceByBatch(batch,['FIXTURE-C'],scope);
       assert.equal(historical.found,true);
       assert.equal(historical.production.provenanceStatus,'UNVERIFIED_LEGACY');
       assert.equal(historical.inventory.grade,grade);
       assert.equal(Number(historical.inventory.qty),qty);
       assert.deepEqual(historical.inventory.ledger.map(row=>[row.ref_no,Number(row.qty_change)]),[[batch,qty]]);
-      assert.equal((await trace.traceByBatch(batch,['OTHER-C'])).found,false);
+      assert.equal((await trace.traceByBatch(batch,['OTHER-C'],scope)).found,false);
     }
     const [stock] = await db.query(`SELECT
       (SELECT count(*)::int FROM production_cutover_scopes WHERE state<>'DRAFT') AS scopes,
