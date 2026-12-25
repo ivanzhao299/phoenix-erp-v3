@@ -101,7 +101,7 @@ describe('product → SKU management rendered behavior', () => {
     expect(host.textContent).toContain('全部状态共 27 个 SKU/销售规格'); expect(host.textContent).toContain('已生效 25 · 已冻结 1 · 已归档 1');
     expect(host.querySelectorAll('li a')).toHaveLength(10); expect(host.textContent).toContain('此处展示前 10 条');
     expect(host.querySelector('a[href="/master-data/product-skus?product_code=P1"]')).not.toBeNull();
-    expect(host.querySelector('a[href="/master-data/product-skus?product_code=P1&sku_code=SKU-0"]')).not.toBeNull();
+    expect(Array.from(host.querySelectorAll('a'), a => a.getAttribute('href'))).toContain('/master-data/product-skus?product_code=P1&sku_code=SKU-0');
     expect(calls().some(path => path.includes('/product-master/skus?'))).toBe(false);
   });
   it('product-only V does not query or disclose SKU details; C and V control separate links', async () => {

@@ -6,6 +6,11 @@ on:
     paths:
       - 'apps/api/**'
       - 'apps/web/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'package.json'
+      - 'scripts/db-migrate.sh'
+      - 'scripts/bridge-schema-migrations-to-typeorm.sh'
       - 'scripts/ops/**'
       - 'scripts/test/**'
       - '.github/workflows/production-remediation-acceptance.yml'
@@ -14,6 +19,11 @@ on:
     paths:
       - 'apps/api/**'
       - 'apps/web/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'package.json'
+      - 'scripts/db-migrate.sh'
+      - 'scripts/bridge-schema-migrations-to-typeorm.sh'
       - 'scripts/ops/**'
       - 'scripts/test/**'
       - '.github/workflows/production-remediation-acceptance.yml'
@@ -40,11 +50,11 @@ jobs:
       NEXT_TELEMETRY_DISABLED: '1'
       CUTOVER_FIXTURE_CONTAINER: phoenix-cutover-remediation-ci
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 9
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 20
           cache: pnpm
@@ -53,7 +63,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker run -d --name "$CUTOVER_FIXTURE_CONTAINER" --label phoenix.fixture=temp-reversal \
+          node scripts/ci/pull-fixture-image.mjs postgres:18.6
+          docker run --pull=never -d --name "$CUTOVER_FIXTURE_CONTAINER" --label phoenix.fixture=temp-reversal \
             -p 127.0.0.1::5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18.6 >/dev/null
           for ((i=0; i<60; i++)); do
             if docker exec "$CUTOVER_FIXTURE_CONTAINER" pg_isready -U postgres -h 127.0.0.1; then break; fi
@@ -128,7 +139,7 @@ jobs:
         run: |
           pnpm --filter web exec playwright install --with-deps chromium
           OFFICIAL_INVENTORY_PG_URL="$HTTP_FIXTURE_URL" bash scripts/test/production-remediation-browser-fixture.sh "$RUNNER_TEMP/production-acceptance"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: production-acceptance-${{ matrix.suite }}-${{ github.sha }}-${{ github.run_attempt }}
@@ -141,26 +152,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
-      - name: Identify releases carrying the three production-management extensions
+      - name: Identify schema, compatibility and dependency changes
         id: scope
         env:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           # A manual candidate rehearsal always starts from the deployed predecessor.
           before="${BEFORE:-6bb88544275dfef591cb96c0078f73e88496433b}"
-          if git diff --quiet "$before" HEAD -- 'apps/api/src/database/migrations/1795400*.ts' 'scripts/ops/production-modern-schema-*.mjs'; then
+          git rev-parse --verify "$before^{commit}" >/dev/null
+          if git diff --quiet "$before" HEAD -- 'apps/api/src/database/migrations/' \
+              'scripts/ops/production-modern-schema-*.mjs' 'scripts/test/production-remediation-*' \
+              'pnpm-lock.yaml' 'pnpm-workspace.yaml' 'package.json' 'apps/api/package.json' 'apps/web/package.json' \
+              'apps/api/Dockerfile' 'scripts/db-migrate.sh' 'scripts/bridge-schema-migrations-to-typeorm.sh' \
+              '.github/workflows/production-remediation-acceptance.yml'; then
             echo 'required=false' >> "$GITHUB_OUTPUT"
           else
+            status=$?
+            [[ $status == 1 ]] || exit "$status"
             echo 'required=true' >> "$GITHUB_OUTPUT"
           fi
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         if: steps.scope.outputs.required == 'true'
         with:
           version: 9
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         if: steps.scope.outputs.required == 'true'
         with:
           node-version: 20
@@ -184,10 +202,10 @@ jobs:
             --iidfile "$RUNNER_TEMP/production-api-image.id" .
           image=$(cat "$RUNNER_TEMP/production-api-image.id")
           node scripts/test/production-remediation-image-compat.mjs "$sha" "$image"
-          docker pull postgres:18-alpine
+          node scripts/ci/pull-fixture-image.mjs postgres:18-alpine
           PHOENIX_SUCCESSOR_ACCESS_PG=1 PHOENIX_SUCCESSOR_TEST_SOURCE="$sha" PHOENIX_SUCCESSOR_TEST_API_IMAGE="$image" \
             node --test scripts/ops/production-modern-schema-successor-access.pg.test.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && steps.scope.outputs.required == 'true'
         with:
           name: production-upgrade-${{ github.sha }}-${{ github.run_attempt }}
@@ -198,10 +216,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
       - name: Verify held facts transport, PostgreSQL 16 and 18, and Nginx origin
@@ -209,9 +227,9 @@ jobs:
           PHOENIX_FACTS_PG_FIXTURE: '1'
         run: |
           set -euo pipefail
-          docker pull postgres:16.14-alpine
-          docker pull postgres:18-alpine
-          docker pull nginx:1.28-alpine
+          node scripts/ci/pull-fixture-image.mjs postgres:16.14-alpine
+          node scripts/ci/pull-fixture-image.mjs postgres:18-alpine
+          node scripts/ci/pull-fixture-image.mjs nginx:1.28-alpine
           node --test scripts/ops/production-remediation-{held-facts,handoff}.test.mjs scripts/ops/production-held-follow-up.test.mjs scripts/ops/production-modern-schema-facts-pg.test.mjs scripts/ops/production-modern-schema-{operator-workflow,successor,authority,identity,workflow}.test.mjs
           python3 scripts/ci/production-remediation-edge-hold.test.py
           node --test scripts/ops/production-ui-schema-release.test.mjs
@@ -225,7 +243,7 @@ jobs:
       matrix:
         pg: [16, 18]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
       - name: Detect changes to production UI extension migrations
@@ -239,11 +257,11 @@ jobs:
           else
             echo 'required=true' >> "$GITHUB_OUTPUT"
           fi
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         if: steps.scope.outputs.required == 'true'
         with:
           version: 9
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         if: steps.scope.outputs.required == 'true'
         with:
           node-version: 20
@@ -260,7 +278,7 @@ jobs:
           python3 scripts/test/production-remediation-release-compat.py \
             "${BEFORE:-b80d326812b011966b3d98580ad001e20ac1acb2}" HEAD --postgres-major "$POSTGRES_MAJOR" \
             | tee "$RUNNER_TEMP/production-ui-upgrade.log"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && steps.scope.outputs.required == 'true'
         with:
           name: production-ui-upgrade-pg${{ matrix.pg }}-${{ github.sha }}-${{ github.run_attempt }}

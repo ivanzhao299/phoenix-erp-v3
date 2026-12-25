@@ -1,5 +1,6 @@
 'use client';
 
+import { firstSite, firstSiteTrial } from '@/lib/first-site';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import PageHeader from '@/components/PageHeader';
@@ -20,15 +21,26 @@ import s from './ProductionInboundWorkbench.module.css';
 import RawCollectionReceipts,{RawCollectionSourcePicker,type RawSource} from './RawCollectionReceipts';
 import ProductionStockTrace, {type TraceFilter} from './ProductionStockTrace';
 import InventoryConversions from './InventoryConversions';
+import ProductionCustodyPanel from './ProductionCustodyPanel';
+import TrialHoldCustodyPanel from './TrialHoldCustodyPanel';
 import { productionQueueRange, type ProductionQueueRange } from '@/lib/packaging-queue-navigation';
 
+const formalCustody=firstSite&&!firstSiteTrial&&process.env.NEXT_PUBLIC_FIRST_SITE_CUSTODY==='1';
+const custodyTrial=firstSiteTrial&&process.env.NEXT_PUBLIC_TRIAL_LANE==='phase3';
+const holdCustodyTrial=firstSiteTrial&&process.env.NEXT_PUBLIC_TRIAL_HOLD_CUSTODY==='1'&&
+  (process.env.NEXT_PUBLIC_TRIAL_LANE==='business'||process.env.NEXT_PUBLIC_TRIAL_LANE==='rehearsal');
+const phase2=custodyTrial||firstSiteTrial&&process.env.NEXT_PUBLIC_TRIAL_LANE==='phase2';
+const localTrialTime=(value:string)=>Number.isNaN(Date.parse(value))?'时间待核':new Intl.DateTimeFormat('zh-CN',{
+  timeZone:'Asia/Vientiane',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',
+}).format(new Date(value))+'（老挝）';
+interface Difference {accepted_by?:string;accepted_at?:string;acceptance_reason?:string;handover_id:string;delta:number;reason:string;reviewer:string;returned:string|null;closed_at:string|null;closed_by:string|null;evidence:{evidenceFileId:string}[]|null}
 const endpoint='/v2/inventory/production-inbound-documents';
 const businessDay=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Singapore'}).format(new Date());
 const key=()=>crypto.randomUUID();
 interface Item { id:string;gradeCode:string;specCode:string;quantity:string;dailyLogId:string }
-interface Form { companyCode:string;houseCode:string;siteCode:string;eggDate:string;warehouseCode:string;locationCode:string;intentKey:string;handoverRef:string;replacesId?:string;rawCollectionSourceId?:string;items:Item[];remark:string;evidenceFileIds:string[] }
+interface Form { expectedQuantity?:string;supplementsId?:string;companyCode:string;houseCode:string;siteCode:string;eggDate:string;warehouseCode:string;locationCode:string;intentKey:string;handoverRef:string;replacesId?:string;rawCollectionSourceId?:string;items:Item[];remark:string;evidenceFileIds:string[] }
 interface Source { id:string;dailyLogId:number;gradeCode:string;quantity:number;evidenceFileId:string;shift:string }
-interface Handover { id:string;state:string;version:number;handover_ref:string;content_hash:string;created_by:string;confirmed_by:string|null;confirmed_at?:string;replaces_id:string|null;payload:{sources:Source[];warehouseCode:string;rawCollection?:{sourceBatchId:string;batchCode:string;shiftId:string;sourceSnapshot:{received_qty:string}}} }
+interface Handover { id:string;state:string;version:number;handover_ref:string;content_hash:string;created_by:string;confirmed_by:string|null;confirmed_at?:string;replaces_id:string|null;payload:{expectedQuantity?:number;supplementsId?:string;sources:Source[];warehouseCode:string;rawCollection?:{sourceBatchId:string;batchCode:string;shiftId:string;sourceSnapshot:{received_qty:string}}} }
 interface Allocation { id:string;daily_log_id:string;quantity:number;reversed_quantity:number }
 interface Line { line_no:number;batch_no:string;grade_code:string;quantity:number;current_quantity:string;current_available:string;allocations:Allocation[] }
 interface Document { id:string;document_no:string;state:string;kind:string;version:number;intent_key:string;handover_ref:string;company_code:string;house_code:string;production_date:string;content_hash:string;submit_key:string;created_by:string;original_document_id?:string;expected_posting_date:string;payload:{warehouseCode:string;locationCode:string;remark?:string;evidenceFileIds?:string[];items:Array<{gradeCode:string;specCode:string;quantity:number;allocations?:Array<{dailyLogId:number;quantity:number}>;batchNo?:string;sources?:Array<{dailyLogId:number;quantity:number}>}>};siteCode?:string;receipt?:Record<string,unknown>;lines?:Line[];clearances?:Array<{id:string;signed_by:string;signed_at:string;evidence_file_id:string;current?:boolean}>;administratorRequired?:boolean;originalBatches?:Array<{batch_no:string;unit_cost:string|null;cost_status:string}> }
@@ -92,6 +104,7 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
   const [balanceOutsideScope,setBalanceOutsideScope]=useState(false);const [handovers,setHandovers]=useState<Handover[]>([]);const [documents,setDocuments]=useState<Document[]>([]);
   const [selected,setSelected]=useState<Document|null>(null);const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);
   const [savedIntents,setSavedIntents]=useState<Form[]>([]);
+  const [differences,setDifferences]=useState<Difference[]>([]);
   const [reason,setReason]=useState('');const [proof,setProof]=useState<string[]>([]);const [reverseQty,setReverseQty]=useState<Record<string,string>>({});
   const [periodMonth,setPeriodMonth]=useState(businessDay().slice(0,7));const [period,setPeriod]=useState<Period|null>(null);
   const [periodState,setPeriodState]=useState('');const storageKey=`production-installments:v1:${String(p.user.userId??p.user.id??p.user.username??'')}`;
@@ -118,6 +131,7 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
   const pending=handovers.filter(h=>h.state==='DRAFT'&&h.created_by!==actor);
   function inspect(filter:TraceFilter){setTrace(filter);requestAnimationFrame(()=>document.getElementById('stock-trace')?.scrollIntoView({block:'start'}));}
   const linkedFinance=usePermission('MENU_PROD_FIN_REVIEW');
+  const dailyAccess=usePermission('MENU_FARM_DAILY');
   const patch=(next:Partial<Form>)=>setForm(old=>({...old,...next}));
   const ownership={moduleCode:'PRODUCTION_INBOUND',ownerType:'HOUSE',ownerId:form.houseCode,companyCode:form.companyCode,storeCode:form.siteCode};
   const hasSourceBalances=verified&&Array.isArray(balance?.sourceBalances);
@@ -136,7 +150,23 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
     if(typeof value!=='number'||!Number.isSafeInteger(value)||value<0||source?.productionDate&&source.productionDate!==form.eggDate)return null;
     return value;
   };
-  const availableGrades = new Set(sources.filter(source => (allowance(source) ?? 0) > 0).map(source => source.gradeCode));
+  // A signed physical count may exceed the unposted balance. Keep the original quota for stock documents.
+  const physicalLimit=(source:SourceBalance|undefined)=>{
+    const remaining=allowance(source);
+    return firstSite && !(selected?.state==='DRAFT'&&selected.intent_key===form.intentKey) && remaining!==null && source && Number.isSafeInteger(source.confirmedQty)
+      ? source.confirmedQty : remaining;
+  };
+  const signedQty=new Map<string,number>();
+  if((firstSiteTrial||formalCustody)&&verified){
+    for(const h of handovers){
+      if(h.state!=='CONFIRMED')continue;
+      for(const line of h.payload.sources){
+        const key=sourceKey(line.dailyLogId,line.gradeCode);
+        signedQty.set(key,(signedQty.get(key)??0)+Number(line.quantity));
+      }
+    }
+  }
+  const availableGrades = new Set(sources.filter(source => (physicalLimit(source) ?? 0) > 0).map(source => source.gradeCode));
   const availableLabel=(source:SourceBalance|undefined)=>{
     const value=allowance(source);
     return value===null?t('productionJobs.unknown'):value===0?`0 · ${t('productionJobs.sourceExhausted')}`:`${t('productionJobs.sourceAvailable')} ${value}`;
@@ -149,17 +179,26 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
     if(item.dailyLogId&&item.gradeCode&&Number.isSafeInteger(quantity)&&quantity>0)selectedTotals.set(key,(selectedTotals.get(key)??0)+quantity);
   }
   const sourceOverage=[...selectedTotals].some(([key,quantity])=>quantity>(allowance(bySource.get(key))??0));
-  const canSubmitSources=canWrite&&completeItems&&!sourceOverage;
+  const disputedSource=(firstSiteTrial||formalCustody)&&[...selectedTotals.keys()].some(key=>
+    (signedQty.get(key)??0)>(bySource.get(key)?.confirmedQty??0));
+  const canSubmitSources=canWrite&&completeItems&&!sourceOverage&&!disputedSource;
   const selectedInRange = verified && selected?.company_code === form.companyCode
     && selected.house_code === form.houseCode && selected.production_date === form.eggDate
     && selected.payload.warehouseCode === form.warehouseCode;
   const loadedInbound = selected?.state === 'DRAFT' && selected.kind === 'INBOUND' && selected.intent_key === form.intentKey;
   const administrator=p.role==='ROLE_ADMIN'||p.roles.includes('ROLE_ADMIN');
-  const editingDraft = loadedInbound && p.canEdit;
+  const canRegister=canWrite&&completeItems&&[...selectedTotals].every(([key,n])=>n<=(physicalLimit(bySource.get(key))??0));
+  const canProcess=p.canEdit&&(!firstSiteTrial||p.roles.includes('ROLE_UAT_DELIVER'));
+  const originalParties=handovers.find(h=>h.state==='CONFIRMED'&&h.handover_ref===selected?.handover_ref);
+  const canPost=formalCustody&&selected?.kind==='INBOUND'
+    ? p.canEdit&&p.canApprove&&!!originalParties&&![selected.created_by,originalParties.created_by,originalParties.confirmed_by].includes(actor)
+    : phase2?p.canEdit&&p.roles.includes('ROLE_UAT_SUPERVISOR'):canProcess;
+  const canReceive=p.canEdit&&(!firstSiteTrial||p.roles.includes('ROLE_UAT_RECEIVE'));
+  const editingDraft = loadedInbound && canProcess;
   const creatingDraft = !loadedInbound && p.canCreate;
   const showDraftForm = editingDraft || creatingDraft;
   const unsavedChanges = loadedInbound && draftContent(form) !== draftContent(documentForm(selected, () => ''));
-  const canFreeze = !!selectedInRange && p.canEdit
+  const canFreeze = !!selectedInRange && canPost
     && (selected?.kind === 'INBOUND' ? loadedInbound && canSubmitSources && !!commercial.profile && !unsavedChanges : canWrite);
 
 
@@ -242,13 +281,15 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
       const state=context.firstProductionDate&&form.eggDate<context.firstProductionDate?'ARCHIVED':context.state;
       const withStock=!!form.warehouseCode&&['ACTIVE','SUSPENDED'].includes(state);
       const rawQs=new URLSearchParams({companyCode:form.companyCode,houseCode:form.houseCode,productionDate:form.eggDate,warehouseCode:form.warehouseCode});
-      const [docs,receipts,stockResult,raw]=await Promise.all([
+      const [docs,receipts,stockResult,raw,cases]=await Promise.all([
         request<Document[]>(`${endpoint}?${qs}`),request<Handover[]>(`${endpoint}/handovers?${qs}`),
         withStock?request<Balance>(`${endpoint}/balance?${qs}&warehouseCode=${encodeURIComponent(form.warehouseCode)}&diagnostics=1`,{silent:true})
           .then(stock=>({stock,outside:false})).catch((failure:ApiError)=>({stock:null,outside:failure.businessCode==='PRODUCTION_SCOPE_CLOSED'})):null,
-        withStock?request<RawSource[]>(`/v2/inventory/raw-collection-receipts/sources?${rawQs}`):[],
+        withStock&&!firstSite?request<RawSource[]>(`/v2/inventory/raw-collection-receipts/sources?${rawQs}`):[],
+        phase2&&withStock?request<Difference[]>(`${endpoint}/differences/list?${qs}`):[],
       ]);
       if(turn!==generation.current)return;
+      setDifferences(cases);
       setDocuments(docs.filter(d=>!form.warehouseCode||d.payload.warehouseCode===form.warehouseCode));
       setHandovers(receipts.filter(h=>!form.warehouseCode||h.payload.warehouseCode===form.warehouseCode));
       setBalance(stockResult?.stock??null);setBalanceOutsideScope(!!stockResult?.outside);setRawSources(raw);setScope(state);setSnapshotKey(rangeKey);setRangeStatus('verified');
@@ -331,7 +372,7 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
       item.quantity+=quantity;grouped.set(id,item);
     }return [...grouped.values()];
   };
-  const payload=()=>({...form,siteCode:undefined,replacesId:undefined,rawCollectionSourceId:undefined,items:items()});
+  const payload=()=>({...form,siteCode:undefined,expectedQuantity:undefined,supplementsId:undefined,replacesId:undefined,rawCollectionSourceId:undefined,items:items()});
   function changeRange(next:Partial<Form>) {
     generation.current++;setRangeVersion(n=>n+1);
     setTrace(null);setRangeStatus('idle');setSelected(null);setRecovered(null);setError('');setNotice('');
@@ -344,7 +385,7 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
       warehouseCode:old.warehouseCode,locationCode:old.locationCode,eggDate:old.eggDate,intentKey:key(),...next}));
     history.replaceState(null,'',location.pathname);
   }
-  const newIntent=()=>{setSelected(null);setReverseQty({});setProof([]);patch({intentKey:key(),handoverRef:'',replacesId:undefined,rawCollectionSourceId:undefined,items:[],remark:'',evidenceFileIds:[]});history.replaceState(null,'',location.pathname);};
+  const newIntent=()=>{setSelected(null);setReverseQty({});setProof([]);patch({intentKey:key(),handoverRef:'',replacesId:undefined,expectedQuantity:undefined,supplementsId:undefined,rawCollectionSourceId:undefined,items:[],remark:'',evidenceFileIds:[]});history.replaceState(null,'',location.pathname);};
   const freeze=async(d:Document)=>{
     if (!canFreeze || d.id !== selected?.id) return;
     const confirmed = await showConfirm({
@@ -360,8 +401,8 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
     const submit=submitKeys.current[d.id]??key();submitKeys.current[d.id]=submit;
     sessionStorage.setItem(storageKey,JSON.stringify({form,submitKeys:submitKeys.current,documentId:d.id,version:d.version}));await send(`/${d.id}/ready`,{version:d.version,submitKey:submit});await load(d.id);};
   const updateItem=(id:string,next:Partial<Item>)=>patch({items:form.items.map(i=>i.id===id?{...i,...next}:i)});
-  const preview=async(kind:'handovers'|'documents',id:string,fileId:string)=>{
-    const path=kind==='handovers'?`${endpoint}/handovers/${id}`:`${endpoint}/${id}`;
+  const preview=async(kind:'handovers'|'documents'|'differences',id:string,fileId:string)=>{
+    const path=kind!=='documents'?`${endpoint}/${kind}/${id}`:`${endpoint}/${id}`;
     const messages={blocked:t('productionConversion.allowPreview'),unavailable:t('productionInstallments.proofUnavailable')};
     await previewProtectedAttachment(async()=>{
       const token=sessionStorage.getItem('phoenix_token')||localStorage.getItem('phoenix_token')||'';
@@ -385,15 +426,15 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
     <PageHeader title={t('productionInstallments.title','正式分次生产入库')} subtitle={t('productionInstallments.subtitle','按实际交接逐次入库，保留原单及不可改写的过账回执。')} />
     {queueEntry?.action==='FORMAL_RAW'&&queueEntry.companyCode===form.companyCode&&queueEntry.houseCode===form.houseCode&&queueEntry.eggDate===form.eggDate&&
       <p role="status" className={s.notice}>{t('terminal.queueRawSourceInstruction','请先选择授权的交库仓库并核对原始收蛋来源。')} <strong>{queueEntry.sourceBatchCode}</strong></p>}
-    <div className={s.actions}><Link href={mobile?"/mobile/production-cutovers":"/breeding/production-cutovers"}>{t('productionCutover.title','正式库存切换盘点')}</Link><Link href={mobile?"/mobile/production-reports":"/breeding/daily"}>{t('productionInstallments.daily','产蛋日报')}</Link>{!mobile&&<Link href="/breeding/daily-inbound-ledger">{t('productionInstallments.legacy','历史入库资料')}</Link>}
+    <div className={s.actions}>{!firstSite&&<Link href={mobile?"/mobile/production-cutovers":"/breeding/production-cutovers"}>{t('productionCutover.title','正式库存切换盘点')}</Link>}{(!firstSite||dailyAccess.canView)&&<Link href={mobile?"/mobile/production-reports":"/breeding/daily"}>{t('productionInstallments.daily','产蛋日报')}</Link>}{!mobile&&<Link href="/breeding/daily-inbound-ledger">{firstSite?t('firstSite.ledger','正式入库台账'):t('productionInstallments.legacy','历史入库资料')}</Link>}
       <button disabled={busy} onClick={()=>setRangeVersion(n=>n+1)}>{t('common.refresh','刷新')}</button>{p.canCreate&&<button disabled={busy} onClick={newIntent}>{t('productionInstallments.new','新交接意图')}</button>}</div>
     <nav className={s.actions} aria-label={t('productionJobs.tasks')}>
       <button type="button" aria-pressed={taskView==='overview'} onClick={()=>setTaskView('overview')}>{t('financeReview.all')}</button>
-      {(p.canCreate||p.canEdit)&&<a href="#delivery" aria-current={taskView==='delivery'?'true':undefined} onClick={()=>setTaskView('delivery')}>{t('productionInstallments.thisDelivery')}</a>}
-      {p.canEdit&&<a href="#handover" aria-current={taskView==='handover'?'true':undefined} onClick={()=>{setTaskView('handover');setPendingOnly(true);}}>{t('productionJobs.receive')}</a>}
+      {(p.canCreate||canProcess)&&<a href="#delivery" aria-current={taskView==='delivery'?'true':undefined} onClick={()=>setTaskView('delivery')}>{t('productionInstallments.thisDelivery')}</a>}
+      {canReceive&&<a href="#handover" aria-current={taskView==='handover'?'true':undefined} onClick={()=>{setTaskView('handover');setPendingOnly(true);}}>{t('productionJobs.receive')}</a>}
       <a href="#history" aria-current={taskView==='history'?'true':undefined} onClick={()=>{setTaskView('history');setReviewOnly(false);setRecovered(null);}}>{t('productionInstallments.history')}</a>
       {p.canApprove&&<a href="#history" onClick={()=>{setTaskView('history');setReviewOnly(true);}}>{t('productionJobs.pendingReview')}</a>}
-      {!mobile&&flockAccess.canView&&flockApprove.canApprove&&<Link href={flockReviewPage}>{t('productionJobs.flockReview')}</Link>}
+      {!mobile&&!firstSite&&flockAccess.canView&&flockApprove.canApprove&&<Link href={flockReviewPage}>{t('productionJobs.flockReview')}</Link>}
       {!mobile&&(linkedFinance.canView||linkedFinance.canEdit||finance.canEdit)&&<Link href="/breeding/production-finance-review">{t('productionJobs.finance')}</Link>}
     </nav>
     {draftConflict&&<details className={s.notice}><summary>{t('productionJobs.draftVersionChanged')}</summary>
@@ -413,12 +454,23 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
     {form.houseCode&&form.eggDate&&<SourceProfileBanner houseCode={form.houseCode} {...commercial} />}
     {verified&&scope==='ARCHIVED'&&<p role="status">{t('productionJobs.archived')}</p>}
     {verified&&scope==='FENCED'&&<p role="status">{t('productionJobs.fenced')}</p>}
-    {verified&&scope==='OFF'&&<p role="status" className={s.notice}>{t('productionInstallments.off','该鸡舍尚未启用正式入库。现场盘点及切换确认后才能办理。')}</p>}
+    {verified&&scope==='OFF'&&<p role="status" className={s.notice}>{firstSite?t('firstSite.off','该舍尚未开通，请联系准入专岗核对范围、盘点和双签。'):t('productionInstallments.off','该鸡舍尚未启用正式入库。现场盘点及切换确认后才能办理。')}</p>}
     {verified&&scope==='SUSPENDED'&&<p className={s.notice}>{t('productionInstallments.suspended','该范围暂停新写入，历史回执仍可查看。')}</p>}</section>
     {verified&&form.warehouseCode&&['ACTIVE','SUSPENDED'].includes(scope)&&!balance&&<p role="alert">{t(balanceOutsideScope?'productionJobs.warehouseOutsideScope':'productionJobs.balanceUnavailable')}</p>}
     {verified&&balance?.sourceStatus==='NO_REPORT'&&<p role="status">{t('productionJobs.notReported')}</p>}
     {verified&&balance?.sourceStatus==='ZERO_PRODUCTION'&&<p role="status">{t('productionJobs.zeroProduction')}</p>}
     {verified&&balance?.sourceStatus==='REVIEW_REQUIRED'&&<p role="status">{t('productionJobs.sourceEvidenceReview')}</p>}
+    {firstSite&&verified&&<p className={s.notice}>{t('firstSite.received','签收按实收登记，不增加库存。累计实收超出日报时暂停过账并核查差异，不能少记实收。')}</p>}
+    {custodyTrial&&verified&&<p className={s.muted}>主管核定超收数量，原交蛋员签认实际接回，收货员凭证确认。部分退交须以原编号重签剩余数量。已过账的原单不得走退交。</p>}
+    {phase2&&!custodyTrial&&verified&&<p className={s.muted}>分批到货时按实收签认。确认短收后，由主管登记待补交。错交且未入库的整笔超收，经主管批准后由原收货员附凭证退交。漏报、部分退交或已过账纠错须保留原单，提交业务负责人另行复核，不得重报或手工调账。</p>}
+    {(firstSiteTrial||formalCustody)&&verified&&sources.map(source=>{
+      const key=sourceKey(source.dailyLogId,source.gradeCode);
+      const signed=signedQty.get(key)??0;
+      if(signed<=source.confirmedQty)return null;
+      return <p key={key} role="alert" className={s.notice}>
+        {gradeName(source.gradeCode)} · 日报 #{source.dailyLogId} 为 {source.confirmedQty} 枚，已签收 {signed} 枚，超出 {signed-source.confirmedQty} 枚。请保留原交接，暂停该来源制单并核对差异。
+      </p>;
+    })}
     {verified&&balance&&<section className={s.card}><h2>{t('productionInstallments.balance','当日产蛋、正式净入与当前库存')}</h2><p className={s.muted}>{t('productionJobs.stockHint')}</p>
       <div className={s.scroll}><table className={s.table}><thead><tr>{['grade','reported','received','remaining'].map(n=><th key={n}>{t(`productionInstallments.${n}`)}</th>)}{p.canCreate&&<th>{t('productionInstallments.quantity')}</th>}<th>{t('productionJobs.attributable')}</th><th>{t('productionJobs.warehouseQty')}</th><th>{t('productionJobs.mixed')}</th></tr></thead>
       <tbody>{Array.from(new Set([...Object.keys(balance.grades),...Object.keys(balance.stockByGrade??{})])).map(grade=>{const n=balance.grades[grade]??{reported:0,posted:0,remaining:0};return <tr key={grade}><td>{balance.stockBasisVersion===2?<button onClick={()=>inspect({view:'source',gradeCode:grade})}>{gradeName(grade)}</button>:gradeName(grade)}</td><td>{n.reported}</td><td>{n.posted}</td><td>{n.remaining}</td>{p.canCreate&&<td>{form.items.filter(i=>i.gradeCode===grade).reduce((total,i)=>total+(Number(i.quantity)||0),0)}</td>}<td>{balance.stockByGrade?.[grade]?.attributableQty??t('productionJobs.unknown')}</td><td>{balance.stockByGrade?.[grade]?.warehouseQty??'—'}</td><td>{balance.stockByGrade?.[grade]?.mixedBatchCount??'—'}</td></tr>;})}</tbody></table></div>
@@ -441,7 +493,7 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
     {verified&&trace&&<ProductionStockTrace key={rangeKey+JSON.stringify(trace)} query={new URLSearchParams({companyCode:form.companyCode,houseCode:form.houseCode,eggDate:form.eggDate,warehouseCode:form.warehouseCode}).toString()} filter={trace} onFilter={setTrace} onDocument={id=>void run(async()=>{await load(id);},false)}/>}
     <section id="delivery" className={s.card} hidden={taskView!=='overview'&&taskView!=='delivery'}>{p.canCreate&&form.items.length>0&&verified&&!documents.some(d=>d.intent_key===form.intentKey)&&<p role="status">{t('productionJobs.localDraft')}</p>}<h2>{editingDraft?t('productionInstallments.loadDraft','载入草稿编辑'):creatingDraft?t('productionInstallments.thisDelivery','本次实际交接'):t('productionInstallments.recoverHandover')}</h2><div className={s.grid}>
       <label className={s.field}>{t('productionInstallments.handoverRef','实物交接编号')}<input value={form.handoverRef} maxLength={100} readOnly={loadedInbound} onChange={e=>patch({handoverRef:e.target.value})}/></label>
-      {creatingDraft&&<RawCollectionSourcePicker sources={verified?rawSources:[]} value={form.rawCollectionSourceId??''} disabled={busy||!canWrite||!p.canCreate} onChange={v=>patch({rawCollectionSourceId:v||undefined})}/>}
+      {!firstSite&&creatingDraft&&<RawCollectionSourcePicker sources={verified?rawSources:[]} value={form.rawCollectionSourceId??''} disabled={busy||!canWrite||!p.canCreate} onChange={v=>patch({rawCollectionSourceId:v||undefined})}/>}
       {canWrite&&showDraftForm&&<label className={s.field}>{t('common.remark','备注')}<input value={form.remark} maxLength={1000} onChange={e=>patch({remark:e.target.value})}/></label>}</div>
       {showDraftForm&&<>
       {form.replacesId&&<p>{t('productionInstallments.replaces','重新签认的原交接')}：{form.replacesId}</p>}
@@ -451,11 +503,11 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
         <label className={s.field}>{t('productionInstallments.source','实际日报来源')}
           <select aria-label={t('productionInstallments.source','实际日报来源')} value={i.dailyLogId} disabled={busy||!canWrite||!i.gradeCode} onChange={e=>{
             const value=e.target.value;
-            if(!value||(allowance(bySource.get(sourceKey(value,i.gradeCode)))??0)>0)updateItem(i.id,{dailyLogId:value});
+            if(!value||(physicalLimit(bySource.get(sourceKey(value,i.gradeCode)))??0)>0)updateItem(i.id,{dailyLogId:value});
           }}>
             <option value="">{t('common.select','请选择')}</option>
-            {sources.filter(source=>source.gradeCode===i.gradeCode).sort((a,b)=>Number((allowance(b)??0)>0)-Number((allowance(a)??0)>0)).map(source=>
-              <option key={source.dailyLogId} value={source.dailyLogId} disabled={(allowance(source)??0)===0}>
+            {sources.filter(source=>source.gradeCode===i.gradeCode).sort((a,b)=>Number((physicalLimit(b)??0)>0)-Number((physicalLimit(a)??0)>0)).map(source=>
+              <option key={source.dailyLogId} value={source.dailyLogId} disabled={(physicalLimit(source)??0)===0}>
                 {source.productionDate??form.eggDate} · {shifts[source.shift]??source.shift} · #{source.dailyLogId}{source.flockNo ? ` · ${source.flockNo}` : ''} · {availableLabel(source)}
               </option>)}
             {i.dailyLogId&&!bySource.has(sourceKey(i.dailyLogId,i.gradeCode))&&<option value={i.dailyLogId} disabled>#{i.dailyLogId} · {t('productionJobs.unknown')}</option>}
@@ -464,33 +516,83 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
         <label className={s.field}>{t('productionInstallments.quantity','本次枚数')}<input type="number" min="1" step="1" disabled={busy||!canWrite} value={i.quantity} onChange={e=>updateItem(i.id,{quantity:e.target.value})}/></label>
         <button onClick={()=>patch({items:form.items.filter(row=>row.id!==i.id)})} disabled={busy}>{t('productionCutover.remove','移除')}</button>
       </div>)}
-      <div className={s.actions}><button disabled={busy||!canWrite||!showDraftForm||!sources.some(source=>(allowance(source)??0)>0)} onClick={()=>patch({items:[...form.items,{id:key(),gradeCode:'',specCode:'LOOSE',quantity:'',dailyLogId:''}]})}>{t('productionInstallments.addLine','增加档位或规格')}</button></div>
-      {hasSourceBalances&&sourceOverage&&<p role="status" className={s.notice}>{t('productionJobs.sourceOverage')}</p>}
+      <div className={s.actions}><button disabled={busy||!canWrite||!showDraftForm||!sources.some(source=>(physicalLimit(source)??0)>0)} onClick={()=>patch({items:[...form.items,{id:key(),gradeCode:'',specCode:'LOOSE',quantity:'',dailyLogId:''}]})}>{t('productionInstallments.addLine','增加档位或规格')}</button></div>
+      {formalCustody&&creatingDraft&&!form.supplementsId&&!form.replacesId&&!form.rawCollectionSourceId&&
+        <label className={s.field}>首笔短收应交枚数（正常分批留空）
+          <input type="number" min="1" step="1" disabled={busy||!canWrite} value={form.expectedQuantity??''}
+            onChange={e=>patch({expectedQuantity:e.target.value})}/></label>}
+      {formalCustody&&form.supplementsId&&<p>补交关联原单 {handovers.find(row=>row.id===form.supplementsId)?.handover_ref??form.supplementsId}</p>}
+      {hasSourceBalances&&sourceOverage&&<p role="status" className={s.notice}>{firstSite&&canRegister?t('firstSite.overage','本次实交超过剩余可入库量，只能登记并签收实物。请停止制单，交场长和仓管查明差异。'):t('productionJobs.sourceOverage')}</p>}
       {form.houseCode&&<AttachmentUploader value={form.evidenceFileIds} onChange={v=>patch({evidenceFileIds:v})} ownership={ownership} readOnly={busy||!canWrite||!showDraftForm} label={t('productionInstallments.physicalProof','实物交接原证据（班次、档位、数量）')}/>}
       <div className={s.actions}>
-        {creatingDraft&&<><button disabled={busy||!canSubmitSources} onClick={()=>run(async()=>{
-          if(!canSubmitSources)return;
+        {creatingDraft&&<><button disabled={busy||!canRegister} onClick={()=>run(async()=>{
+          if(!canRegister)return;
           if(!form.evidenceFileIds.length)throw new Error(t('productionInstallments.proofRequired','请上传实际交接依据。'));
           const segments:Record<string,{dailyLogId:number;gradeCode:string;quantity:number;evidenceFileId:string}>={};for(const i of items()){
             for(const a of i.allocations){const id=`${a.dailyLogId}:${i.gradeCode}`;const row=segments[id]??={dailyLogId:a.dailyLogId,gradeCode:i.gradeCode,quantity:0,evidenceFileId:form.evidenceFileIds[0]};row.quantity+=a.quantity;}}
-          await send('/handovers',{companyCode:form.companyCode,houseCode:form.houseCode,eggDate:form.eggDate,warehouseCode:form.warehouseCode,handoverRef:form.handoverRef,replacesId:form.replacesId,rawCollectionSourceId:form.rawCollectionSourceId,segments:Object.values(segments)});
+          await send('/handovers',{expectedQuantity:formalCustody&&form.expectedQuantity?Number(form.expectedQuantity):undefined,
+            supplementsId:formalCustody?form.supplementsId:undefined,companyCode:form.companyCode,houseCode:form.houseCode,eggDate:form.eggDate,warehouseCode:form.warehouseCode,handoverRef:form.handoverRef,replacesId:form.replacesId,rawCollectionSourceId:form.rawCollectionSourceId,segments:Object.values(segments)});
           setNotice(t('productionInstallments.receiverNeeded','交接已登记，请由另一名实际接收人核对分段并签认。'));})}>{t('productionInstallments.registerPhysical','登记实物交接')}</button>
         <button disabled={busy||!canSubmitSources||!p.canCreate||!!form.rawCollectionSourceId} onClick={()=>run(async()=>{if(!canSubmitSources)return;const d=await send<Document>('',payload());await load(d.id);})}>{t('productionInstallments.saveDraft','保存或找回本意图草稿')}</button></>}
-        {editingDraft&&<button disabled={busy||!canSubmitSources||!p.canEdit} onClick={()=>run(async()=>{
+        {editingDraft&&<button disabled={busy||!canSubmitSources||!canProcess} onClick={()=>run(async()=>{
           if(!canSubmitSources)return;
           if(form.intentKey!==selected.intent_key)throw new Error(t('productionInstallments.loadDraftFirst','请先载入此草稿。'));await saveExistingDraft(selected);})}>{t('productionInstallments.saveChanges','保存草稿修改')}</button>}
       </div><p className={s.muted}>{t('productionInstallments.intentHint','刷新后保留原意图。改变交接身份请新建意图；未确认结果前先找回原单。')}</p></>}
     </section>
-    <section id="handover" className={s.card} hidden={taskView!=='overview'&&taskView!=='handover'}><h2>{t('productionInstallments.physicalHistory','实物交接签认')}</h2>{p.canEdit&&<label><input type="checkbox" checked={pendingOnly} onChange={e=>setPendingOnly(e.target.checked)}/> {t('productionJobs.receive')}</label>}{verified&&!(pendingOnly?pending:handovers).length&&<p>{t('productionJobs.empty')}</p>}{verified&&[...(pendingOnly?pending:handovers)].sort((a,b)=>Number(b.state==='DRAFT'&&b.created_by!==actor)-Number(a.state==='DRAFT'&&a.created_by!==actor)).map(h=><article key={h.id} className={s.card}>
+    <section id="handover" className={s.card} hidden={taskView!=='overview'&&taskView!=='handover'}><h2>{t('productionInstallments.physicalHistory','实物交接签认')}</h2>{canReceive&&<label><input type="checkbox" checked={pendingOnly} onChange={e=>setPendingOnly(e.target.checked)}/> {t('productionJobs.receive')}</label>}{verified&&!(pendingOnly?pending:handovers).length&&<p>{t('productionJobs.empty')}</p>}{verified&&[...(pendingOnly?pending:handovers)].sort((a,b)=>Number(b.state==='DRAFT'&&b.created_by!==actor)-Number(a.state==='DRAFT'&&a.created_by!==actor)).map(h=><article key={h.id} className={s.card}>
       {h.payload.rawCollection&&<p>{t('productionRaw.source','原始采集原行（包装路径）')}：{h.payload.rawCollection.batchCode} · #{h.payload.rawCollection.shiftId} · {h.payload.rawCollection.sourceSnapshot.received_qty}</p>}
-      <p>{form.houseCode} · {form.eggDate} · {h.payload.warehouseCode}</p><strong className={s.wide}>{h.handover_ref} · {handoverStates[h.state]??h.state}</strong><p>{t('productionInstallments.parties','登记人 / 接收人')}：{h.created_by} / {h.confirmed_by??'—'} {h.confirmed_at??''}</p>
+      <p>{form.houseCode} · {form.eggDate} · {h.payload.warehouseCode}</p><strong className={s.wide}>{h.handover_ref} · {handoverStates[h.state]??h.state}</strong><p>{t('productionInstallments.parties','登记人 / 接收人')}：{h.created_by} / {h.confirmed_by??'—'} {phase2&&h.confirmed_at?<span className={s.trialTime}>{localTrialTime(h.confirmed_at)}</span>:h.confirmed_at??''}</p>
       <p>{Object.entries(h.payload.sources.reduce<Record<string,number>>((totals,row)=>({...totals,[row.gradeCode]:(totals[row.gradeCode]??0)+Number(row.quantity)}),{})).map(([grade,qty])=>gradeName(grade)+' '+qty).join(' · ')}</p>
-      {h.payload.sources.map(a=><p key={a.id}>{shifts[a.shift]??a.shift} #{a.dailyLogId} · {gradeName(a.gradeCode)} · {a.quantity} <button onClick={()=>run(()=>preview('handovers',h.id,a.evidenceFileId))}>{t('productionInstallments.proof','查看原证据')}</button></p>)}
-      <div className={s.actions}>{h.state==='DRAFT'&&h.created_by!==actor&&p.canEdit&&<button disabled={busy||!canWrite||!p.canEdit} onClick={()=>run(async()=>{await send(`/handovers/${h.id}/confirm`,{version:h.version,contentHash:h.content_hash});})}>{t('productionInstallments.receive','核对并实名签收')}</button>}
-      {h.state!=='CANCELLED'&&(p.canEdit||p.canApprove||p.canCreate)&&<button disabled={busy||!canWrite} onClick={()=>run(async()=>{await send(`/handovers/${h.id}/cancel`,{version:h.version,reason,evidenceFileIds:proof});})}>{t('productionInstallments.cancelPhysical','按差异依据废止未过账交接')}</button>}
-      {h.state==='CANCELLED'&&<button disabled={busy||!canWrite||!p.canCreate} onClick={()=>{newIntent();patch({handoverRef:h.handover_ref,replacesId:h.id});}}>{t('productionInstallments.resign','据原交接重新签认')}</button>}</div></article>)}</section>
-    {verified&&['ACTIVE','SUSPENDED'].includes(scope)&&<RawCollectionReceipts key={'raw'+rangeKey} company={form.companyCode} house={form.houseCode} date={form.eggDate} warehouse={form.warehouseCode} active={canWrite} busy={busy} handovers={handovers} run={run}/>}
-    {verified&&form.warehouseCode&&['ACTIVE','SUSPENDED'].includes(scope)&&<InventoryConversions key={'conversion'+rangeKey} company={form.companyCode} initialWarehouse={form.warehouseCode} active={canWrite}/>}
+      {h.payload.sources.map(a=><p key={a.id}>{shifts[a.shift]??a.shift} #{a.dailyLogId} · {gradeName(a.gradeCode)} · {a.quantity} <button disabled={busy} onClick={()=>run(()=>preview('handovers',h.id,a.evidenceFileId),false)}>{t('productionInstallments.proof','查看原证据')}</button></p>)}
+      {formalCustody&&h.payload.supplementsId&&<p>补交原单 {handovers.find(row=>row.id===h.payload.supplementsId)?.handover_ref??h.payload.supplementsId}</p>}
+      {formalCustody&&h.payload.expectedQuantity&&h.state!=='CANCELLED'&&(()=>{
+        const line=h.payload.sources[0];
+        const supplements=handovers.filter(row=>row.payload.supplementsId===h.id&&row.state!=='CANCELLED');
+        const pending=supplements.some(row=>row.state==='DRAFT');
+        const remaining=h.payload.expectedQuantity-line.quantity-supplements.filter(row=>row.state==='CONFIRMED').reduce((sum,row)=>sum+row.payload.sources[0].quantity,0);
+        return <p>应交 {h.payload.expectedQuantity} 枚 · 首笔实收 {line.quantity} 枚 · {h.state==='DRAFT'?'待核对':remaining===0?'实收已补齐，库存以过账为准':`待补交 ${remaining} 枚`}
+          {h.state==='CONFIRMED'&&remaining>0&&!pending&&canWrite&&p.canCreate&&
+            <button type="button" disabled={busy} onClick={()=>{
+              newIntent();patch({supplementsId:h.id,items:[{id:key(),gradeCode:line.gradeCode,specCode:'',dailyLogId:String(line.dailyLogId),quantity:''}]});
+              setTaskView('overview');requestAnimationFrame(()=>document.getElementById('delivery')?.scrollIntoView());
+            }}>登记实际补交</button>}</p>;
+      })()}
+      {formalCustody&&['CONFIRMED','CANCELLED'].includes(h.state)&&!h.payload.rawCollection&&<ProductionCustodyPanel
+        h={h} actor={actor} canEdit={p.canEdit} canCreate={p.canCreate} canApprove={p.canApprove} ownership={ownership}
+        disabled={busy||rangeStatus!=='verified'||!['ACTIVE','SUSPENDED'].includes(scope)}
+        canStart={canWrite&&!documents.some(d=>d.kind==='INBOUND'&&d.state!=='CANCELLED'&&d.handover_ref===h.handover_ref)}
+        prepare={canWrite&&actor===h.created_by&&!handovers.some(row=>row.replaces_id===h.id)?parts=>{
+          newIntent();patch({handoverRef:h.handover_ref,replacesId:h.id,items:parts.map(row=>({
+            id:key(),gradeCode:row.gradeCode,specCode:'',dailyLogId:String(row.dailyLogId),quantity:String(row.retainedQty),
+          }))});
+          setTaskView('overview');requestAnimationFrame(()=>document.getElementById('delivery')?.scrollIntoView());
+        }:undefined}
+        preview={file=>run(()=>preview('handovers',h.id,file),false)} refresh={refresh}/>}
+      {holdCustodyTrial&&h.state==='CONFIRMED'&&<TrialHoldCustodyPanel handoverId={h.id} handoverRef={h.handover_ref} actor={actor} maker={h.created_by}
+        canStart={canReceive} canAccept={canProcess} disabled={busy||!canWrite}/>}
+      {phase2&&h.state!=='DRAFT'&&<TrialDifferencePanel h={h} cases={differences} handovers={handovers} documents={documents}
+        dual={custodyTrial} prepare={quantity=>{
+          newIntent();
+          const line=h.payload.sources[0];
+          patch({handoverRef:h.handover_ref,replacesId:h.id,items:[{id:key(),gradeCode:line.gradeCode,
+            specCode:'',dailyLogId:String(line.dailyLogId),quantity:String(quantity)}]});
+          setTaskView('overview');
+          requestAnimationFrame(()=>document.getElementById('delivery')?.scrollIntoView());
+        }}
+        bySource={bySource} signedQty={signedQty} actor={actor} ownership={ownership} canPost={canPost} canReceive={canReceive}
+        disabled={busy||!canWrite} preview={file=>run(()=>preview('differences',h.id,file),false)}
+        submit={(action,delta,reason,files,done)=>run(async()=>{
+          await send(`/differences/${h.id}/${action}`,{day:form.eggDate,delta,reason,evidenceFileIds:files});
+          done();
+        })}/>}
+      <div className={s.actions}>{h.state==='DRAFT'&&h.created_by!==actor&&canReceive&&<button disabled={busy||!canWrite||!canReceive} onClick={()=>run(async()=>{await send(`/handovers/${h.id}/confirm`,{version:h.version,contentHash:h.content_hash});})}>{t('productionInstallments.receive','核对并实名签收')}</button>}
+      {!firstSiteTrial&&h.state!=='CANCELLED'&&!(formalCustody&&h.state==='CONFIRMED'&&h.payload.sources.some(line=>{
+        const k=sourceKey(line.dailyLogId,line.gradeCode);
+        return (signedQty.get(k)??0)>(bySource.get(k)?.confirmedQty??0);
+      }))&&(canProcess||p.canApprove||p.canCreate)&&<button disabled={busy||!canWrite} onClick={()=>run(async()=>{await send(`/handovers/${h.id}/cancel`,{version:h.version,reason,evidenceFileIds:proof});})}>{t('productionInstallments.cancelPhysical','按差异依据废止未过账交接')}</button>}
+      {!firstSiteTrial&&h.state==='CANCELLED'&&<button disabled={busy||!canWrite||!p.canCreate} onClick={()=>{newIntent();patch({handoverRef:h.handover_ref,replacesId:h.id});}}>{t('productionInstallments.resign','据原交接重新签认')}</button>}</div></article>)}</section>
+    {!firstSite&&verified&&['ACTIVE','SUSPENDED'].includes(scope)&&<RawCollectionReceipts key={'raw'+rangeKey} company={form.companyCode} house={form.houseCode} date={form.eggDate} warehouse={form.warehouseCode} active={canWrite} busy={busy} handovers={handovers} run={run}/>}
+    {!firstSite&&verified&&form.warehouseCode&&['ACTIVE','SUSPENDED'].includes(scope)&&<InventoryConversions key={'conversion'+rangeKey} company={form.companyCode} initialWarehouse={form.warehouseCode} active={canWrite}/>}
     <section id="history" className={s.card} hidden={taskView!=='overview'&&taskView!=='history'}><h2>{t('productionInstallments.history','分次入库及冲销历史')}</h2>
       <form className={s.grid} onSubmit={event=>{
         event.preventDefault();
@@ -520,23 +622,23 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
       {selected.administratorRequired&&<p role="alert">{t('financeReview.adminRequired')}</p>}<p>{selected.payload.remark??''}</p>{selected.kind==='REVERSAL'&&<p>{t('productionInstallments.reason','实物差异或期间变更依据')}：{String((selected.payload as unknown as {reason?:string}).reason??'')}</p>}
       <div className={s.scroll}><table className={s.table}><thead><tr><th>{t('productionInstallments.grade','档位')}</th><th>{t('productionInstallments.spec','规格')}</th><th>{t('productionInstallments.quantity','本次枚数')}</th><th>{t('productionInstallments.source','实际日报来源')}</th></tr></thead>
         <tbody>{selected.payload.items.map((i,n)=><tr key={n}><td>{gradeName(i.gradeCode)}</td><td>{i.specCode}</td><td>{i.quantity}</td><td>{(i.sources??i.allocations??[]).map(a=>`#${a.dailyLogId}: ${a.quantity}`).join(' / ')}</td></tr>)}</tbody></table></div>
-      <div className={s.actions}>{selected.payload.evidenceFileIds?.map(file=><button key={file} disabled={busy} onClick={()=>run(()=>preview('documents',selected.id,file))}>{t('productionInstallments.proof','查看原证据')}</button>)}</div>
+      <div className={s.actions}>{selected.payload.evidenceFileIds?.map(file=><button key={file} disabled={busy} onClick={()=>run(()=>preview('documents',selected.id,file),false)}>{t('productionInstallments.proof','查看原证据')}</button>)}</div>
       <div className={s.actions}>
-        {selected.state==='DRAFT'&&selected.kind==='INBOUND'&&p.canEdit&&<button disabled={busy||!p.canEdit} onClick={()=>{setTaskView('delivery');patch({companyCode:selected.company_code,houseCode:selected.house_code,eggDate:selected.production_date,warehouseCode:selected.payload.warehouseCode,locationCode:selected.payload.locationCode,intentKey:selected.intent_key,handoverRef:selected.handover_ref,remark:selected.payload.remark??'',evidenceFileIds:selected.payload.evidenceFileIds??[],items:selected.payload.items.flatMap(i=>(i.allocations??[{dailyLogId:0,quantity:i.quantity}]).map(a=>({id:key(),gradeCode:i.gradeCode,specCode:i.specCode,quantity:String(a.quantity),dailyLogId:a.dailyLogId?String(a.dailyLogId):''})))});requestAnimationFrame(()=>document.getElementById('delivery')?.scrollIntoView());}}>{t('productionInstallments.loadDraft','载入草稿编辑')}</button>}
+        {selected.state==='DRAFT'&&selected.kind==='INBOUND'&&canProcess&&<button disabled={busy||!canProcess} onClick={()=>{setTaskView('delivery');patch({companyCode:selected.company_code,houseCode:selected.house_code,eggDate:selected.production_date,warehouseCode:selected.payload.warehouseCode,locationCode:selected.payload.locationCode,intentKey:selected.intent_key,handoverRef:selected.handover_ref,remark:selected.payload.remark??'',evidenceFileIds:selected.payload.evidenceFileIds??[],items:selected.payload.items.flatMap(i=>(i.allocations??[{dailyLogId:0,quantity:i.quantity}]).map(a=>({id:key(),gradeCode:i.gradeCode,specCode:i.specCode,quantity:String(a.quantity),dailyLogId:a.dailyLogId?String(a.dailyLogId):''})))});requestAnimationFrame(()=>document.getElementById('delivery')?.scrollIntoView());}}>{t('productionInstallments.loadDraft','载入草稿编辑')}</button>}
         {unsavedChanges&&<p role="status" className={s.notice}>{t('productionInstallments.saveBeforeFreeze','先保存修改，再按原单明细核对并冻结。')}</p>}
-        {selected.state==='DRAFT'&&<button disabled={busy||!canFreeze} onClick={()=>run(()=>freeze(selected))}>{t('productionInstallments.ready','核对并冻结本单')}</button>}
-        {(selected.state==='READY'&&selected.kind==='INBOUND'||selected.state==='APPROVED'||selected.state==='POSTED')&&<button disabled={busy||selected.state!=='POSTED'&&(!selectedInRange||!canWrite||!p.canEdit||!!selected.administratorRequired)} onClick={()=>run(async()=>{await send(`/${selected.id}/post`,{submitKey:selected.submit_key,contentHash:selected.content_hash});await load(selected.id);})}>{selected.state==='POSTED'?t('productionInstallments.receipt','找回原过账回执'):t('productionInstallments.post','过账本单')}</button>}
-        {['READY','APPROVED'].includes(selected.state)&&selected.expected_posting_date<businessDay()&&p.canEdit&&p.canCreate&&<button disabled={busy||!selectedInRange||!canWrite||!!selected.administratorRequired&&!administrator} onClick={()=>run(async()=>{
+        {(!firstSiteTrial||canPost)&&selected.state==='DRAFT'&&<button disabled={busy||!canFreeze} onClick={()=>run(()=>freeze(selected))}>{t('productionInstallments.ready','核对并冻结本单')}</button>}
+        {(!firstSiteTrial||canPost||selected.state==='POSTED')&&(selected.state==='READY'&&selected.kind==='INBOUND'||selected.state==='APPROVED'||selected.state==='POSTED')&&<button disabled={busy||selected.state!=='POSTED'&&(!selectedInRange||!canWrite||!canPost||!!selected.administratorRequired)} onClick={()=>run(async()=>{await send(`/${selected.id}/post`,{submitKey:selected.submit_key,contentHash:selected.content_hash});await load(selected.id);})}>{selected.state==='POSTED'?t('productionInstallments.receipt','找回原过账回执'):t('productionInstallments.post','过账本单')}</button>}
+        {['READY','APPROVED'].includes(selected.state)&&selected.expected_posting_date<businessDay()&&canProcess&&p.canCreate&&<button disabled={busy||!selectedInRange||!canWrite||!!selected.administratorRequired&&!administrator} onClick={()=>run(async()=>{
           const idKey=`${storageKey}:reissue:${selected.id}`;const intent=sessionStorage.getItem(idKey)??key();sessionStorage.setItem(idKey,intent);
           const next=await send<{documentId:string}>(`/${selected.id}/reissue`,{version:selected.version,intentKey:intent});await load(next.documentId);
         })}>{t('productionJobs.reissue')}</button>}
-        {['DRAFT','READY','APPROVED'].includes(selected.state)&&p.canEdit&&<button disabled={busy||!selectedInRange||!canWrite||!!selected.administratorRequired&&!administrator} onClick={()=>run(async()=>{await send(`/${selected.id}/cancel`,{version:selected.version});await load(selected.id);})}>{t('productionInstallments.cancelDocument','取消未过账单')}</button>}
+        {['DRAFT','READY','APPROVED'].includes(selected.state)&&canProcess&&<button disabled={busy||!selectedInRange||!canWrite||!!selected.administratorRequired&&!administrator} onClick={()=>run(async()=>{await send(`/${selected.id}/cancel`,{version:selected.version});await load(selected.id);})}>{t('productionInstallments.cancelDocument','取消未过账单')}</button>}
       </div>
       {selected.receipt&&<div className={s.notice} role="status">{t('productionInstallments.postedReceipt','原过账回执')} · {t('productionInstallments.quantity','本次枚数')} {String(selected.receipt.totalInbound??selected.receipt.totalReversed??'—')} · {t('productionInstallments.postingDate','记账日期')} {String(selected.receipt.postingDate??'—')}</div>}
       {selected.lines?.map(l=><div key={l.line_no} className={s.notice}><strong>{gradeName(l.grade_code)} · {balance?.stockBasisVersion===2?<button onClick={()=>inspect({view:'warehouse',batchNo:l.batch_no})}>{l.batch_no}</button>:l.batch_no}</strong><p>{t('productionInstallments.original','原单数量')} {l.quantity} · {t('productionInstallments.current','当前实存')} {l.current_quantity} · {t('productionInstallments.available','当前可用')} {l.current_available}</p>
-        {selected.kind==='INBOUND'&&selected.state==='POSTED'&&p.canCreate&&l.allocations.map(a=><label key={a.id} className={s.field}>{t('productionInstallments.reverseSegment','原来源分段冲销')} #{a.daily_log_id} · {t('productionInstallments.reversible','原分段尚未冲销')} {a.quantity-a.reversed_quantity}
+        {!firstSiteTrial&&selected.kind==='INBOUND'&&selected.state==='POSTED'&&p.canCreate&&l.allocations.map(a=><label key={a.id} className={s.field}>{t('productionInstallments.reverseSegment','原来源分段冲销')} #{a.daily_log_id} · {t('productionInstallments.reversible','原分段尚未冲销')} {a.quantity-a.reversed_quantity}
           <input type="number" min="0" max={a.quantity-a.reversed_quantity} step="1" disabled={!selectedInRange||!canWrite||!p.canCreate} value={reverseQty[a.id]??''} onChange={e=>setReverseQty(old=>({...old,[a.id]:e.target.value}))}/></label>)}</div>)}
-      {selected.kind==='INBOUND'&&selected.state==='POSTED'&&p.canCreate&&<div className={s.actions}><button disabled={busy||!selectedInRange||!canWrite||!p.canCreate} onClick={()=>run(async()=>{
+      {!firstSiteTrial&&selected.kind==='INBOUND'&&selected.state==='POSTED'&&p.canCreate&&<div className={s.actions}><button disabled={busy||!selectedInRange||!canWrite||!p.canCreate} onClick={()=>run(async()=>{
         const storage=`${storageKey}:reversal:${selected.id}`;const prior=sessionStorage.getItem(storage);
         let intent=prior??key();if(prior){const existing=await request<Document[]>(`${endpoint}/recover?${new URLSearchParams({companyCode:selected.company_code,intentKey:prior})}`);
           if(existing[0]&&!['POSTED','CANCELLED'].includes(existing[0].state)){await load(existing[0].id);return;}
@@ -545,15 +647,61 @@ function ActorWorkbench({actor,mobile}:{actor:string;mobile:boolean}) {
         const segments=Object.entries(reverseQty).filter(([,n])=>Number(n)>0).map(([allocationId,n])=>({allocationId,quantity:Number(n)}));
         const d=await send<Document>(`/${selected.id}/reversals`,{intentKey:intent,reason,segments,evidenceFileIds:proof});await load(d.id);})}>{t('productionInstallments.createReversal','依原来源建立冲销草稿')}</button></div>}
       {!mobile&&selected.kind==='REVERSAL'&&selected.state==='READY'&&(linkedFinance.canView||linkedFinance.canEdit||finance.canEdit)&&<Link href="/breeding/production-finance-review">{t('productionJobs.finance')}</Link>}
-      {selected.kind==='REVERSAL'&&selected.state==='READY'&&p.canApprove&&<div className={s.actions}>{selected.clearances?.filter(c=>c.current!==false&&c.signed_by!==actor).map(c=><div key={c.id}><button disabled={busy} onClick={()=>run(()=>preview('documents',selected.id,c.evidence_file_id))}>{t('productionInstallments.financeProof','查看此财务签认原据')}</button><button disabled={busy||!selectedInRange||!canWrite||selected.created_by===actor} onClick={()=>run(async()=>{await send(`/${selected.id}/approve`,{version:selected.version,contentHash:selected.content_hash,financialClearanceId:c.id});await load(selected.id);})}>{t('productionInstallments.approve','审核此摘要及财务回执')} · {c.signed_by}</button></div>)}</div>}
+      {selected.kind==='REVERSAL'&&selected.state==='READY'&&p.canApprove&&<div className={s.actions}>{selected.clearances?.filter(c=>c.current!==false&&c.signed_by!==actor).map(c=><div key={c.id}><button disabled={busy} onClick={()=>run(()=>preview('documents',selected.id,c.evidence_file_id),false)}>{t('productionInstallments.financeProof','查看此财务签认原据')}</button><button disabled={busy||!selectedInRange||!canWrite||selected.created_by===actor} onClick={()=>run(async()=>{await send(`/${selected.id}/approve`,{version:selected.version,contentHash:selected.content_hash,financialClearanceId:c.id});await load(selected.id);})}>{t('productionInstallments.approve','审核此摘要及财务回执')} · {c.signed_by}</button></div>)}</div>}
     </section>}
-    {verified&&(p.canEdit||p.canCreate||p.canApprove||finance.canEdit)&&<section className={s.card}><h2>{t('productionInstallments.difference','差异、冲销与期间证据')}</h2><label className={s.field}>{t('productionInstallments.reason','实物差异或期间变更依据')}<textarea maxLength={1000} value={reason} onChange={e=>setReason(e.target.value)}/></label>
-      {form.houseCode&&<AttachmentUploader ownership={ownership} value={proof} onChange={setProof} readOnly={busy||!p.canCreate&&!p.canEdit&&!finance.canEdit} label={t('productionInstallments.differenceProof','上传本人取得的差异 / 财务依据')}/>}
+    {verified&&(canProcess||p.canCreate||p.canApprove||finance.canEdit)&&<section className={s.card}><h2>{t('productionInstallments.difference','差异、冲销与期间证据')}</h2><label className={s.field}>{t('productionInstallments.reason','实物差异或期间变更依据')}<textarea maxLength={1000} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+      {form.houseCode&&<AttachmentUploader ownership={ownership} value={proof} onChange={setProof} readOnly={busy||!p.canCreate&&!canProcess&&!finance.canEdit} label={t('productionInstallments.differenceProof','上传本人取得的差异 / 财务依据')}/>}
       {finance.canEdit&&<div className={s.card}><h3>{t('productionInstallments.period','财务记账期间')}</h3><div className={s.grid}>
         <label className={s.field}>{t('productionInstallments.month','期间月份')}<input type="month" value={periodMonth} onChange={e=>setPeriodMonth(e.target.value)}/></label>
-        <label className={s.field}>{t('productionInstallments.periodState','设置期间状态')}<DictSelect dictType="PRODUCTION_POSTING_PERIOD_STATE" value={periodState} onChange={setPeriodState}/></label>
+        {firstSite ? <p>期间只读 · {period?.state??'—'}，请由财务岗在独立受控实例办理变更</p> : <label className={s.field}>{t('productionInstallments.periodState','设置期间状态')}<DictSelect dictType="PRODUCTION_POSTING_PERIOD_STATE" value={periodState} onChange={setPeriodState}/></label>}
         <p>{t('productionInstallments.periodVersion','当前期间版本')}：{period?.version??'—'}</p></div><p className={s.muted}>{t('productionInstallments.periodHint','冲销须核对原记账月和本次记账月。期间重新开放需要财务审批权，原审批后期间版本变化须重新核对。')}</p>
-        <button disabled={busy||!period||!form.houseCode||!periodState||!proof.length} onClick={()=>run(async()=>{await send('/posting-period',{companyCode:form.companyCode,houseCode:form.houseCode,periodMonth,state:periodState,expectedVersion:period?.version,evidenceFileId:proof[0],reason});setPeriod(await request<Period>(`${endpoint}/posting-period?${new URLSearchParams({companyCode:form.companyCode,periodMonth})}`));})}>{t('productionInstallments.signPeriod','实名确认期间状态')}</button></div>}
+        {!firstSite&&<button disabled={busy||!period||!form.houseCode||!periodState||!proof.length} onClick={()=>run(async()=>{await send('/posting-period',{companyCode:form.companyCode,houseCode:form.houseCode,periodMonth,state:periodState,expectedVersion:period?.version,evidenceFileId:proof[0],reason});setPeriod(await request<Period>(`${endpoint}/posting-period?${new URLSearchParams({companyCode:form.companyCode,periodMonth})}`));})}>{t('productionInstallments.signPeriod','实名确认期间状态')}</button>}</div>}
     </section>}
   </main>;
+}
+
+export function TrialDifferencePanel({h,cases,handovers,documents,bySource,signedQty,actor,ownership,canPost,canReceive,disabled,preview,submit,dual=false,prepare}:{
+  dual?:boolean;prepare?:(quantity:number)=>void;
+  h:Handover;cases:Difference[];handovers:Handover[];documents:Document[];bySource:Map<string,SourceBalance>;
+  signedQty:Map<string,number>;actor:string;ownership:React.ComponentProps<typeof AttachmentUploader>['ownership'];
+  canPost:boolean;canReceive:boolean;disabled:boolean;preview:(file:string)=>void;
+  submit:(action:'open'|'return'|'close'|'accept',delta:number,reason:string,files:string[],done:()=>void)=>void;
+}){
+  const [reason,setReason]=useState('');
+  const [files,setFiles]=useState<string[]>([]);
+  if(h.payload.sources.length!==1)return <p>多来源交接须逐项核对，暂不支持整单退交。</p>;
+  const line=h.payload.sources[0];
+  const k=`${line.dailyLogId}:${line.gradeCode}`,source=bySource.get(k);
+  if(!source)return null;
+  const gap=(signedQty.get(k)??0)-source.confirmedQty;
+  const item=cases.find(c=>c.handover_id===h.id);
+  const delta=item?.delta??gap;
+  const active=cases.some(c=>!c.closed_at&&handovers.some(other=>other.id===c.handover_id&&
+    other.payload.sources.some(a=>a.dailyLogId===line.dailyLogId&&a.gradeCode===line.gradeCode)));
+  const next=canPost&&!active&&!item&&h.state==='CONFIRMED'&&gap!==0&&
+    (gap<0||(dual?gap<=line.quantity:gap===line.quantity)&&!documents.some(d=>d.handover_ref===h.handover_ref&&d.state!=='CANCELLED'));
+  const accepting=dual&&item&&delta>0&&!item.accepted_by&&!item.returned&&h.created_by===actor;
+  const remainder=line.quantity-delta;
+  const returning=(!dual||!!item?.accepted_by)&&canReceive&&item&&delta>0&&!item.returned&&h.confirmed_by===actor;
+  if(!item&&!next)return null;
+  const save=(action:'open'|'return'|'close'|'accept')=>submit(action,delta,reason.trim(),files,()=>{setReason('');setFiles([]);});
+  return <div className={s.trialDecision} data-difference={h.id}>
+    <strong>{delta>0?'超收':'待补交'} {Math.abs(delta)} 枚 · {item?.closed_at?'已结案':item?.returned?'已退交，待复核':item?'待处置':'待核对'}</strong>
+    {item&&<p>主管复核 {item.reviewer} · {item.reason}</p>}
+    {dual&&item&&delta>0&&<p>原签收 {line.quantity} 枚 · 退交 {delta} 枚 · 保留 {remainder} 枚</p>}
+    {dual&&item&&delta>0&&(item.accepted_by?<p>接回人 {item.accepted_by} · {item.acceptance_reason}
+      {item.accepted_at&&<span className={s.trialTime}>{localTrialTime(item.accepted_at)}</span>}</p>:<p>待原交蛋员实际接回后签认</p>)}
+    {dual&&item?.returned&&remainder>0&&!item.closed_at&&h.created_by===actor&&!handovers.some(x=>x.replaces_id===h.id)&&
+      <button disabled={disabled} onClick={()=>prepare?.(remainder)}>按原编号重签余量</button>}
+    {item?.returned&&<p>退交记录 · {item.returned}</p>}
+    {item?.closed_at&&<p>结案人 {item.closed_by} <span className={s.trialTime}>{localTrialTime(item.closed_at)}</span></p>}
+    {item?.evidence?.map(e=><button key={e.evidenceFileId} disabled={disabled} onClick={()=>preview(e.evidenceFileId)}>查看退交凭证</button>)}
+    {(next||returning||accepting)&&<><label className={s.field}>{accepting?'接回清点记录':returning?'退交接收人及依据':'核查原因'}
+      <input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+      {returning&&<AttachmentUploader ownership={ownership} value={files} onChange={setFiles} readOnly={disabled} label="退交凭证（限一份）"/>}
+      <button disabled={disabled||!reason.trim()||!!returning&&files.length!==1}
+        onClick={()=>save(accepting?'accept':returning?'return':'open')}>{accepting?'本人已接回并签认':returning?'确认已退交':delta>0?(delta<line.quantity?'批准部分退交':'批准整笔退交'):'登记待补交'}</button></>}
+    {canPost&&item&&!item.closed_at&&<button disabled={disabled||gap!==0||source.remaining!==0||delta>0&&!item.returned}
+      onClick={()=>save('close')}>复核结案</button>}
+  </div>;
 }

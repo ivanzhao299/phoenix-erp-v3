@@ -38,8 +38,8 @@ LABEL org.opencontainers.image.title="Phoenix ERP V3 API"
 LABEL org.opencontainers.image.description="NestJS backend for Phoenix ERP V3"
 LABEL org.opencontainers.image.source="https://github.com/ivanzhao299/phoenix-erp"
 
-# 装健康检查需要的 curl + tini（PID1）+ su-exec（entrypoint 降权用）
-RUN apk add --no-cache curl tini su-exec
+# 装健康检查需要的 curl 与 tini（PID1）
+RUN apk add --no-cache curl tini
 
 WORKDIR /app
 
@@ -54,7 +54,7 @@ COPY --from=builder /app-deploy/package.json  ./package.json
 RUN addgroup -S phoenix && adduser -S phoenix -G phoenix \
     && mkdir -p /app/uploads/contracts \
     && chown -R phoenix:phoenix /app
-# 注意：不设 USER——以 root 启动 entrypoint 先修卷属主（存量 root 卷的关键），再 su-exec 降权到 phoenix。
+USER phoenix
 
 ENV NODE_ENV=production
 ENV PORT=3100
@@ -64,8 +64,6 @@ EXPOSE 3100
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD curl -fsS http://127.0.0.1:3100/api/health || exit 1
 
-# G133：以 root 跑 entrypoint——修复命名卷 phoenix_uploads 的属主（存量卷是 root 所有，
-#   非 root 容器写 /app/uploads/contracts 会 EACCES 致上传 500），再用 su-exec 降权到 phoenix 跑 node。
-#   tini 仍是 PID1（正确处理信号 + 收割僵尸）。CMD 通过 "$@" 传入，保持可覆盖。
-ENTRYPOINT ["/sbin/tini", "--", "sh", "-c", "chown -R phoenix:phoenix /app/uploads 2>/dev/null || true; exec su-exec phoenix \"$@\"", "--"]
+# Volume ownership is provisioned separately. Runtime never needs root.
+ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["node", "dist/main"]

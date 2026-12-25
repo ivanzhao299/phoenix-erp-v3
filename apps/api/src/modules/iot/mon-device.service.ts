@@ -584,10 +584,6 @@ export class MonDeviceService {
   // ─── 运维管理接口 ──────────────────────────────────────────────────────────
   async getMappings() {
     try {
-      // 先确保 mapped_at 列存在
-      await this.entityManager.query(`
-        ALTER TABLE mon_house_device_mapping ADD COLUMN IF NOT EXISTS mapped_at TIMESTAMP DEFAULT NOW()
-      `).catch(() => {});
       return await this.entityManager.query(
         `SELECT * FROM mon_house_device_mapping ORDER BY id DESC`
       );

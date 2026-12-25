@@ -1,3 +1,4 @@
+import { firstSiteHouse } from '../wms/first-site-policy';
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -75,6 +76,26 @@ export class FarmEggService {
   /** 按日期范围查询统一鸡蛋库存流水。 */
   async getLedger(startDate: string, endDate: string): Promise<EggLedgerEntry[]> {
     const scope = this.companyScope;
+    const house = firstSiteHouse();
+    if (house) {
+      const warehouses = this.cls.get('dataScope')?.allowedWarehouseCodes ?? [];
+      return this.ds.query<EggLedgerEntry[]>(
+        `SELECT l.id, l.log_date::text AS log_date, l.change_type, x.grade_code AS grade,
+                l.qty_change, d.house_code, h.house_name, g.grade_name, g.grade_name_en, g.grade_name_lo,
+                l.customer_no, l.note, l.operator, l.created_at, d.id AS document_id, d.document_no,
+                d.production_date::text AS production_date, x.batch_no, x.warehouse_code
+         FROM production_inbound_documents d
+         JOIN production_inbound_lines x ON x.document_id=d.id
+         JOIN inv_ledger l ON l.id=x.inventory_ledger_id AND l.batch_no=x.batch_no
+           AND l.company_code=d.company_code AND l.warehouse_code=x.warehouse_code
+         LEFT JOIN brd_houses h ON h.house_code=d.house_code AND EXISTS (SELECT 1 FROM brd_farms f WHERE f.farm_code=h.farm_code AND f.company_code=d.company_code)
+         LEFT JOIN product_grades g ON g.grade_code=x.grade_code
+         WHERE d.house_code=$3 AND d.state='POSTED' AND l.log_date BETWEEN $1 AND $2
+           AND ($4::boolean OR (d.company_code=ANY($5::text[]) AND x.warehouse_code=ANY($6::text[])))
+         ORDER BY l.created_at DESC,l.id DESC`,
+        [startDate,endDate,house,scope.global,scope.codes,warehouses],
+      );
+    }
     // A ledger row describes the event, not the batch's current classification.
     // Older writers omitted the event grade/house or used retired aliases; retain
     // the standardized batch fallback for those rows, without rewriting history.

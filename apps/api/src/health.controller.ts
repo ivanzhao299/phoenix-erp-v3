@@ -1,6 +1,7 @@
 import { Controller, Get, Header, ServiceUnavailableException } from '@nestjs/common';
 import { InjectEntityManager } from '@nestjs/typeorm';
 import { EntityManager } from 'typeorm';
+import { expenseClientMetrics } from './modules/finance-v2/controllers/expense-client.guard';
 import { StoreScopePolicy } from './modules/store-pos/services/store-scope-policy.service';
 
 /**
@@ -49,8 +50,6 @@ export class HealthController {
       node_version: process.version,
       jwt: {
         loaded: jwtLoaded,
-        // 不暴露密钥，仅露最末 4 字符做配置校对
-        fingerprint: jwtSecretEnv ? '...' + jwtSecretEnv.slice(-4) : null,
         rotation_active: !!jwtSecretPrev,
         expires_in: process.env.JWT_EXPIRES_IN || '24h',
         clock_tolerance_sec: 60,
@@ -115,6 +114,8 @@ export class HealthController {
     push('phoenix_node_memory_rss_bytes', 'Resident set size in bytes', 'gauge', [[null, mem.rss]]);
     push('phoenix_node_memory_heap_used_bytes', 'V8 heap used in bytes', 'gauge', [[null, mem.heapUsed]]);
     push('phoenix_node_memory_heap_total_bytes', 'V8 heap allocated in bytes', 'gauge', [[null, mem.heapTotal]]);
+    push('phoenix_expense_client_requests_total', 'Expense client requests by compatibility and decision',
+      'counter', expenseClientMetrics());
     const storeShadow = StoreScopePolicy.metrics();
     push('phoenix_store_scope_legacy_shadow_total', 'Legacy store_code shadow comparisons; mismatches never affect authorization', 'counter', [
       [{ result: 'match' }, storeShadow.shadowMatch],

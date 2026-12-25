@@ -16,6 +16,8 @@ import {
   CancelExpenseRequestDto,
 } from '../dto/expense.dto';
 
+type SummaryUser = { dataScope?: { scopeAll?: boolean; companyCodes?: string[] } };
+
 /**
  * ExpenseRequestsService — 费用申请台账
  *
@@ -52,7 +54,7 @@ export class ExpenseRequestsService {
     return u?.username ?? u?.name ?? String(u?.userId ?? '');
   }
 
-  private userCompanyCodes(user: any): string[] | null {
+  private userCompanyCodes(user: SummaryUser): string[] | null {
     if (user?.dataScope?.scopeAll) return null;
     return user?.dataScope?.companyCodes ?? [];
   }
@@ -377,13 +379,9 @@ export class ExpenseRequestsService {
     if (!exp) throw new NotFoundException(`费用申请 ${id} 不存在`);
     this.assertOwnership(exp.company_code, user);
 
-    const [reimbursements, wfTimeline] = await Promise.all([
-      this.ds.query(
-        `SELECT * FROM fin_reimbursements WHERE expense_request_id = $1 ORDER BY created_at DESC`,
-        [id],
-      ),
-      exp.wf_instance_id
-        ? this.ds.query(`
+    // Linked reimbursements have a separate menu and company scope. Use the authorized list endpoint.
+    const wfTimeline = exp.wf_instance_id
+      ? await this.ds.query(`
             SELECT s.step_no, s.approver_role, s.approver_name, s.status, s.action,
                    s.actor_username, s.comment, s.acted_at, s.due_at,
                    i.instance_no, i.status AS instance_status
@@ -392,10 +390,8 @@ export class ExpenseRequestsService {
              WHERE i.id = $1
              ORDER BY s.step_no
           `, [exp.wf_instance_id])
-        : Promise.resolve([]),
-    ]);
-
-    return { ...exp, reimbursements, wfTimeline };
+      : [];
+    return { ...exp, wfTimeline };
   }
 
   private async findByIdRaw(id: string, mgr: import('typeorm').EntityManager): Promise<any> {
@@ -405,23 +401,14 @@ export class ExpenseRequestsService {
 
   // ── 汇总（Dashboard KPI）──────────────────────────────────────────────────
 
-  async getSummary(user: any): Promise<{
-    totalExpenses:      number;
-    pendingApproval:    number;
-    approved:           number;
-    reimbursed:         number;
-    totalAmountOriginal: number;
-    pendingReimb:       number;
-    paidToday:          number;
-  }> {
+  async expenseTotals(user: SummaryUser) {
     const companyCodes = this.userCompanyCodes(user);
     const scopeFilter  = companyCodes !== null
       ? `AND company_code = ANY($1)`
       : '';
     const params = companyCodes !== null ? [companyCodes] : [];
 
-    const [[expRow], [reimbRow]] = await Promise.all([
-      this.ds.query(`
+    const [expRow] = await this.ds.query(`
         SELECT
           COUNT(*)                                             AS total_expenses,
           COUNT(*) FILTER (WHERE status='PENDING_APPROVAL')   AS pending_approval,
@@ -430,22 +417,31 @@ export class ExpenseRequestsService {
           COALESCE(SUM(amount_original),0)                    AS total_amount_original
         FROM fin_expense_requests
         WHERE 1=1 ${scopeFilter}
-      `, params),
-      this.ds.query(`
-        SELECT
-          COUNT(*) FILTER (WHERE status IN ('PENDING','APPROVED')) AS pending_reimb,
-          COUNT(*) FILTER (WHERE status='PAID' AND DATE(updated_at)=CURRENT_DATE) AS paid_today
-        FROM fin_reimbursements
-        WHERE 1=1 ${scopeFilter}
-      `, params),
-    ]);
-
+      `, params);
     return {
       totalExpenses:       Number(expRow?.total_expenses   ?? 0),
       pendingApproval:     Number(expRow?.pending_approval ?? 0),
       approved:            Number(expRow?.approved         ?? 0),
       reimbursed:          Number(expRow?.reimbursed       ?? 0),
       totalAmountOriginal: Number(expRow?.total_amount_original ?? 0),
+    };
+  }
+
+  async reimbursementTotals(user: SummaryUser) {
+    const companyCodes = this.userCompanyCodes(user);
+    const scopeFilter  = companyCodes !== null
+      ? `AND company_code = ANY($1)`
+      : '';
+    const params = companyCodes !== null ? [companyCodes] : [];
+
+    const [reimbRow] = await this.ds.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE status IN ('PENDING','APPROVED')) AS pending_reimb,
+          COUNT(*) FILTER (WHERE status='PAID' AND DATE(updated_at)=CURRENT_DATE) AS paid_today
+        FROM fin_reimbursements
+        WHERE 1=1 ${scopeFilter}
+      `, params);
+    return {
       pendingReimb:        Number(reimbRow?.pending_reimb  ?? 0),
       paidToday:           Number(reimbRow?.paid_today     ?? 0),
     };

@@ -7,6 +7,7 @@
  * · 告警条使用 bg-danger/10、bg-warning/10
  */
 import { useState, useEffect, useCallback } from 'react';
+import { FinanceUpgrade } from '@/lib/finance-upgrade';
 import { useRouter } from 'next/navigation';
 import {
   TrendingDown, TrendingUp, Wallet, Users,
@@ -76,14 +77,9 @@ interface ShSummaryData {
   balanceAmountOriginal:  number;
 }
 
-interface ExpSummaryData {
-  totalExpenses:       number;
-  pendingApproval:     number;
-  approved:            number;
-  reimbursed:          number;
-  totalAmountOriginal: number;
-  pendingReimb:        number;
-  paidToday:           number;
+interface ReimbursementCounts {
+  pendingReimb: number;
+  approvedReimb: number;
 }
 
 interface ReportOverviewData {
@@ -147,8 +143,8 @@ function getToken() {
   return sessionStorage.getItem('phoenix_token') || localStorage.getItem('phoenix_token') || '';
 }
 
-async function apiFetch<T>(url: string): Promise<T> {
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${getToken()}` } });
+async function apiFetch<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, { signal, headers: { Authorization: `Bearer ${getToken()}` } });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -248,51 +244,51 @@ export default function Finance2DashboardPage() {
   const [arSummary,      setArSummary]      = useState<ArSummaryData | null>(null);
   const [cashDash,       setCashDash]       = useState<CashDashData | null>(null);
   const [shSummary,      setShSummary]      = useState<ShSummaryData | null>(null);
-  const [expSummary,     setExpSummary]     = useState<ExpSummaryData | null>(null);
+  const [reimbursements, setReimbursements] = useState<ReimbursementCounts | null>(null);
   const [reportOverview, setReportOverview] = useState<ReportOverviewData | null>(null);
   const [chanjetAlignment, setChanjetAlignment] = useState<ChanjetAlignmentData | null>(null);
   const [loading,        setLoading]        = useState(true);
   const [error,          setError]          = useState('');
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const load = useCallback(async (signal?: AbortSignal) => {
     const fetchIfAllowed = <T,>(allowed: boolean, path: string): Promise<T | null> => (
-      allowed ? apiFetch<T>(path) : Promise.resolve(null)
+      allowed ? apiFetch<T>(path, signal) : Promise.resolve(null)
     );
-    try {
-      const [ar, cashSummary, pendingTfr, sh, exp, rpt, alignment] = await Promise.allSettled([
-        fetchIfAllowed<ArSummaryData>(
-          hasPermission('MENU_FIN2_AR', 'V'),
-          '/api/v2/finance/ar/summary',
-        ),
-        fetchIfAllowed<CashDashData['summary']>(
-          hasPermission('MENU_FIN2_CASH_VIEW', 'V'),
-          '/api/v2/finance/cash/accounts/summary',
-        ),
-        fetchIfAllowed<{ total: number }>(
-          hasPermission('MENU_FIN2_CASH_TRANSFER', 'V'),
-          '/api/v2/finance/cash/transfers?status=PENDING_APPROVAL&pageSize=1',
-        ),
-        fetchIfAllowed<ShSummaryData>(
-          hasPermission('MENU_FIN2_SHAREHOLDER', 'V'),
-          '/api/v2/finance/shareholders/contributions/summary',
-        ),
-        fetchIfAllowed<ExpSummaryData>(
-          hasPermission('MENU_FIN2_EXPENSE', 'V'),
-          '/api/v2/finance/expenses/summary',
-        ),
-        fetchIfAllowed<ReportOverviewData>(
-          hasPermission('MENU_FIN2_REPORT', 'V'),
-          '/api/v2/finance/reports/overview',
-        ),
-        fetchIfAllowed<ChanjetAlignmentData>(
-          hasPermission('MENU_FIN2_REPORT', 'V'),
-          '/api/v2/finance/reports/chanjet-alignment',
-        ),
-      ]);
+    return Promise.allSettled([
+      fetchIfAllowed<ArSummaryData>(
+        hasPermission('MENU_FIN2_AR', 'V'),
+        '/api/v2/finance/ar/summary',
+      ),
+      fetchIfAllowed<CashDashData['summary']>(
+        hasPermission('MENU_FIN2_CASH_VIEW', 'V'),
+        '/api/v2/finance/cash/accounts/summary',
+      ),
+      fetchIfAllowed<{ total: number }>(
+        hasPermission('MENU_FIN2_CASH_TRANSFER', 'V'),
+        '/api/v2/finance/cash/transfers?status=PENDING_APPROVAL&pageSize=1',
+      ),
+      fetchIfAllowed<ShSummaryData>(
+        hasPermission('MENU_FIN2_SHAREHOLDER', 'V'),
+        '/api/v2/finance/shareholders/contributions/summary',
+      ),
+      fetchIfAllowed<ReimbursementCounts>(
+        hasPermission('MENU_FIN2_EXPENSE', 'V') && hasPermission('MENU_FIN2_REIMBURSE', 'V'),
+        '/api/v2/finance/expenses/reimbursements/summary',
+      ),
+      fetchIfAllowed<ReportOverviewData>(
+        hasPermission('MENU_FIN2_REPORT', 'V'),
+        '/api/v2/finance/reports/overview',
+      ),
+      fetchIfAllowed<ChanjetAlignmentData>(
+        hasPermission('MENU_FIN2_REPORT', 'V'),
+        '/api/v2/finance/reports/chanjet-alignment',
+      ),
+    ]).then(([ar, cashSummary, pendingTfr, sh, exp, rpt, alignment]) => {
 
-      if (ar.status  === 'fulfilled') setArSummary(ar.value);
+      if (signal?.aborted) return;
+      setError('');
+      setArSummary(ar.status === 'fulfilled' ? ar.value : null);
+      setShSummary(null);
       // G60：后端 contributions/summary 返回 {totals,byType,byStatus}，适配为 ShSummaryData
       if (sh.status  === 'fulfilled' && sh.value) {
         const raw = sh.value as unknown as { totals?: Record<string, unknown>; byStatus?: Array<Record<string, unknown>> } | null;
@@ -309,9 +305,9 @@ export default function Finance2DashboardPage() {
           });
         }
       }
-      if (exp.status === 'fulfilled') setExpSummary(exp.value);
-      if (rpt.status === 'fulfilled') setReportOverview(rpt.value);
-      if (alignment.status === 'fulfilled') setChanjetAlignment(alignment.value);
+      setReimbursements(exp.status === 'fulfilled' ? exp.value : null);
+      setReportOverview(rpt.status === 'fulfilled' ? rpt.value : null);
+      setChanjetAlignment(alignment.status === 'fulfilled' ? alignment.value : null);
 
       setCashDash({
         summary:          cashSummary.status === 'fulfilled' ? cashSummary.value : null,
@@ -319,14 +315,18 @@ export default function Finance2DashboardPage() {
         todayOut:         0,
         pendingTransfers: pendingTfr.status === 'fulfilled' ? pendingTfr.value?.total ?? 0 : 0,
       });
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : t('fin2.common.load_failed','加载失败'));
-    } finally {
-      setLoading(false);
-    }
+    }).catch((e: unknown) => {
+      if (!signal?.aborted) setError(e instanceof Error ? e.message : t('fin2.common.load_failed','加载失败'));
+    }).finally(() => {
+      if (!signal?.aborted) setLoading(false);
+    });
   }, [hasPermission, t]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
 
   // G58 多币种金额按币种堆叠多行渲染（避免单行 break-all 拦腰截断数字）。
   const renderMultiCcy = (rows: { ccy: string; amount: number }[]): React.ReactNode => {
@@ -425,7 +425,7 @@ export default function Finance2DashboardPage() {
     {
       label:       t('fin2.home.reimb_amount','待报销金额'),
       value:       reportOverview ? `¥ ${fmt(reportOverview.reimbursementPendingAmount)}` : '—',
-      subValue:    expSummary ? `${expSummary.pendingReimb} ${t('fin2.home.pending_reimb_unit','笔待报销')}` : undefined,
+      subValue:    reimbursements && hasPermission('MENU_FIN2_REIMBURSE', 'V') && hasPermission('MENU_FIN2_EXPENSE', 'V') ? `${reimbursements.pendingReimb + reimbursements.approvedReimb} ${t('fin2.home.pending_reimb_unit','笔待报销')}` : undefined,
       icon:        Receipt,
       accentColor: 'amber' as AccentColor,
     },
@@ -451,6 +451,7 @@ export default function Finance2DashboardPage() {
 
   return (
     <div>
+      <FinanceUpgrade />
       <PageHeader
         title={t('fin2.common.finance_mgmt','财务管理')}
         subtitle={t('fin2.home.subtitle','应付 · 应收 · 资金账户 · 费用报销 · 股东资金 · 可支配资金')}
@@ -473,7 +474,7 @@ export default function Finance2DashboardPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void load()}
+              onClick={() => { setLoading(true); void load(); }}
               disabled={loading}
             >
               <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />

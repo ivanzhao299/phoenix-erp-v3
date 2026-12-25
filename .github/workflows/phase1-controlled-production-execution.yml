@@ -35,7 +35,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           test "${{ inputs.confirm_execution }}" = "RUN_PHASE1_CONTROLLED_PRODUCTION_EXECUTION"
           test "${{ inputs.expected_target_sha }}" = "$GITHUB_SHA"
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.sha }}
       - name: Bind target revision
@@ -43,7 +43,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           echo "TARGET_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -117,7 +117,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Production execution over read-only preflight and controlled schema switch
-        uses: appleboy/ssh-action@v1.2.2
+        uses: appleboy/ssh-action@2ead5e36573f08b82fbfce1504f1a4b05a647c6f # v1.2.2
         env:
           PRODUCTION_CONTRACT_B64: ${{ env.PRODUCTION_CONTRACT_B64 }}
           PRODUCTION_PATH_HELPER_B64: ${{ env.PRODUCTION_PATH_HELPER_B64 }}

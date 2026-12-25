@@ -271,6 +271,7 @@ export class InventorySourceModeService {
       dto.scopeLevel, dto.scopeCode, dto.newMode, dto.remark ?? null, dto.riskDigest,
     ])).digest('hex');
     return this.ds.transaction(async manager => {
+      await manager.query("SELECT pg_advisory_xact_lock(hashtext('phoenix:production-source-mode'),0)");
       await manager.query('LOCK TABLE inv_source_mode IN SHARE ROW EXCLUSIVE MODE');
       const [past] = await manager.query(
         `SELECT id::text AS audit_id,old_mode,new_mode,scope_level,scope_code,risk_snapshot->>'requestDigest' AS payload_digest

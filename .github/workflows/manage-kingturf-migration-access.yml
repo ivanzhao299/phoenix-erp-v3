@@ -33,7 +33,7 @@ jobs:
     environment: production
     steps:
       - name: Manage dedicated KingTurf deployment key
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           ACCESS_ACTION: ${{ inputs.action }}
           PUBLIC_KEY: ${{ inputs.public_key }}

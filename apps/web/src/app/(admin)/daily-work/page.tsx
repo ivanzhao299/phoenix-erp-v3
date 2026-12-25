@@ -10,6 +10,7 @@
  * · 顶部"今日待办"banner 显示未完成项
  */
 
+import { firstSite } from '@/lib/first-site';
 import { useState, useMemo } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useRouter } from 'next/navigation';
@@ -55,8 +56,8 @@ const ALL_CARDS: QuickCard[] = [
   { key: 'med_stock',   title: '药品库存',          desc: '入库 / 出库 / 库存查询',
     icon: Pill,          href: '/breeding/med-stock',                                 accent: '#16A34A', perm: 'MENU_FARM_VET',           permOp: 'V' },
   // G15：集蛋记录已合并到日生产日报，不再单独显示
-  { key: 'egg_inbound', title: '日产蛋入库',        desc: '7 等级分级入库',
-    icon: PackagePlus,   href: '/breeding/daily-inbound?action=create&date=today',    accent: '#F97316', perm: 'MENU_PROD_INBOUND',       permOp: 'C' },
+  { key: 'egg_inbound', title: firstSite ? '正式分次生产入库' : '日产蛋入库', desc: firstSite ? '按实交登记，异人实名签收' : '7 等级分级入库',
+    icon: PackagePlus,   href: firstSite ? '/breeding/production-inbound' : '/breeding/daily-inbound?action=create&date=today',    accent: '#F97316', perm: 'MENU_PROD_INBOUND',       permOp: 'C' },
 
   // ───── 仓储与库存 ─────
   { key: 'manual_in',   title: '原料入库',          desc: '饲料 / 兽药 / 包材手工入库',
@@ -193,7 +194,7 @@ export default function DailyWorkPage() {
                       fontSize: 15, fontWeight: 700, color: 'var(--text-primary)',
                       marginBottom: 4, display: 'flex', alignItems: 'center', gap: 8,
                     }}>
-                      {t(`dwork.card.${c.key}.title`, c.title)}
+                      {firstSite && c.key === 'egg_inbound' ? t('productionInstallments.title', c.title) : t(`dwork.card.${c.key}.title`, c.title)}
                       {c.todayCount !== undefined && c.todayCount > 0 && (
                         <span style={{
                           ...inlineBadge('success'), fontSize: 10, padding: '2px 8px',
@@ -203,7 +204,7 @@ export default function DailyWorkPage() {
                       )}
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                      {t(`dwork.card.${c.key}.desc`, c.desc)}
+                      {firstSite && c.key === 'egg_inbound' ? t('productionInstallments.subtitle', c.desc) : t(`dwork.card.${c.key}.desc`, c.desc)}
                     </div>
                   </div>
                 </button>

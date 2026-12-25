@@ -34,8 +34,9 @@ export async function installProductionConversionFixture(db:DataSource){
     CREATE TABLE store_master(id bigint PRIMARY KEY,store_code text,status text,company_code text);
     ALTER TABLE wms_warehouses ADD COLUMN owner_store_id bigint;
     CREATE TABLE prc2_purchase_orders(id bigint PRIMARY KEY,company_code text,currency_code text);
+    CREATE TABLE prc2_order_items(id bigint PRIMARY KEY,po_id bigint REFERENCES prc2_purchase_orders(id),item_code text,unit text,unit_price numeric(18,6));
     CREATE TABLE prc2_receipts(id bigint PRIMARY KEY,receipt_no text,company_code text,warehouse_code text,status text,po_id bigint REFERENCES prc2_purchase_orders(id));
-    CREATE TABLE prc2_receipt_items(id bigint PRIMARY KEY,receipt_id bigint REFERENCES prc2_receipts(id),item_code text,actual_qty numeric,unit text,unit_price numeric(18,6));`);
+    CREATE TABLE prc2_receipt_items(id bigint PRIMARY KEY,receipt_id bigint REFERENCES prc2_receipts(id),item_code text,actual_qty numeric,unit text,unit_price numeric(18,6),po_item_id bigint REFERENCES prc2_order_items(id));`);
   await db.query(`CREATE TABLE sal_return_orders(id bigint PRIMARY KEY,return_no text,status text);
     CREATE TABLE sal_return_items(id bigint PRIMARY KEY,return_order_id bigint REFERENCES sal_return_orders(id),sales_order_item_id bigint,
       accepted_qty numeric DEFAULT 0,damaged_qty numeric DEFAULT 0,restock_status text);

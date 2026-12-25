@@ -1,3 +1,6 @@
+import { ProductionCustodySplit1797991676658 } from '../../../database/migrations/1797991676658-ProductionCustodySplit';
+import { ProductionHandoverCustody1797989403782 } from '../../../database/migrations/1797989403782-ProductionHandoverCustody';
+import { seedSyntheticDomain } from './production-domain.pg-fixture';
 import 'reflect-metadata';
 import { EggInventoryDaily1796130000000 } from '../../../database/migrations/1796130000000-EggInventoryDaily';
 import { WarehouseDailyCloseCapture1795658600000 } from '../../../database/migrations/1795658600000-WarehouseDailyCloseCapture';
@@ -55,10 +58,19 @@ fixture('formal installment documents — actual PostgreSQL 18 inventory and pro
       CREATE TABLE store_master(id bigint PRIMARY KEY,store_code text,status text,company_code text);
       ALTER TABLE wms_warehouses ADD COLUMN owner_store_id bigint;
       CREATE TABLE mst_materials(material_code text PRIMARY KEY,material_name text,material_type text,unit text,status text);
-      CREATE TABLE prc2_receipts(id bigint PRIMARY KEY,receipt_no text,company_code text,warehouse_code text,status text);
-      CREATE TABLE prc2_receipt_items(id bigint PRIMARY KEY,receipt_id bigint REFERENCES prc2_receipts(id),item_code text,actual_qty numeric,unit text);`);
+      CREATE TABLE prc2_purchase_orders(id bigint PRIMARY KEY,company_code text,currency_code text);
+      CREATE TABLE prc2_order_items(id bigint PRIMARY KEY,po_id bigint,unit_price numeric,item_code text,unit text);
+      CREATE TABLE prc2_receipts(id bigint PRIMARY KEY,receipt_no text,company_code text,warehouse_code text,status text,po_id bigint);
+      CREATE TABLE prc2_receipt_items(id bigint PRIMARY KEY,receipt_id bigint REFERENCES prc2_receipts(id),item_code text,actual_qty numeric,unit text,po_item_id bigint);`);
     const continuation = db.createQueryRunner();
-    try { await new ProductionDocumentContinuations1795400100000().up(continuation); }
+    try {
+      await new ProductionDocumentContinuations1795400100000().up(continuation);
+      const migration=new ProductionHandoverCustody1797989403782();
+      await migration.up(continuation);
+      await migration.down(continuation);
+      await migration.up(continuation);
+      await new ProductionCustodySplit1797991676658().up(continuation);
+    }
     finally { await continuation.release(); }
     const transfer=db.createQueryRunner();await transfer.connect();try{await new AlignWmsTransactionForms1787731200000().up(transfer);await new UpgradeWmsTransferLifecycle1787965200000().up(transfer);await new TransferCostEvidence1795658700000().up(transfer);}finally{await transfer.release();}
     const defect=db.createQueryRunner();await defect.connect();try{await new AddWmsDefectDisposition1794405000000().up(defect);}finally{await defect.release();}
@@ -81,10 +93,12 @@ fixture('formal installment documents — actual PostgreSQL 18 inventory and pro
   async function resetFixture(mode:"DAILY"|"AMPM"="DAILY",reportDay:string=day,baselineDay='2026-11-17') {
     // Clear only this test-owned schema, including append-only continuation history.
     await db.query(`ALTER TABLE production_inbound_reissues DISABLE TRIGGER trg_reissue_truncate;
+      ALTER TABLE production_handover_custody_events DISABLE TRIGGER custody_history;
       TRUNCATE production_source_state_events,production_inventory_domain_states,prc2_receipt_items,prc2_receipts,wms_transfer_discrepancies,wms_transfer_items,wms_transfer,wms_stocktake,wms_defect_dispositions,production_physical_handovers,production_posting_periods,production_posting_period_events,production_inbound_allocations,production_inbound_lines,production_inbound_documents,
       production_opening_receipts,production_inbound_days,production_batch_roots,production_batch_qualifications,
       production_inventory_domains,production_cutover_scopes,inv_ledger,inv_batches,brd_daily_logs,inv_flock_source_links,
       brd_egg_source_receipts,brd_egg_day_routes,brd_flock_occupancies,brd_flock_documents RESTART IDENTITY CASCADE;
+      ALTER TABLE production_handover_custody_events ENABLE TRIGGER custody_history;
       ALTER TABLE production_inbound_reissues ENABLE TRIGGER trg_reissue_truncate;
       INSERT INTO brd_flock_documents(id,source_key,content_hash,kind,company_code,farm_code,house_code,business_date,payload,status,created_by)
       VALUES('SYNTHETIC-BASELINE','SYNTHETIC-COUNT',repeat('b',64),'BASELINE','COMP-A','FARM-A','HOUSE-A','${baselineDay}','{}','POSTED','fixture');
@@ -136,6 +150,166 @@ fixture('formal installment documents — actual PostgreSQL 18 inventory and pro
   const totals = async () => (await db.query(`SELECT (SELECT count(*)::int FROM inv_batches) AS batches,
     (SELECT count(*)::int FROM inv_ledger) AS ledgers,(SELECT count(*)::int FROM production_inbound_lines) AS lines,
     (SELECT count(*)::int FROM brd_egg_source_receipts) AS receipts,(SELECT count(*)::int FROM inv_flock_source_links) AS links`))[0];
+
+  it('isolated rollout — three production dates with lost replies keep six unique postings',async()=>{
+    const receipts = new Set<string>();
+    for (const eggDate of [day,'2026-11-19','2026-11-20']) {
+      if (eggDate!==day) await db.query(`INSERT INTO brd_daily_logs(house_code,flock_no,log_date,shift,eggs_by_grade,occupancy_id,company_code,farm_code,site_code)
+        SELECT house_code,flock_no,$1,shift,eggs_by_grade,occupancy_id,company_code,farm_code,site_code FROM brd_daily_logs WHERE log_date=$2`,[eggDate,day]);
+      for(const quantity of [100,900]){
+        const frozen=await ready({...input(quantity),eggDate});
+        const receipt=await post(frozen);
+        expect(await post(frozen)).toEqual(receipt);
+        receipts.add(receipt.documentNo);
+      }
+      expect(await totals()).toMatchObject({batches:receipts.size,ledgers:receipts.size,lines:receipts.size});
+    }
+    expect(receipts.size).toBe(6);
+    expect(await db.query(`SELECT production_date::text AS day,sum(quantity)::int AS net FROM production_inbound_documents d
+      JOIN production_inbound_lines l ON d.id=l.document_id WHERE d.state='POSTED' GROUP BY production_date ORDER BY production_date`))
+      .toEqual([day,'2026-11-19','2026-11-20'].map(day=>({day,net:1000})));
+    expect(await db.query('SELECT sum(qty)::int AS qty,sum(qty_available)::int AS available FROM inv_batches'))
+      .toEqual([{qty:3000,available:3000}]);
+  });
+
+  it('isolated rollout — a competing direct inbound waits for uncommitted custody and is rejected',async()=>{
+    await post(await ready(input(1000)));
+    const h=await physical(input(50));const tx=db.createQueryRunner();await tx.connect();await tx.startTransaction();
+    const writer=db.createQueryRunner();await writer.connect();
+    try {
+      const [{pid}]=await writer.query('SELECT pg_backend_pid() AS pid');
+      await tx.query(`INSERT INTO production_handover_custody_events
+        (id,handover_id,stage,actor,quantity,location_code,source_hash,detail) VALUES($1,$2,'STARTED','3',50,'LOC-A-OTHER',$3,'{}')`,
+        [randomUUID(),h.id,h.content_hash]);
+      const competing=writer.query(`INSERT INTO production_inbound_documents(id,document_no,company_code,house_code,
+        production_date,scope_id,kind,intent_key,handover_ref,payload,created_by,creation_hash)
+        SELECT $1,$2,company_code,house_code,production_date,scope_id,'INBOUND',$3,handover_ref,'{}','1',creation_hash
+        FROM production_physical_handovers WHERE id=$4`,[randomUUID(),randomUUID(),randomUUID(),h.id]).then(()=>'',error=>String(error));
+      let blocked=false;
+      for(let i=0;i<100&&!blocked;i++){
+        [{blocked}]=await tx.query('SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS blocked',[pid]);
+        if(!blocked) await new Promise(done=>setTimeout(done,10));
+      }
+      await tx.commitTransaction();
+      expect(await competing).toContain('CUSTODY_BLOCKS_INBOUND');
+      expect(blocked).toBe(true);
+    } finally {
+      if(tx.isTransactionActive)await tx.rollbackTransaction();
+      await tx.release();await writer.release();
+    }
+  });
+
+  it.each(['shift','grade'])('isolated rollout — no cross-%s netting or fabricated split',async mode=>{
+    const multi=mode==='shift';
+    if(multi)await resetFixture('AMPM');
+    const first=input(multi?80:980);
+    first.items[0].allocations=[{dailyLogId:1,quantity:first.items[0].quantity,evidenceFileId:'FILE-HANDOVER'}];
+    await post(await ready(first));
+    const delivered=input(70);
+    delivered.items[0].allocations=[{dailyLogId:1,quantity:70,evidenceFileId:'FILE-HANDOVER'}];
+    delivered.items.push({gradeCode:multi?'GRADE_1':'GRADE_2',quantity:20,specCode:'LOOSE',
+      allocations:[{dailyLogId:multi?2:1,quantity:20,evidenceFileId:'FILE-HANDOVER'}]});
+    const h=await physical(delivered);
+    const start={version:h.version+1,contentHash:h.content_hash,stage:'STARTED' as const,locationCode:'LOC-A-OTHER'};
+    const original=await totals();
+    try {
+      await db.query(`CREATE TABLE IF NOT EXISTS wms_zones(warehouse_code text,zone_code text,status text);
+        ALTER TABLE wms_locations ADD COLUMN IF NOT EXISTS zone_code text;
+        UPDATE wms_locations SET zone_code='ZONE-A' WHERE warehouse_code='WH-A';
+        INSERT INTO wms_zones(warehouse_code,zone_code,status) VALUES ('WH-A','ZONE-A','ACTIVE');`);
+      process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-A';process.env.PHOENIX_FIRST_SITE_CUSTODY='1';
+      actor={userId:3,username:'receiver',permissions:['MENU_PROD_INBOUND:V,E']};
+      const parts=[{dailyLogId:1,gradeCode:'GRADE_1',retainedQty:20,returnQty:50},
+        {dailyLogId:multi?2:1,gradeCode:multi?'GRADE_1':'GRADE_2',retainedQty:20,returnQty:0}];
+      await expect(db.query(`INSERT INTO production_handover_custody_events
+        (id,handover_id,stage,actor,quantity,location_code,source_hash,detail) VALUES($1,$2,'STARTED','3',50,'LOC-A-OTHER',$3,$4)`,
+        [randomUUID(),h.id,h.content_hash,JSON.stringify({parts:parts.slice().reverse()})])).rejects.toThrow('CUSTODY_SPLIT_CONFLICT');
+      const recorded=await service.custody(h.id,start);
+      expect(recorded.events[0]).toMatchObject({quantity:50,detail:{parts}});
+      expect(await totals()).toEqual(original);
+    } finally{delete process.env.PHOENIX_FIRST_SITE_HOUSE;delete process.env.PHOENIX_FIRST_SITE_CUSTODY;}
+  });
+
+  it('isolated rollout — custody enforces independent return, immutable evidence and zero stock change',async()=>{
+    await post(await ready(input(100)));await post(await ready(input(900)));
+    const p=input(50);const h=await physical(p);const initial=await totals();
+    const original={version:h.version+1,contentHash:h.content_hash};
+    const start={...original,stage:'STARTED' as const,locationCode:'LOC-A-OTHER'};
+    const maker=actor,receiver={userId:3,permissions:['MENU_PROD_INBOUND:V,E,A,C']};
+    const prior=[process.env.PHOENIX_FIRST_SITE_HOUSE,process.env.PHOENIX_FIRST_SITE_CUSTODY];
+    try {
+      await db.query(`CREATE TABLE IF NOT EXISTS wms_zones(warehouse_code text,zone_code text,status text);
+        ALTER TABLE wms_locations ADD COLUMN IF NOT EXISTS zone_code text;
+        UPDATE wms_locations SET zone_code='ZONE-A' WHERE warehouse_code='WH-A';
+        INSERT INTO wms_zones(warehouse_code,zone_code,status) VALUES ('WH-A','ZONE-A','ACTIVE');
+        INSERT INTO file_metadata(file_id,status,visibility,mime_type,module_code,owner_type,owner_id,company_code,store_code,uploaded_by,checksum)
+        VALUES('FILE-RETURN','ACTIVE','PROTECTED','application/pdf','PRODUCTION_INBOUND','HOUSE','HOUSE-A','COMP-A','SITE-A','receiver',repeat('d',64));`);
+      process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-A';
+      delete process.env.PHOENIX_FIRST_SITE_CUSTODY;
+      await expect(service.custody(h.id,start)).rejects.toThrow('未启用');
+      process.env.PHOENIX_FIRST_SITE_CUSTODY='1';
+      await expect(service.custody(h.id,start)).rejects.toThrow('原收货人');
+      actor=receiver;
+      process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-B';
+      await expect(service.custody(h.id,start)).rejects.toThrow('FIRST_SITE_HOUSE_REQUIRED');
+      process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-A';
+      for (const field of ['allowedWarehouseCodes','allowedCompanyCodes']) {
+        const allowed=scope[field];scope[field]=[];
+        await expect(service.custody(h.id)).rejects.toThrow('无权');
+        scope[field]=allowed;
+      }
+      await expect(service.cancelPhysicalHandover(h.id,original.version,'synthetic',['FILE-RETURN'])).rejects.toThrow('不可直接废止');
+      await expect(service.custody(h.id,{...start,contentHash:'a'.repeat(64)})).rejects.toThrow('原版本');
+      await expect(service.custody(h.id,{...start,locationCode:'LOC-A2'})).rejects.toThrow('库位');
+      await expect(db.query(`INSERT INTO production_handover_custody_events
+        (id,handover_id,stage,actor,quantity,location_code,source_hash,detail) VALUES($1,$2,'CLOSED','2',50,'LOC-A-OTHER',$3,'{}')`,
+        [randomUUID(),h.id,h.content_hash])).rejects.toThrow('CUSTODY_STAGE_CONFLICT');
+      const [first,replay]=await Promise.all([service.custody(h.id,start),service.custody(h.id,start)]);
+      expect(first).toEqual(replay);expect(first.events).toHaveLength(1);
+      await expect(service.custody(h.id,{...start,locationCode:'LOC-A'})).rejects.toThrow('不一致');
+      await expect(service.cancelPhysicalHandover(h.id,original.version,'synthetic')).rejects.toThrow('单列保管');
+      await expect(service.create(p)).rejects.toThrow('单列保管');
+      await expect(db.query("UPDATE production_physical_handovers SET state='CANCELLED',version=version+1 WHERE id=$1",[h.id])).rejects.toThrow('CUSTODY_REVIEW_REQUIRED');
+      await db.query("UPDATE production_cutover_scopes SET state='SUSPENDED'");
+      await expect(service.custody(h.id,start)).rejects.toThrow('范围');
+      delete process.env.PHOENIX_FIRST_SITE_CUSTODY;
+      expect(await service.custody(h.id)).toEqual(first);
+      process.env.PHOENIX_FIRST_SITE_CUSTODY='1';
+      const accept={...original,stage:'ACCEPTED' as const,quantity:50};
+      await expect(service.custody(h.id,accept)).rejects.toThrow('原收货人');
+      actor=maker;
+      await expect(service.custody(h.id,{...accept,quantity:49})).rejects.toThrow('复点');
+      await service.custody(h.id,accept);
+      actor=receiver;
+      const giveBack={...original,stage:'RETURNED' as const,evidenceFileId:'FILE-RETURN',reason:'synthetic return'};
+      await expect(service.custody(h.id,{...giveBack,evidenceFileId:'FILE-HANDOVER'})).rejects.toThrow('另附');
+      await expect(service.custody(h.id,{...giveBack,evidenceFileId:'FILE-FINANCE'})).rejects.toThrow('原证据');
+      const returned=await service.custody(h.id,giveBack);
+      const close={...original,stage:'CLOSED' as const,returnEventId:returned.events[2].id};
+      await expect(service.custody(h.id,close)).rejects.toThrow('第三人');
+      actor={userId:2,permissions:['MENU_PROD_INBOUND:V,A']};
+      await expect(service.custody(h.id,{...close,returnEventId:randomUUID()})).rejects.toThrow('回执');
+      await db.query("UPDATE file_metadata SET checksum=repeat('c',64) WHERE file_id='FILE-RETURN'");
+      await expect(service.custody(h.id,close)).rejects.toThrow('摘要');
+      await db.query("UPDATE file_metadata SET checksum=repeat('d',64) WHERE file_id='FILE-RETURN'");
+      const closed=await service.custody(h.id,close);
+      expect(await service.custody(h.id,close)).toEqual(closed);
+      expect(closed.events.map(e=>e.stage)).toEqual(['STARTED','ACCEPTED','RETURNED','CLOSED']);
+      expect(await db.query('SELECT state FROM production_physical_handovers WHERE id=$1',[h.id])).toEqual([{state:'CANCELLED'}]);
+      expect(await db.query('SELECT count(*)::int AS n FROM production_handover_cancellations WHERE handover_id=$1',[h.id])).toEqual([{n:1}]);
+      expect(await totals()).toEqual(initial);
+      expect(await db.query('SELECT sum(qty)::int AS qty,sum(qty_available)::int AS available FROM inv_batches')).toEqual([{qty:1000,available:1000}]);
+      await expect(db.query('DELETE FROM production_handover_custody_events')).rejects.toThrow('CUSTODY_HISTORY_IMMUTABLE');
+      const runner=db.createQueryRunner();
+      try { await expect(new ProductionHandoverCustody1797989403782().down(runner)).rejects.toThrow('CUSTODY_DOWN_HOLD'); }
+      finally {await runner.release();}
+      expect((await service.custody(h.id)).events).toHaveLength(4);
+    } finally {
+      ['PHOENIX_FIRST_SITE_HOUSE','PHOENIX_FIRST_SITE_CUSTODY'].forEach((name,i)=>{
+        if(prior[i]===undefined) delete process.env[name];else process.env[name]=prior[i];
+      });
+    }
+  });
 
   it('captures a stable read-only cutover snapshot including consumed stock and explicit missing closure tables',async()=>{
     const posted=await post(await ready());const target={companyCode:'COMP-A',warehouseCode:'WH-A',productCodes:['PRD-EGG-RAW'],houses:[{houseCode:'HOUSE-A',firstProductionDate:'2026-11-19'}]};
@@ -377,6 +551,37 @@ fixture('formal installment documents — actual PostgreSQL 18 inventory and pro
     expect(await post(d)).toEqual(original); expect((await service.create(p)).id).toBe(d.id);
     await expect(service.create(input())).rejects.toThrow();
     expect((await service.balance('COMP-A','HOUSE-A',day,'WH-A')).grades.GRADE_1.posted).toBe(100);
+  });
+
+  it('edits an active formal draft and refuses further changes after the scope is suspended', async () => {
+    const draftInput = input();
+    await physical(draftInput);
+    const draft = await service.create(draftInput);
+    const edited = await service.edit(draft.id, draft.version, { ...draftInput, remark: 'active edit' });
+    expect(edited.version).toBe(draft.version + 1);
+    expect(edited.payload.remark).toBe('active edit');
+
+    // The suite owns this single-scope database fixture. Native pause and lock
+    // ordering are covered separately by the isolated HTTP acceptance.
+    await db.query("UPDATE production_cutover_scopes SET state='SUSPENDED' WHERE house_code='HOUSE-A'");
+    const before = await totals();
+    await expect(service.edit(draft.id, edited.version, { ...draftInput, remark: 'suspended edit' }))
+      .rejects.toMatchObject({ response: { code: 'PRODUCTION_SCOPE_CLOSED' } });
+    const [persisted] = await db.query('SELECT state,version,payload FROM production_inbound_documents WHERE id=$1', [draft.id]);
+    expect(persisted).toEqual({ state: 'DRAFT', version: edited.version, payload: edited.payload });
+    expect(await totals()).toEqual(before);
+  });
+
+  it('refuses a legacy profile resolving to a product outside the house membership', async () => {
+    await db.query(`INSERT INTO mst_products(product_code,status,unit,unit_zh,variety_code)
+      VALUES ('UNOPENED-EGG','ACTIVE','枚','枚','EGG_RED');
+      UPDATE product_skus SET product_code='UNOPENED-EGG' WHERE sku_code='SKU-GRADE_1'`);
+    try {
+      await expect(ready().then(post)).rejects.toMatchObject({response:{code:'EGG_SOURCE_PRODUCT_DOMAIN_REQUIRED'}});
+      expect(await totals()).toEqual({ batches:0,ledgers:0,lines:0,receipts:0,links:0 });
+    } finally {
+      await db.query("UPDATE product_skus SET product_code='PRD-EGG-RAW' WHERE sku_code='SKU-GRADE_1'");
+    }
   });
 
   it('cannot use an old DAILY or generic TEMP path to post into the cutover domain', async () => {
@@ -739,8 +944,21 @@ fixture('formal installment documents — actual PostgreSQL 18 inventory and pro
     actor={userId:3,username:'receiver',permissions:['MENU_PROD_INBOUND:V,E,A']};
     await post(await service.approveReversal(r.id,r.version,r.content_hash,c.id));
     expect((await db.query("SELECT cost_change::numeric AS value FROM inv_ledger WHERE change_type='PRODUCTION_INBOUND_REVERSAL'"))[0].value).toBe('0.000000');
+    const [verified] = await db.query(`SELECT ${officialInventoryCostKnownPredicate('b')} AS known
+      FROM inv_batches b WHERE batch_no=$1`,[line.batch_no]);
+    // Clearance applies only to the reversed segment. The remaining 80 still have no batch qualification.
+    expect(verified.known).toBe(false);
     await expect(db.query(`INSERT INTO inv_ledger(batch_no,company_code,warehouse_code,change_type,qty_change,cost_change,ref_no)
       VALUES($1,'COMP-A','WH-A','PRODUCTION_INBOUND_REVERSAL',-20,0,$2)`,[line.batch_no,r.document_no])).rejects.toThrow('COST_CLEARANCE_HOLD');
+  });
+  it('requires matching company and batch qualification for a genuine zero valuation',async()=>{
+    const rows=await db.query(`WITH production_batch_qualifications AS (
+        SELECT $1::text AS batch_no, 'COMP-A'::text AS company_code, 'QUALIFIED'::text AS disposition,
+          'CONFIRMED'::text AS cost_status, NULL::uuid AS scope_id)
+      SELECT b.company_code, ${officialInventoryCostKnownPredicate('b')} AS known
+      FROM (VALUES ($1::text,'COMP-A',0::numeric),($1::text,'COMP-B',0::numeric)) b(batch_no,company_code,unit_cost)
+      ORDER BY b.company_code`,[randomUUID()]);
+    expect(rows).toEqual([{company_code:'COMP-A',known:true},{company_code:'COMP-B',known:false}]);
   });
   it('does not treat an ordinary packaging default zero as documented cost', async () => {
     const [row] = await db.query(`SELECT ${officialInventoryCostKnownPredicate('packaging')} AS cost_known
@@ -864,37 +1082,8 @@ fixture('formal installment documents — actual PostgreSQL 18 inventory and pro
       await m.query('UPDATE production_inventory_domain_states SET state=$2,version=version+1 WHERE id=$1',[id,state]);
     });
   }
-  async function syntheticActiveDomain(id:string,warehouse:string,openingLines:any[]=[],writeOpening?:(m:any,manifestId:string)=>Promise<any>){
-    await db.transaction(async m=>{
-      const manifest=randomUUID();
-      await m.query(`INSERT INTO production_cutover_manifests(id,document_no,company_code,warehouse_code,intent_key,creation_hash,boundary,payload,created_by)
-        VALUES($1,$2,'COMP-A',$3,$2,repeat('d',64),$4,$5,'isolated count maker')`,[manifest,`COUNT-${manifest}`,warehouse,
-          JSON.stringify({productCodes:['PRD-EGG-RAW'],houses:[{houseCode:'HOUSE-A',firstProductionDate:'2026-11-17'}]}),JSON.stringify({openingLines,postingDate:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Singapore'}).format(new Date())})]);
-      await m.query(`UPDATE production_cutover_manifests SET state='READY',version=version+1,snapshot='{}',snapshot_sha256=repeat('d',64),content_hash=repeat('d',64) WHERE id=$1`,[manifest]);
-      for(const [role,actor,name] of [['BUSINESS','1','maker'],['FINANCE','2','approver']]){
-        const file=`FILE-COUNT-${warehouse}-${role}`;
-        await m.query(`INSERT INTO file_metadata(file_id,status,visibility,mime_type,module_code,owner_type,owner_id,company_code,store_code,uploaded_by,checksum)
-          VALUES($1,'ACTIVE','PROTECTED','application/pdf','PRODUCTION_CUTOVER','WAREHOUSE',$2,'COMP-A','SITE-A',$3,repeat('d',64)) ON CONFLICT DO NOTHING`,[file,warehouse,name]);
-        await m.query(`INSERT INTO production_cutover_signatures(id,manifest_id,signature_role,content_hash,snapshot_sha256,signed_by,evidence_file_id,evidence_checksum,reason)
-          VALUES($1,$2,$3,repeat('d',64),repeat('d',64),$4,$5,repeat('d',64),'Isolated synthetic count signature')`,[randomUUID(),manifest,role,actor,file]);
-      }
-      await m.query(`UPDATE production_cutover_manifests SET state='APPROVED',version=version+1 WHERE id=$1`,[manifest]);
-      await m.query(`INSERT INTO production_inventory_domain_states(id,company_code,warehouse_code,product_code,created_by)
-        VALUES($1,'COMP-A',$2,'PRD-EGG-RAW','isolated count maker')`,[id,warehouse]);
-      const openingReceipt=randomUUID();
-      for(const [state,version] of [['FENCED',1],['ACTIVE',2]]){
-        await m.query(`INSERT INTO production_inventory_domain_events(id,domain_id,state,version,manifest_id,intent_key,content_hash,reason,signed_by,evidence_file_id,evidence_checksum)
-          VALUES($1::uuid,$2,$3,$4,$5,$1::text,repeat('d',64),'Synthetic zero opening state operation','1',$6,repeat('d',64))`,
-          [randomUUID(),id,state,version,manifest,`FILE-COUNT-${warehouse}-BUSINESS`]);
-        await m.query('UPDATE production_inventory_domain_states SET state=$2,version=$3 WHERE id=$1',[id,state,version]);
-        if(state==='FENCED')await m.query(`INSERT INTO production_opening_domain_claims(domain_id,manifest_id,opening_receipt_id,scope_id,content_hash,claimed_by)
-          VALUES($1,$2,$3,'20000000-0000-0000-0000-000000000001',repeat('d',64),'1')`,[id,manifest,openingReceipt]);
-      }
-      const receipt=writeOpening?await writeOpening(m,manifest):{synthetic:true,totalOpening:0,batches:[]};
-      await m.query(`INSERT INTO production_opening_receipts(id,handover_ref,company_code,warehouse_code,scope_id,evidence_sha256,manifest,created_by,receipt)
-        VALUES($1,$2,'COMP-A',$3,'20000000-0000-0000-0000-000000000001',repeat('d',64),$4,'1',$5)`,[openingReceipt,`SYNTHETIC-ZERO-${manifest}`,warehouse,JSON.stringify({manifestId:manifest}),JSON.stringify(receipt)]);
-      await m.query(`UPDATE production_cutover_manifests SET state='APPLIED',version=version+1,applied_at=now(),receipt=$2 WHERE id=$1`,[manifest,JSON.stringify(receipt)]);
-    });
+  function syntheticActiveDomain(id:string, warehouse:string, lines:any[]=[], write?:(m:any,id:string)=>Promise<any>) {
+    return seedSyntheticDomain(db,id,warehouse,lines,write);
   }
   it('separates a shared inventory-domain pause from a house pause and a purchase-source pause',async()=>{
     await syntheticActiveDomain('50000000-0000-0000-0000-000000000001','WH-A');

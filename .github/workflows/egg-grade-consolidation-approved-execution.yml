@@ -35,7 +35,7 @@ jobs:
     timeout-minutes: 15
     environment: production
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Validate expected candidate count
         env:
           EXPECTED_N: ${{ inputs.expected_candidate_n }}
@@ -46,7 +46,7 @@ jobs:
           [[ "$EXPECTED_FILLED" =~ ^[0-9]+$ ]] || { echo 'expected_already_filled must be a non-negative integer' >&2; exit 1; }
 
       - name: Update canonical BROKEN name in its own transaction
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
         with:
@@ -104,7 +104,7 @@ jobs:
             SQL
 
       - name: Backfill only verified daily-log rows in a separate transaction
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
           EXPECTED_N: ${{ inputs.expected_candidate_n }}
@@ -190,7 +190,7 @@ jobs:
             SQL
 
       - name: Immediate read-only verification
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
           EXPECTED_N: ${{ inputs.expected_candidate_n }}
@@ -245,7 +245,7 @@ jobs:
             SQL
 
       - name: Delayed read-only concurrency verification
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
         with:

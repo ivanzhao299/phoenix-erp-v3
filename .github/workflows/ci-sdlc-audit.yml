@@ -1,0 +1,46 @@
+name: Workflow and permission drift
+on:
+  schedule:
+    - cron: '27 22 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sdlc-inventory
+  cancel-in-progress: false
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Refuse forks or non-main diagnostics
+        if: github.repository != 'ivanzhao299/phoenix-erp-v3' || github.ref != 'refs/heads/main'
+        run: exit 1
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 20
+      - name: Install the locked parser without lifecycle hooks
+        run: pnpm --filter phoenix-erp install --ignore-scripts --frozen-lockfile
+      - name: Read only workflow IDs, paths and states
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate 'repos/ivanzhao299/phoenix-erp-v3/actions/workflows?per_page=100' \
+            --jq '.workflows[] | [.id,.path,.state] | @tsv' > "$RUNNER_TEMP/registry.tsv"
+      - name: Check pinned actions, permissions, timeouts, retired entries and registration drift
+        env:
+          PROTECTED_MAIN: ${{ github.ref_protected }}
+        run: |
+          node --test scripts/ci/check-actions-policy.test.mjs scripts/ci/review-authorization.test.mjs
+          node scripts/ci/sdlc-drift.mjs "$RUNNER_TEMP/registry.tsv"

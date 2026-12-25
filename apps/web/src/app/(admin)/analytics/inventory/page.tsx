@@ -78,7 +78,7 @@ function fmtDate(d: string | null | undefined) {
 }
 
 function fmtNum(n: number | null | undefined, dec = 1) {
-  if (n === null || n === undefined) return "0";
+  if (n == null || !Number.isFinite(n)) return "—";
   return Number(n).toLocaleString("zh-CN", { maximumFractionDigits: dec });
 }
 
@@ -101,7 +101,7 @@ const GRADE_COLORS: Record<string, string> = {
 };
 
 const pageStyle: CSSProperties = {
-  padding: "24px 32px 40px",
+  padding: "24px clamp(0px, 8vw - 32px, 32px) 40px",
   maxWidth: 1440,
   margin: "0 auto",
 };
@@ -190,6 +190,7 @@ export default function InventoryAnalyticsPage() {
   const ratioByUnit = insightsAvailable && insights.salesOutToAvailableStatus === 'MIXED_UNITS'
     ? (insights.salesOutToAvailableByUnit ?? []).map(row => `${row.unit}: ${row.rate === null ? t('analytics.not_applicable', '不适用') : fmtNum(row.rate, 2)}`).join(' · ')
     : undefined;
+  const costsAvailable = insightsAvailable && insights.costPendingBatches != null && Number.isFinite(insights.costPendingBatches);
   const costPendingByUnit = insightsAvailable
     ? (insights.costPendingByUnit ?? []).filter(row => row.quantity > 0).map(row => `${row.unit}: ${fmtNum(row.quantity)}`).join(' · ')
     : undefined;
@@ -259,7 +260,7 @@ export default function InventoryAnalyticsPage() {
       {!loading && !error && (
         <>
           {/* 统计卡片 */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(260px,1fr))", gap: 16, marginBottom: 18 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(260px,100%),1fr))", gap: 16, marginBottom: 18 }}>
             <StatCard
               icon={Layers}
               title={t("analytics.inventory_active_batches", "活跃批次数")}
@@ -293,10 +294,10 @@ export default function InventoryAnalyticsPage() {
             <StatCard
               icon={AlertCircle}
               title={t('analytics.inventory_cost_pending', '待核库存成本')}
-              value={insightsAvailable ? fmtNum(insights.costPendingBatches, 0) : t('analytics.unavailable', '不可用')}
-              sub={insightsAvailable
-                ? costPendingByUnit || t('analytics.no_pending_cost', '无待核成本')
-                : t('analytics.turnover_unavailable_hint', '统计暂不可用或当前无可用库存')}
+              value={costsAvailable ? fmtNum(insights.costPendingBatches, 0) : t('analytics.unavailable', '不可用')}
+              sub={!costsAvailable ? t('analytics.cost_unavailable', '成本数据暂不可用')
+                : insights.costPendingBatches === 0 ? t('analytics.no_pending_cost', '无待核成本')
+                : [t('analytics.pending_excluded', '含未核成本，暂不显示完整估值'), costPendingByUnit].filter(Boolean).join(' · ')}
               color={insightsAvailable && (insights.costPendingBatches ?? 0) > 0 ? 'var(--status-warning)' : 'var(--color-accent)'}
             />
             <StatCard

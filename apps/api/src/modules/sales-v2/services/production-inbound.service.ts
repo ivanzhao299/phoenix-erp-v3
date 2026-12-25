@@ -1,3 +1,4 @@
+import { checkReservedHouse } from '../../wms/first-site-policy';
 import { claimInitialEggInventoryRoute } from './initial-egg-inventory-route';
 import { normalizeGradeQuantityMap } from '../../farm/daily-report-grades';
 import { SkuPolicy } from '../../product-master/services/sku-policy';
@@ -422,6 +423,7 @@ export class ProductionInboundService {
     const run = async (mgr: any) => {
       if (dto.houseCode) await mgr.query("SELECT pg_advisory_xact_lock(hashtext('phoenix:daily-house'),hashtext($1))",[dto.houseCode]);
       if (dto.houseCode) {
+        await checkReservedHouse(mgr, dto.houseCode, 'legacy');
         const [schema]=await mgr.query("SELECT to_regclass('production_cutover_scopes') AS scopes");
         if (schema?.scopes && (await mgr.query(`SELECT id FROM production_cutover_scopes
           WHERE company_code=$1 AND house_code=$2 AND state<>'DRAFT' FOR SHARE`,[companyCode,dto.houseCode])).length) {

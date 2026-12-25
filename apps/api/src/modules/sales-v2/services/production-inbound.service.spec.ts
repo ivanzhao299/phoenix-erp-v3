@@ -81,6 +81,7 @@ describe('ProductionInboundService master-data resolution', () => {
               selected = rows;
               return rows;
             }
+            if (sql.includes('FROM pg_catalog.pg_db_role_setting')) return []; // Unreserved legacy house.
             if (sql.includes('pg_advisory_xact_lock') || sql.includes('FROM inv_batches') || sql.includes('to_regclass') || sql.includes('brd_egg_day_routes')) return [];
             return await query(sql, values);
           } };

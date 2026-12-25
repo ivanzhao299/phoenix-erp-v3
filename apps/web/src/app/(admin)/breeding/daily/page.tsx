@@ -1,5 +1,7 @@
 'use client';
 
+import { firstSite } from '@/lib/first-site';
+import ProductionReportForm from '@/components/breeding/ProductionReportForm';
 import { useState, useEffect, useRef, useCallback, Fragment, useMemo } from 'react';
 import { useSearchParams } from 'next/navigation';
 import u from "@/styles/uix-utils.module.css";
@@ -75,6 +77,15 @@ const mkRow = (id: number, shift: string) => ({
   gradeQty: {} as Record<string, string>,
 });
 export default function DailyPage() {
+  return firstSite ? <PilotDailyPage /> : <StandardDailyPage />;
+}
+
+function PilotDailyPage() {
+  const { user } = usePermission('MENU_FARM_DAILY');
+  return <ProductionReportForm desktop key={String(user.userId ?? user.id ?? user.username ?? '')} />;
+}
+
+function StandardDailyPage() {
   const {user={}}=usePermission('MENU_FARM_DAILY');
   return <DailyEntry key={String(user.userId??user.id??user.username??'')}/>;
 }

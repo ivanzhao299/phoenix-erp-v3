@@ -22,8 +22,14 @@ run-name: ${{ (inputs.modern_schema_resume_owner == 'inspect1123' || startsWith(
 on:
   push:
     branches: [main]
+  # Re-evaluate the live review after signing, editing or revoking it.
+  pull_request_review:
+    types: [submitted, edited, dismissed]
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, converted_to_draft]
     branches: [main]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       mode:
@@ -140,7 +146,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         shell: bash
         env:
-          BEFORE_SHA: ${{ github.event.before }}
+          BEFORE_SHA: ${{ github.event.merge_group.base_sha || github.event.before }}
         run: |
           # Baseline lifecycle may append a docs-only audit commit after an
           # application commit. Inspect the complete push range so the audit
@@ -165,7 +171,7 @@ jobs:
         uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         with:
           # base 用 HEAD~1(push) 或 PR base
-          base: ${{ github.event.before || github.base_ref || 'HEAD~1' }}
+          base: ${{ github.event.merge_group.base_sha || github.event.before || github.base_ref || 'HEAD~1' }}
           filters: |
             web_only:
               - 'apps/web/**'
@@ -201,7 +207,7 @@ jobs:
           MANUAL_RUN_MIG: ${{ inputs.run_migrations || 'auto' }}
           IS_DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
           IS_PUSH:    ${{ github.event_name == 'push' }}
-          IS_PR:      ${{ github.event_name == 'pull_request' }}
+          IS_PR:      ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' }}
           WEB_ONLY:    ${{ steps.changes.outputs.web_only }}
           WEB_DEPS:    ${{ steps.changes.outputs.web_deps }}
           API_OR_DB:   ${{ steps.changes.outputs.api_or_db }}
@@ -322,7 +328,7 @@ jobs:
             ops-only)
               echo "build_web=false" >> $GITHUB_OUTPUT
               echo "build_api=false" >> $GITHUB_OUTPUT
-              echo "run_test=false"  >> $GITHUB_OUTPUT
+              echo "run_test=true"  >> $GITHUB_OUTPUT
               echo "run_mig=false"   >> $GITHUB_OUTPUT
               ;;
             web)
@@ -357,12 +363,264 @@ jobs:
           esac
           echo "mode=$MODE" >> $GITHUB_OUTPUT
 
+  security:
+    uses: ./.github/workflows/ci-security.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
+  r3-trials:
+    uses: ./.github/workflows/r3-single-trials.yml
+    permissions:
+      contents: read
+
+  phoenix-required:
+    # Dispatch repeats validation on the same SHA. Only the push run owns the main check.
+    name: ${{ github.event_name == 'workflow_dispatch' && 'phoenix-release-recheck' || 'phoenix-required' }}
+    if: always()
+    needs: [detect-changes, engineering, validation, test, r3-trials, security]
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: phoenix-proof-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/proofs
+          merge-multiple: false
+      - name: Require all jobs and exactly one proof per scenario and attempt
+        env:
+          PHOENIX_NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/r0/required.mjs verify "$RUNNER_TEMP/proofs"
+
+  validation:
+    name: Clean schema rehearsal and unit tests
+    env:
+      R0_CASE_SOURCE: ${{ github.event.repository.private && 'controlled' || 'engineering' }}
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_test == 'true' && !inputs.modern_schema_resume_owner && needs.detect-changes.outputs.held_receipt_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: "20"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify isolated empty installs and restore (structure only)
+        env:
+          R0_EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker pull postgres:18.6-bookworm@sha256:f1ea2a1a4fb7b68d4836be1fdcb8a6466a89b072158bf9d97663600538c294c5
+          docker tag postgres:18.6-bookworm@sha256:f1ea2a1a4fb7b68d4836be1fdcb8a6466a89b072158bf9d97663600538c294c5 postgres:18.6-bookworm
+          bash scripts/r0/rehearse-empty.sh
+      - name: API unit tests
+        run: pnpm --filter phoenix-erp-v3-nest exec jest --runInBand
+      - name: Web unit tests
+        run: pnpm test:web
+      - name: Require original scope, approvals and field evidence in private validation
+        if: github.event.repository.private == true
+        run: pnpm r0:field-verify
+      - name: R0 independent install, recovery and browser acceptance
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+          R0_BROWSER: "1"
+        run: |
+          set -euo pipefail
+          bash scripts/check-ts-migration-down.sh apps/api/src/database/migrations/r0
+          bash scripts/check-ts-migration-no-data-dml.sh apps/api/src/database/migrations/r0
+          pnpm --filter web run build:r0
+          pnpm --filter web exec playwright install --with-deps chromium --only-shell
+          bash scripts/r0/first-site.sh | tee "$RUNNER_TEMP/first-site.log"
+          node scripts/r0/required.mjs collect first-site "$RUNNER_TEMP/first-site.log"
+          R0_PACKAGE=core bash scripts/r0/acceptance.sh | tee "$RUNNER_TEMP/r2-browser.log"
+          node scripts/r0/required.mjs collect r2-browser "$RUNNER_TEMP/r2-browser.log"
+          R0_PACKAGE=all bash scripts/r0/acceptance.sh | tee "$RUNNER_TEMP/r3-combined.log"
+          node scripts/r0/required.mjs collect r3-combined "$RUNNER_TEMP/r3-combined.log"
+      - name: R2 single-farm load and idempotency on a separate empty fixture
+        env:
+          R0_CAPACITY: "1"
+          R0_PACKAGE: core
+          R0_BROWSER: "0"
+        run: |
+          set -euo pipefail
+          bash scripts/r0/acceptance.sh | tee "$RUNNER_TEMP/capacity.log"
+          node scripts/r0/required.mjs collect capacity "$RUNNER_TEMP/capacity.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: phoenix-proof-${{ github.run_id }}-${{ github.run_attempt }}-validation
+          path: |
+            ${{ runner.temp }}/first-site.json
+            ${{ runner.temp }}/r2-browser.json
+            ${{ runner.temp }}/r3-combined.json
+            ${{ runner.temp }}/capacity.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify non-root pilot image, SBOM and restart
+        run: |
+          set -euo pipefail
+          mkdir -p tmp/r0
+          bash scripts/r0/image.sh | tee tmp/r0/build-pilot.log
+          image=$(sed -n 's/^PILOT_IMAGE=//p' tmp/r0/build-pilot.log)
+          image_id=$(docker image inspect --format '{{.Id}}' "$image")
+          R0_CAPTURE_CANDIDATE=1 bash scripts/r0/supply-chain.sh pilot "$image_id"
+          bash scripts/r0/image-smoke.sh "$image_id"
+          node scripts/r0/candidate.mjs seal "$image_id"
+          bash scripts/r0/candidate-replay.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected == true && github.event.repository.private == true && github.repository == 'ivanzhao299/phoenix-erp-v3' && vars.PHOENIX_CANDIDATE_SHA == github.sha
+        with:
+          name: pilot-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tmp/r0/candidate/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  # Staging only. Do not expose the archive on a public repository or create a new package.
+  candidate:
+    name: Verify restricted pilot registry
+    needs: phoenix-required
+    if: needs.phoenix-required.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected == true && github.event.repository.private == true && github.repository == 'ivanzhao299/phoenix-erp-v3' && vars.PHOENIX_CANDIDATE_SHA == github.sha
+    runs-on: ubuntu-latest
+    environment: phoenix-candidate
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      PILOT_REPO: ghcr.io/ivanzhao299/phoenix-erp-v3/pilot
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: "20"
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: pilot-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tmp/r0/candidate
+      - name: Validate archive and source without credentials
+        run: node scripts/r0/candidate.mjs verify
+      - name: Require an existing private package before registry login
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api users/ivanzhao299/packages/container/phoenix-erp-v3%2Fpilot --jq .visibility)" = private
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish a unique staging reference and check its config by immutable digest
+        id: register
+        run: |
+          set -euo pipefail
+          image_id=$(node scripts/r0/candidate.mjs verify)
+          docker load --input tmp/r0/candidate/pilot.tar >/dev/null
+          test "$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image_id")" = "$image_id linux/amd64"
+          tag="$PILOT_REPO:run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker tag "$image_id" "$tag"
+          docker push "$tag" | tee "$RUNNER_TEMP/published"
+          digest=$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/published")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          ref="$PILOT_REPO@$digest"
+          docker pull --platform linux/amd64 "$ref"
+          docker save -o "$RUNNER_TEMP/readback.tar" "$ref"
+          node scripts/r0/candidate.mjs readback "$RUNNER_TEMP/readback.tar"
+          bash scripts/r0/supply-chain.sh image "$ref"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          node -e 'const fs=require("node:fs"); const saved=require("./tmp/r0/candidate/candidate.json"); fs.writeFileSync("registration.json",JSON.stringify({...saved,ref:process.argv[1]}),{flag:"wx"})' "$ref"
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-name: ${{ env.PILOT_REPO }}
+          subject-digest: ${{ steps.register.outputs.digest }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: registration.json
+      - name: Verify both subjects and bind signer to the main workflow and source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.register.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for subject in "oci://$PILOT_REPO@$DIGEST" registration.json; do
+            gh attestation verify "$subject" --repo "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
+              --source-digest "$GITHUB_SHA" --source-ref refs/heads/main \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/deploy.yml"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pilot-registration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            registration.json
+            tmp/r0/candidate/pilot.cdx.json
+          if-no-files-found: error
+          retention-days: 30
+
+  engineering:
+    name: Engineering and source security
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_test == 'true' && !inputs.modern_schema_resume_owner && needs.detect-changes.outputs.held_receipt_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: "20"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Require engineering and source security checks
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
+        run: |
+          set -euo pipefail
+          if [[ "$BASE_SHA" =~ ^0+$ ]]; then BASE_SHA=HEAD^; fi
+          node --test scripts/r0/*.test.mjs scripts/ci/release-boundary.test.mjs
+          pnpm lint:api
+          node scripts/lint/web-lint.mjs changed --base "$BASE_SHA"
+          pnpm lint:web:ratchet
+          bash scripts/r0/supply-chain.sh source
+
+  # ════════════════════════════════════════════════════════════════════════
+  # Job 1: Type-check & Regression
+  # ════════════════════════════════════════════════════════════════════════
   test:
     name: Type-check & Regression
     needs: detect-changes
     if: needs.detect-changes.outputs.run_test == 'true' && !inputs.modern_schema_resume_owner && needs.detect-changes.outputs.held_receipt_only != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     services:
       postgres:
@@ -614,21 +872,25 @@ jobs:
 
   # ════════════════════════════════════════════════════════════════════════
   # Job 2: Build & Push 镜像 — matrix 按 detect 输出动态裁剪
-  # Builds require completed tests.
+  # Application artifacts require completed regression and supply-chain checks.
   # web/api 只构 1 个,full 构 2 个
   # ════════════════════════════════════════════════════════════════════════
   build-push:
     name: Build & Push ${{ matrix.target }}
-    needs: [detect-changes, test]
+    needs: [detect-changes, test, engineering, validation, phoenix-required]
     outputs:
       api_digest: ${{ steps.evidence.outputs.api_digest }}
       web_digest: ${{ steps.evidence.outputs.web_digest }}
     if: |
       success() &&
       !inputs.modern_schema_resume_owner &&
+      github.event.repository.private == true &&
       needs.detect-changes.outputs.held_receipt_only != 'true' &&
       (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) &&
       github.ref == 'refs/heads/main' &&
+      needs.phoenix-required.result == 'success' &&
+      needs.validation.result == 'success' &&
+      needs.engineering.result == 'success' &&
       needs.test.result == 'success' &&
       (needs.detect-changes.outputs.build_web == 'true' || needs.detect-changes.outputs.build_api == 'true')
     runs-on: ubuntu-latest
@@ -684,11 +946,7 @@ jobs:
         with:
           images: ${{ env.IMAGE_PREFIX }}/${{ matrix.target }}
           tags: |
-            type=raw,value=latest
-            # P5(评分补强)：除 latest 外，每次推一个不可变的 per-commit SHA tag 进 ghcr，
-            #   作为确定的回滚目标（节点本地被 prune 也无妨，registry 保留）。
-            #   回滚：docker compose 用 IMAGE_TAG=sha-<commit> 重拉旧镜像即可。
-            type=sha,format=long,prefix=sha-
+            type=raw,value=candidate-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Build & push ${{ matrix.target }} image
         id: build
@@ -698,6 +956,8 @@ jobs:
           context: .
           file: apps/${{ matrix.target }}/Dockerfile
           push: true
+          provenance: mode=max
+          sbom: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -720,11 +980,16 @@ jobs:
           docker pull "$PUBLISHED_IMAGE" >/dev/null
           ACTUAL_REVISION="$(docker image inspect "$PUBLISHED_IMAGE" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
           test "$ACTUAL_REVISION" = "$EXPECTED_REVISION"
+          docker buildx imagetools inspect "$PUBLISHED_IMAGE" --format '{{json .Provenance.SLSA}}' | jq -e '(.buildType // .buildDefinition.buildType) | type == "string" and length > 0' >/dev/null
+          docker buildx imagetools inspect "$PUBLISHED_IMAGE" --format '{{json .SBOM.SPDX}}' | jq -e '.packages | type == "array" and length > 0' >/dev/null
+          bash scripts/r0/supply-chain.sh image "$PUBLISHED_IMAGE"
+          # Only a verified candidate receives a release tag. Never rebuild during promotion.
+          docker buildx imagetools create --prefer-index=false -t "${PUBLISHED_IMAGE%@*}:sha-$EXPECTED_REVISION" "$PUBLISHED_IMAGE"
           echo "${TARGET}_digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "OCI_REVISION_CONTRACT=PASS"
 
   # ════════════════════════════════════════════════════════════════════════
-  # Job 3b: web/api/full deploy — 完整 ssh 部署(按 mode 裁剪步骤)
+  # Job 3: web/api/full deploy — 完整 ssh 部署(按 mode 裁剪步骤)
   # Full follow-up releases keep the API/Web runtime pair on one descendant SHA.
   # ════════════════════════════════════════════════════════════════════════
   deploy:
@@ -735,6 +1000,7 @@ jobs:
       needs.detect-changes.result == 'success' &&
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
+      github.event.repository.private == true &&
       inputs.approve_production == true &&
       (needs.detect-changes.outputs.mode == 'web' || needs.detect-changes.outputs.mode == 'api' || needs.detect-changes.outputs.mode == 'full') &&
       github.ref_protected == true &&
@@ -758,6 +1024,16 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
+        with:
+          persist-credentials: false
+      - name: Require current protected revision and verified shadow runs before accessing deployment payloads
+        env:
+          GH_TOKEN: ${{ secrets.PHOENIX_READINESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node scripts/r0/github-readiness.mjs --release-check
       - name: Prepare reviewed production control payload
         if: inputs.modern_schema_release != true
         run: |
@@ -1072,7 +1348,6 @@ jobs:
             RUN_MIG="${RUN_MIG:-false}"
             echo "MIGRATION_BASELINE_SOURCE=RUNNING_API_REVISION; RUN_MIG=$RUN_MIG"
 
-
             if [ "${ROTATE_CHANJET_CREDENTIALS:-false}" = true ]; then
               export PHOENIX_ENV_STAGING_DIRECTORY=/data/.phoenix-env-staging
               node scripts/ops/update-managed-chanjet-env.mjs
@@ -1113,8 +1388,10 @@ jobs:
             if [ "$BUILD_WEB" = "true" ]; then
               export WEB_IMAGE="ghcr.io/ivanzhao299/phoenix-erp-v3/web:sha-${TARGET_SHA}"
               docker compose pull web
-              [[ "$VERIFIED_WEB_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-              docker image inspect "$WEB_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -Fx "${WEB_IMAGE%:*}@$VERIFIED_WEB_DIGEST" >/dev/null
+              if [ -z "${MODERN_SCHEMA_WEB_SELECTION:-}" ] && [[ "${HELD_FOLLOW_UP:-}" != *-verify-* ]]; then
+                [[ "$VERIFIED_WEB_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+                docker image inspect "$WEB_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -Fx "${WEB_IMAGE%:*}@$VERIFIED_WEB_DIGEST" >/dev/null
+              fi
               production_state candidate web "$WEB_IMAGE"
             fi
 

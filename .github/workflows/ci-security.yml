@@ -1,7 +1,11 @@
 name: AI Delivery CI Security
 
 on:
+  # Re-evaluate the live review after signing, editing or revoking it.
+  pull_request_review:
+    types: [submitted, edited, dismissed]
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, converted_to_draft]
     branches: [main]
     paths-ignore:
       - 'docs/ops/**'
@@ -10,28 +14,68 @@ on:
     paths-ignore:
       - 'docs/ops/**'
   workflow_dispatch: {}
+  workflow_call: {}
 
 concurrency:
-  group: ci-security-${{ github.ref }}
+  group: ci-security-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
+permissions:
+  contents: read
+
 jobs:
+  authorization:
+    # This job never checks out or executes a PR head. No approval on bootstrap or merge queues.
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      freeze: ${{ steps.review.outputs.freeze }}
+      security: ${{ steps.review.outputs.security }}
+    steps:
+      - name: Check out the trusted base for read-only approval verification
+        if: ((github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && github.event.pull_request.base.ref == 'main' && github.event.pull_request.base.sha != '') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && github.ref_protected)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci/review-authorization.mjs
+          sparse-checkout-cone-mode: false
+      - name: Resolve live labels and scoped reviews for this exact SHA
+        id: review
+        if: hashFiles('scripts/ci/review-authorization.mjs') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PHOENIX_REVIEW_MODE: ${{ vars.PHOENIX_REVIEW_MODE }}
+          FREEZE_REVIEWER_IDS: ${{ vars.PHOENIX_FREEZE_REVIEWER_IDS }}
+          SECURITY_REVIEWER_IDS: ${{ vars.PHOENIX_SECURITY_REVIEWER_IDS }}
+        run: node scripts/ci/review-authorization.mjs
+
   security:
+    needs: authorization
+    permissions:
+      contents: read
     name: Static Security And Freeze Gates
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 20
+
+      - name: Verify review scope and failure handling
+        run: node --test scripts/ci/changed-for-review.test.mjs
 
       - name: Check immutable migration receipt and activation transport evidence
         run: node --test scripts/ops/record-migration-apply-receipt.test.mjs scripts/ops/migration-apply-receipt.test.mjs scripts/ops/chanjet-admission-schema-receipt.test.mjs scripts/ops/sku-source-activation.test.mjs scripts/ops/sku-source-activation-transport.test.mjs
@@ -43,7 +87,12 @@ jobs:
         run: node --test scripts/ops/readonly-audit-transport.test.mjs scripts/ops/production-host-container-inventory.test.mjs
 
       - name: Install pinned YAML parser for transport gate
-        run: npm install --no-save --ignore-scripts js-yaml@4.1.1
+        run: npm install --no-save --ignore-scripts js-yaml@4.3.2
+
+      - name: Verify workflow permissions, pinned references and review decisions
+        run: |
+          node --test scripts/ci/pull-fixture-image.test.mjs scripts/ci/check-actions-policy.test.mjs scripts/ci/review-authorization.test.mjs
+          node scripts/ci/check-actions-policy.mjs
 
       - name: Check approved production SSH entry
         run: |
@@ -60,14 +109,14 @@ jobs:
           FREEZE_BASE_REF: ${{ github.base_ref || 'main' }}
           # A merged main push is the reviewed release boundary. Keep PRs
           # strict, while allowing post-merge verification to run all gates.
-          ALLOW_FREEZE_TOUCH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'reviewed-frozen-boundary')) }}
+          ALLOW_FREEZE_TOUCH: ${{ needs.authorization.outputs.freeze == 'true' }}
         run: node scripts/ci/check-freeze-boundaries.mjs
 
       - name: Check security regression signals
         if: always()
         env:
           SECURITY_BASE_REF: ${{ github.base_ref || 'main' }}
-          ALLOW_SECURITY_TOUCH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'reviewed-security-touch')) }}
+          ALLOW_SECURITY_TOUCH: ${{ needs.authorization.outputs.security == 'true' }}
         run: node scripts/ci/check-security-regression.mjs
 
       - name: Check nullable-in-unique constraints
@@ -113,6 +162,6 @@ jobs:
         env:
           FREEZE_BASE_REF: ${{ github.base_ref || 'main' }}
           SECURITY_BASE_REF: ${{ github.base_ref || 'main' }}
-          ALLOW_FREEZE_TOUCH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'reviewed-frozen-boundary')) }}
-          ALLOW_SECURITY_TOUCH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'reviewed-security-touch')) }}
+          ALLOW_FREEZE_TOUCH: ${{ needs.authorization.outputs.freeze == 'true' }}
+          ALLOW_SECURITY_TOUCH: ${{ needs.authorization.outputs.security == 'true' }}
         run: node scripts/ci/check-w5-closeout-gate.mjs

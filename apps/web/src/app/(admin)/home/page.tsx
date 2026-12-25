@@ -27,7 +27,8 @@ import { useLanguage } from "@/contexts/LanguageContext";
 import { buildHomeFarmKpi, type HomeFarmKpiState } from "@/lib/home-farm-kpi";
 import { getHomeFarmKpiRequestPlan } from "@/lib/home-request-plan";
 import { resolveHomeHeroMetricHref, resolveProcurementCenterHref } from "@/lib/home-navigation";
-import { getFirstAccessiblePath, type PermissionChecker } from "@/components/layout/Sidebar";
+import { firstSite } from '@/lib/first-site';
+import { getVisibleMenu, getFirstAccessiblePath, type PermissionChecker } from "@/components/layout/Sidebar";
 import { cockpitCard, inlineBadge, kpiCardCompact, kpiCardCompactLabel, kpiCardCompactValue } from "@/components/design-system/cockpit-styles";
 import styles from "./home.module.css";
 
@@ -110,6 +111,28 @@ function ctaFor(role: string | undefined, todo: number, hasPermission: Permissio
 
 // ── 主组件 ───────────────────────────────────────────
 export default function HomePage() {
+  return firstSite ? <FirstSiteHome /> : <StandardHome />;
+}
+
+function FirstSiteHome() {
+  const { hasPermission } = useAuth();
+  const { t } = useLanguage();
+  const groups = getVisibleMenu(hasPermission).filter(item => item.children?.length);
+  return <section style={{padding:24}}>
+    <h1>{t('firstSite.home','首场工作台')}</h1>
+    {!groups.length && <p>{t('firstSite.noMenus','暂无已授权的业务菜单，请联系管理员。')}</p>}
+    {groups.map(group => <section key={group.id} style={{marginTop:24}}>
+      <h2>{t('menu.'+group.id, group.label)}</h2>
+      <div style={{display:'flex',gap:12,flexWrap:'wrap',marginTop:12}}>
+        {group.children?.map(item => item.path && <Link key={item.id} prefetch={false}
+          style={{padding:16,border:'1px solid var(--border)',borderRadius:8}}
+          href={item.path}>{t('menu.'+item.id,item.label)}</Link>)}
+      </div>
+    </section>)}
+  </section>;
+}
+
+function StandardHome() {
   const { user, hasPermission } = useAuth();
   const { t } = useLanguage();
   const masterDataPath = getFirstAccessiblePath(hasPermission, 'master-data');

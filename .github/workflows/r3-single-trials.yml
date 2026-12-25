@@ -1,0 +1,102 @@
+name: R3 isolated package trials
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  trial:
+    name: R${{ matrix.package }} standalone on a fresh R2 fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        package: ["31", "32", "33", "34", "35", "36", "37"]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: "20"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm r0:build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+      - name: Replay one trial, stop writes, re-enable and recover with all switches off
+        env:
+          R0_PACKAGE: ${{ matrix.package }}
+          R0_BROWSER: "0"
+        run: |
+          set -euo pipefail
+          docker pull postgres:18.6-bookworm@sha256:f1ea2a1a4fb7b68d4836be1fdcb8a6466a89b072158bf9d97663600538c294c5
+          docker tag postgres:18.6-bookworm@sha256:f1ea2a1a4fb7b68d4836be1fdcb8a6466a89b072158bf9d97663600538c294c5 postgres:18.6-bookworm
+          bash scripts/r0/acceptance.sh | tee "$RUNNER_TEMP/trial.log"
+          grep -F "R3_RESUMED=PASS module=$R0_PACKAGE " "$RUNNER_TEMP/trial.log"
+          grep -F "R3_SINGLE_GATE=PASS module=$R0_PACKAGE " "$RUNNER_TEMP/trial.log"
+          grep -F "R3_SINGLE_RESTORED=$R0_PACKAGE/" "$RUNNER_TEMP/trial.log"
+          if [[ "$R0_PACKAGE" == 37 ]]; then
+            grep -Fx 'R3_RECOVERED_OFF=PASS persisted-editions=0' "$RUNNER_TEMP/trial.log"
+            grep -Fx 'R3_POST_RESTORE=NO_EDITION module=37 nodes=2 new-grant=1 writes=403 history=unissued' "$RUNNER_TEMP/trial.log"
+          else
+            grep -Ex "R3_POST_RESTORE=PASS module=$R0_PACKAGE nodes=2 new-grant=1 writes=403 history=[1-9][0-9]*" "$RUNNER_TEMP/trial.log"
+          fi
+          if [[ "$R0_PACKAGE" == 36 ]]; then
+            grep -Fx 'R36_RESTORED_SCOPE=PASS revoked=403 collector=403 lease=403 nodes=2' "$RUNNER_TEMP/trial.log"
+          fi
+          grep -Fx 'R0_CLEAN_INSTALL=PASS R0_RESTORE=PASS' "$RUNNER_TEMP/trial.log"
+          node scripts/r0/required.mjs collect single-${{ matrix.package }} "$RUNNER_TEMP/trial.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: phoenix-proof-${{ github.run_id }}-${{ github.run_attempt }}-single-${{ matrix.package }}
+          path: ${{ runner.temp }}/single-${{ matrix.package }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  issued:
+    name: R37 issued report recovery on an independent fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: "20"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm r0:build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+      - name: Recover an issued report separately from the unissued trial
+        env:
+          R0_PACKAGE: "37"
+          R0_BROWSER: "0"
+          R0_ISSUE_DRILL: "1"
+        run: |
+          set -euo pipefail
+          docker pull postgres:18.6-bookworm@sha256:f1ea2a1a4fb7b68d4836be1fdcb8a6466a89b072158bf9d97663600538c294c5
+          docker tag postgres:18.6-bookworm@sha256:f1ea2a1a4fb7b68d4836be1fdcb8a6466a89b072158bf9d97663600538c294c5 postgres:18.6-bookworm
+          bash scripts/r0/acceptance.sh | tee "$RUNNER_TEMP/edition.log"
+          grep -Fx 'R3_RECOVERED_OFF=PASS persisted-editions=1' "$RUNNER_TEMP/edition.log"
+          grep -Fx 'R3_SINGLE_RESTORED=37/28000/0/6000/9853/11853' "$RUNNER_TEMP/edition.log"
+          grep -Fx 'R37_CORRUPTION=PASS nodes=2 changed-cash=409 leaked=0 repaired=200' "$RUNNER_TEMP/edition.log"
+          grep -Fx 'R37_RESTORED_EDITION=PASS nodes=2 frozen=240/40 limited=403 export=403 revoked=403' "$RUNNER_TEMP/edition.log"
+          grep -Fx 'R0_CLEAN_INSTALL=PASS R0_RESTORE=PASS' "$RUNNER_TEMP/edition.log"
+          node scripts/r0/required.mjs collect issued-37 "$RUNNER_TEMP/edition.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: phoenix-proof-${{ github.run_id }}-${{ github.run_attempt }}-issued-37
+          path: ${{ runner.temp }}/issued-37.json
+          if-no-files-found: error
+          retention-days: 7

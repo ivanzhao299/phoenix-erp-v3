@@ -23,6 +23,9 @@ COPY apps/web ./apps/web
 # API_TARGET 在 build 时嵌入 rewrites；Docker Compose 里 api 服务名固定为 api
 ARG API_TARGET=http://api:3100
 ARG GIT_SHA=unknown
+ARG NEXT_PUBLIC_FIRST_SITE=0
+RUN case "$NEXT_PUBLIC_FIRST_SITE" in 0|1) ;; *) exit 64 ;; esac
+ENV NEXT_PUBLIC_FIRST_SITE=${NEXT_PUBLIC_FIRST_SITE}
 ENV API_TARGET=${API_TARGET}
 ENV NEXT_PUBLIC_BUILD_SHA=${GIT_SHA}
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -34,6 +37,8 @@ RUN pnpm --filter web build
 FROM node:20-alpine AS runtime
 
 ARG GIT_SHA=unknown
+ARG NEXT_PUBLIC_FIRST_SITE=0
+LABEL phoenix.first-site="${NEXT_PUBLIC_FIRST_SITE}"
 LABEL org.opencontainers.image.title="Phoenix ERP V3 Web"
 LABEL org.opencontainers.image.description="Next.js frontend for Phoenix ERP V3"
 LABEL org.opencontainers.image.source="https://github.com/ivanzhao299/phoenix-erp-v3"

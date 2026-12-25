@@ -81,6 +81,8 @@ export class PhysicalHandoverSegmentDto {
   @IsString() @MaxLength(100) evidenceFileId!: string;
 }
 export class CreatePhysicalHandoverDto {
+  @IsOptional() @IsInt() @Min(1) @Max(2147483647) expectedQuantity?: number;
+  @IsOptional() @IsUUID() supplementsId?: string;
   @IsOptional() @Matches(/^[1-9]\d{0,18}$/) rawCollectionSourceId?:string;
   @IsOptional() @IsUUID() replacesId?: string;
   @IsString() @MaxLength(100) companyCode!: string;
@@ -106,4 +108,21 @@ export class ProductionPostingPeriodDto {
   @IsInt() @Min(0) expectedVersion!: number;
   @IsString() @MaxLength(100) evidenceFileId!: string;
   @IsString() @MaxLength(1000) reason!: string;
+}
+
+export class CustodyIdentityDto extends ProductionDocumentVersionDto {
+  @Matches(/^[a-f0-9]{64}$/) contentHash!: string;
+}
+export class StartCustodyDto extends CustodyIdentityDto {
+  @IsString() @MaxLength(100) locationCode!: string;
+}
+export class AcceptCustodyDto extends CustodyIdentityDto {
+  @IsInt() @Min(1) @Max(2147483647) quantity!: number;
+}
+export class ReturnCustodyDto extends CustodyIdentityDto {
+  @IsString() @MaxLength(100) evidenceFileId!: string;
+  @IsString() @MaxLength(1000) reason!: string;
+}
+export class CloseCustodyDto extends CustodyIdentityDto {
+  @IsUUID() returnEventId!: string;
 }

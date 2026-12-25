@@ -1,3 +1,4 @@
+import { checkReservedHouse, checkOpening, firstSiteHouse } from './first-site-policy';
 import { verifyCutoverExtension } from './production-cutover-extension';
 import { sourceDigest } from '../product-master/services/egg-source-change-policy';
 import { BadRequestException, ConflictException } from '@nestjs/common';
@@ -17,6 +18,18 @@ import { WmsService } from './wms.service';
  * DEFERRED constraints, COMMIT and uncertain-outcome reconciliation. No standalone CLI or HTTP registration. */
 export async function applyApprovedProductionCutover(q:QueryRunner,request:{admissionId:string;admissionDigest:string},
   options:{provenanceSigner?:CutoverProvenanceSigner}={}):Promise<Record<string,unknown>>{
+  return applyInventoryAdmission(q,request,options);
+}
+
+// The restricted host entry shares the native DB permit, evidence and receipt
+// machinery. It cannot execute a historical count or post new opening stock.
+export async function applyProductionAdmission(q:QueryRunner,request:{admissionId:string;admissionDigest:string},house:string) {
+  if (!house) throw new ConflictException('FIRST_SITE_HOUSE_REQUIRED');
+  return applyInventoryAdmission(q,request,{},house);
+}
+
+async function applyInventoryAdmission(q:QueryRunner,request:{admissionId:string;admissionDigest:string},
+  options:{provenanceSigner?:CutoverProvenanceSigner},house?:string):Promise<Record<string,unknown>>{
   if(!q.isTransactionActive)throw new ConflictException('CUTOVER_EXECUTOR_TRANSACTION_REQUIRED');
   await q.query('SET CONSTRAINTS ALL DEFERRED');
   const [{manifest_id:manifestId}]=await q.query('SELECT consume_production_cutover_admission($1,$2) AS manifest_id',[request.admissionId,request.admissionDigest]);
@@ -29,6 +42,32 @@ export async function applyApprovedProductionCutover(q:QueryRunner,request:{admi
       throw new ConflictException('CUTOVER_EXECUTOR_WAREHOUSE_HOLD');
 
     let document=await service.verifyForControlledApply(q.manager,manifestId,request.admissionId);
+    if (house) {
+      if (document.payload.admissionHouse !== house || !document.payload.freezeConfirmation) {
+        throw new ConflictException('FIRST_SITE_APPROVAL_REQUIRED');
+      }
+      checkOpening({...document.payload,boundary:document.boundary},house);
+      // Executor has SELECT only on source mode. Serialize against the mode
+      // service without granting UPDATE or changing the native permission set.
+      await q.query("SELECT pg_advisory_xact_lock_shared(hashtext('phoenix:production-source-mode'),0)");
+      const owner=await new OrgOwnershipService(q.manager).resolveHouse(house);
+      const [mode]=await q.query(`SELECT mode FROM inv_source_mode WHERE (scope_level='SITE' AND scope_code=$1)
+        OR (scope_level='COMPANY' AND scope_code=$2) OR (scope_level='GROUP' AND scope_code='ALL')
+        ORDER BY CASE scope_level WHEN 'SITE' THEN 1 WHEN 'COMPANY' THEN 2 ELSE 3 END LIMIT 1`,
+        [owner.farmCode,document.company_code]);
+      if (mode?.mode !== 'TEMP_PRODUCTION_INBOUND') throw new ConflictException('FIRST_SITE_TEMP_REQUIRED');
+    } else {
+      // A private legacy worker does not inherit the web process configuration.
+      // Even an older, separately signed permit cannot bypass a registered house.
+      const houses:string[]=document.boundary.houses.map((h:{houseCode:string})=>h.houseCode);
+      for (const code of houses) await checkReservedHouse(q.manager, code, 'legacy');
+      const [registered]=await q.query(`SELECT 1 FROM production_cutover_manifests
+        WHERE company_code=$1 AND state<>'CANCELLED' AND payload->>'admissionHouse'=ANY($2::text[]) LIMIT 1`,
+        [document.company_code,houses]);
+      if (registered || document.payload.admissionHouse || houses.includes(firstSiteHouse() ?? '')) {
+        throw new ConflictException('FIRST_SITE_LEGACY_CLOSED');
+      }
+    }
     if(document.payload.postingDate!==singaporeBusinessDate())throw new ConflictException('CUTOVER_EXECUTOR_BUSINESS_DAY_HOLD');
     const eligibilityDate=document.payload.postingDate as string;
     const [permit]=await q.query('SELECT mode FROM production_cutover_apply_admissions WHERE id=$1',[request.admissionId]);

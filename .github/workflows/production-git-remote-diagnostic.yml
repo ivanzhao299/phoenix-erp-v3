@@ -60,7 +60,7 @@ jobs:
           test -n "$DEPLOY_PROXY_KEY"
 
       - name: Inspect production Git remote identity over read-only SSH
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
         with:

@@ -154,6 +154,15 @@
 }
 
 /* ── Content area ─────────────────────────────────────────────── */
+.permissionNotice {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--status-warning-bg-strong);
+  border-radius: 8px;
+  color: var(--text-primary);
+  background: var(--status-warning-bg-faint);
+}
+
 .content {
   flex: 1;
   padding: 20px 24px;

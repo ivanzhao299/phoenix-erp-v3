@@ -1,7 +1,9 @@
 "use client";
 
-import { useState, useEffect, useCallback, useSyncExternalStore } from "react";
-import { useRouter, usePathname } from "next/navigation";
+import { Suspense, useState, useEffect, useCallback, useSyncExternalStore } from "react";
+import { useRouter, usePathname, useSearchParams } from "next/navigation";
+import { firstSiteTrial, firstSite, firstSiteRegisters } from '@/lib/first-site';
+import FirstSiteReview from '@/components/breeding/FirstSiteReview';
 import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useTheme } from "@/contexts/ThemeContext";
@@ -130,6 +132,17 @@ function subscribeToViewport(listener: () => void) {
   return () => query.removeEventListener('change', listener);
 }
 
+function PermissionRedirectNotice() {
+  const searchParams = useSearchParams();
+  const { t } = useLanguage();
+  if (searchParams?.get("reason") !== "forbidden") return null;
+  return (
+    <p className={styles.permissionNotice} role="alert">
+      {t("layout.access_denied_redirected", "当前账号无权访问原页面，已返回可用菜单。")}
+    </p>
+  );
+}
+
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const { user, loading, logout, hasPermission } = useAuth();
   const router = useRouter();
@@ -137,7 +150,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const narrow = useSyncExternalStore(subscribeToViewport,
     () => window.matchMedia?.(narrowInventoryViewport)?.matches ?? false, () => false);
   const narrowInventory = narrow && (pathname === '/warehouse' || pathname.startsWith('/warehouse/')
-    || ['/quality/forward', '/quality/backward'].includes(pathname));
+    || ['/quality/forward', '/quality/backward', '/analytics/inventory', '/finance2/reports'].includes(pathname));
   const [mobileMenuPath, setMobileMenuPath] = useState<string | null>(null);
   const mobileMenuOpen = narrowInventory && mobileMenuPath === pathname;
 
@@ -147,8 +160,6 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     return localStorage.getItem("phx_sidebar_pinned") !== "false";
   });
   const [hovered, setHovered] = useState(false);
-
-  const expanded = pinned || hovered;
 
   // ✅ 主题 — 统一用 ThemeContext，不在此维护私有 state
   const { themeMode, toggleTheme } = useTheme();
@@ -180,8 +191,12 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     const matched = findMenuItemByPath(pathname);
     if (!matched) return;
     if (canAccessPath(pathname, hasPermission)) return;
-    const fallback = getFirstAccessiblePath(hasPermission) || "/login";
-    if (fallback !== pathname) router.replace(fallback);
+    const accessiblePath = getFirstAccessiblePath(hasPermission) || "/login";
+    if (accessiblePath === pathname) return;
+    const destination = new URL(accessiblePath, window.location.origin);
+    destination.searchParams.set("reason", "forbidden");
+    const fallback = destination.pathname + destination.search + destination.hash;
+    router.replace(fallback);
   }, [loading, user, pathname, hasPermission, router]);
 
   if (loading) return (
@@ -192,6 +207,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   );
 
   if (!user) return null;
+  if (firstSite && !canAccessPath(pathname, hasPermission)) return null;
+  const register = firstSite ? firstSiteRegisters[pathname as keyof typeof firstSiteRegisters] : undefined;
 
   const titleKey = TITLE_KEY_MAP[pathname];
   // 顶栏标题优先取侧边栏中文 label(单一来源,杜绝露英文路由名); 再退 i18n 映射(空串而非英文段); 最后泛标题
@@ -206,7 +223,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   return (
     <TooltipProvider delayDuration={300}>
     <div className={[styles.shell, narrowInventory && styles.narrowInventory].filter(Boolean).join(" ")}
-      style={{ "--sidebar-w": !narrowInventory && pinned ? FULL_W : RAIL_W } as React.CSSProperties}>
+      style={{ height:firstSiteTrial ? "calc(100dvh - 32px)" : undefined, "--sidebar-w": !narrowInventory && pinned ? FULL_W : RAIL_W } as React.CSSProperties}>
       {/* Spacer div — controls content area width when pinned */}
       <div style={{ width: !narrowInventory && pinned ? FULL_W : RAIL_W, flexShrink: 0, transition: "width 220ms ease" }} />
 
@@ -265,10 +282,10 @@ type="button"               className={`${styles.pinBtn} ${pinned ? styles.pinAc
             </button>
 
             {/* G171：在线用户小指示（管理员可见，403 自动隐藏） */}
-            <OnlineUsersIndicator />
+            {!firstSite && <OnlineUsersIndicator />}
 
             {/* G167/G171：消息中心 — 铃铛 + 红点未读数 + 下拉消息列表（新消息弹横幅 + 声音） */}
-            <ApprovalNotifier />
+            {!firstSite && <ApprovalNotifier />}
 
             <BugIntakeProvider />
 
@@ -277,9 +294,9 @@ type="button"               className={`${styles.pinBtn} ${pinned ? styles.pinAc
               className={styles.userChip}
               role="button"
               tabIndex={0}
-              onClick={() => router.push('/profile')}
-              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') router.push('/profile'); }}
-              title={t('layout.go_to_profile', '进入个人中心')}
+              onClick={() => router.push(firstSite ? '/home' : '/profile')}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') router.push(firstSite ? '/home' : '/profile'); }}
+              title={firstSite ? t('firstSite.home','首场工作台') : t('layout.go_to_profile', '进入个人中心')}
               style={{ cursor: 'pointer' }}
             >
               <div className={styles.headerAvatar}>{avatarChar}</div>
@@ -299,7 +316,10 @@ type="button"               className={`${styles.pinBtn} ${pinned ? styles.pinAc
 
         {/* Content — 路由切换轻量淡入过渡（消除硬切白块的生硬感） */}
         <div className={styles.content}>
-          <PageTransition>{children}</PageTransition>
+          <Suspense fallback={null}>
+            <PermissionRedirectNotice />
+          </Suspense>
+          <PageTransition>{register ? <FirstSiteReview kind={register} key={register}/> : children}</PageTransition>
         </div>
       </main>
       <Toaster position="top-right" richColors />

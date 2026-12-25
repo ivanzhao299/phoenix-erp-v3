@@ -14,7 +14,13 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = "apps/api/src/database/migrations"
-ARCHIVE_PATHS = ["apps/api", "scripts/db-migrate.sh", "scripts/bridge-schema-migrations-to-typeorm.sh"]
+DEPENDENCY_INPUTS = ("pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json", "apps/api/package.json", "apps/web/package.json")
+ARCHIVE_PATHS = ["apps/api", "scripts/db-migrate.sh", "scripts/bridge-schema-migrations-to-typeorm.sh",
+                 *(path for path in DEPENDENCY_INPUTS if not path.startswith("apps/api/"))]
+PILOT_MIGRATIONS = {
+    "1798117200000-Governance.ts", "1798120800000-Operations.ts", "1798124400000-Trading.ts",
+    "1798128000000-Expansion.ts", "1798131600000-International.ts", "1798135200000-Capital.ts",
+}
 
 
 def run(args, *, cwd=ROOT, env=None, stdin=None):
@@ -34,15 +40,22 @@ def revision(ref):
     return git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
 
 
-def compile_revision(ref, tree, env):
+def compile_revision(ref, tree, env, *, separate_dependencies=False):
     tree.mkdir()
-    with tempfile.TemporaryFile() as archive:
+    with tempfile.TemporaryFile(dir=tree) as archive:
         subprocess.run(["git", "archive", ref, *ARCHIVE_PATHS], cwd=ROOT, stdout=archive, check=True)
         archive.seek(0)
         subprocess.run(["tar", "-xf", "-"], cwd=tree, stdin=archive, check=True)
     api = tree / "apps/api"
-    (api / "node_modules").symlink_to((ROOT / "apps/api/node_modules").resolve(), target_is_directory=True)
-    (tree / "node_modules").symlink_to((ROOT / "node_modules").resolve(), target_is_directory=True)
+    if separate_dependencies:
+        # Install the archived predecessor under its own lock. Never give the installer fixture credentials.
+        install_env = {k: env[k] for k in ("HOME", "PATH", "LANG") if k in env}
+        install_env.update(CI="true", TMPDIR=str(tree))
+        run(["pnpm", "--filter", "phoenix-erp-v3-nest...", "install", "--frozen-lockfile",
+             "--ignore-scripts", "--prefer-offline"], cwd=tree, env=install_env)
+    else:
+        (api / "node_modules").symlink_to((ROOT / "apps/api/node_modules").resolve(), target_is_directory=True)
+        (tree / "node_modules").symlink_to((ROOT / "node_modules").resolve(), target_is_directory=True)
     run(["./node_modules/.bin/tsc", "-p", "tsconfig.build.json", "--incremental", "false"], cwd=api, env=env)
     return api
 
@@ -71,11 +84,12 @@ def compare_cold_inventory(rows, frozen, expected_ts, database):
 
 def rehearsal(base, candidate, scratch, postgres_major):
     git("merge-base", "--is-ancestor", base, candidate)
-    for ref in (base, candidate):
-        for filename in ("pnpm-lock.yaml", "apps/api/package.json"):
-            if git("rev-parse", f"{ref}:{filename}") != git("hash-object", filename):
-                raise ValueError(f"Local dependency inputs do not match {ref}:{filename}. Install matching dependencies first.")
+    for filename in DEPENDENCY_INPUTS:
+        if git("rev-parse", f"{candidate}:{filename}") != git("hash-object", filename):
+            raise ValueError(f"Local dependency inputs do not match {candidate}:{filename}. Install matching dependencies first.")
+    separate = any(git("rev-parse", f"{base}:{f}") != git("rev-parse", f"{candidate}:{f}") for f in DEPENDENCY_INPUTS)
     extensions = []
+    pilot = set()
     for entry in git("diff", "--name-status", "--no-renames", base, candidate, "--", MIGRATIONS).splitlines():
         kind, filename = entry.split("\t")
         if not filename.endswith(".ts"):
@@ -83,12 +97,21 @@ def rehearsal(base, candidate, scratch, postgres_major):
         match = re.fullmatch(r"(\d{13})-([A-Za-z][A-Za-z0-9]*)\.ts", Path(filename).name)
         if kind != "A" or not match:
             raise ValueError(f"Expected append-only TypeORM extension, found {entry}")
+        # Legacy TypeORM loads only migrations/*.ts. The six pilot migrations run on a separate cluster.
+        parent = Path(filename).parent
+        if parent == Path(MIGRATIONS) / "r0" and Path(filename).name in PILOT_MIGRATIONS:
+            pilot.add(Path(filename).name)
+            continue
+        if parent != Path(MIGRATIONS):
+            raise ValueError(f"Unreviewed migration location: {filename}")
         ts, name = match.groups()
         extensions.append({"timestamp": ts, "name": name + ts, "path": filename, "blob": git("rev-parse", f"{candidate}:{filename}")})
+    if pilot and pilot != PILOT_MIGRATIONS:
+        raise ValueError("Expected the complete pilot migration set")
     # Only pass necessary local tooling settings. Never inherit database, JWT or external service settings.
     env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "XDG_RUNTIME_DIR") if k in os.environ}
     env.update(DOCKER_HOST="unix:///var/run/docker.sock", NODE_ENV="test", DB_HOST="127.0.0.1", DB_PASSWORD=secrets.token_hex(24), DB_USER="postgres")
-    released = compile_revision(base, scratch / "released", env)
+    released = compile_revision(base, scratch / "released", env, separate_dependencies=separate)
     target = compile_revision(candidate, scratch / "candidate", env)
     cidfile = scratch / "postgres.cid"
     run(["docker", "run", "-d", "--rm", "--cidfile", str(cidfile), "-p", "127.0.0.1::5432",
@@ -229,7 +252,8 @@ ds.setOptions({installExtensions:false});
         sql("release_cold", (ROOT / "scripts/test/production-remediation-history-fixture.sql").read_text())
         if facts("release_cold", target)["gradeTotals"] != original["gradeTotals"]:
             raise ValueError("Cold installation historical reads disagree")
-        print(json.dumps({"released": base, "candidate": candidate, "extensions": extensions,
+        print(json.dumps({"released": base, "candidate": candidate, "extensions": extensions, "separatePredecessorLock": separate,
+                          "pilotSeparate": sorted(pilot),
                           "releasedLedgerRows": len(before), "upgradedLedgerRows": len(after),
                           "upgradedLedgerSha256": hashlib.sha256("\n".join(after).encode()).hexdigest(),
                           "legacy": original, "replayAdded": 0, "coldMatches": True,

@@ -65,7 +65,7 @@ jobs:
     timeout-minutes: 36
     environment: production
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Execute owned original recovery
         env:
           ORIGINAL_RELEASE_OWNER: ${{ inputs.original_release_owner }}

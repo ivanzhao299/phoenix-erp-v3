@@ -1,4 +1,5 @@
 "use client";
+import { SaleOwnerCell } from "@/components/SaleOwnerCell";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { usePathname } from "next/navigation";
 import { flockBusinessToday } from '@/components/flock-lifecycle-form';
@@ -160,7 +161,7 @@ export default function OutboundPage() {
         ? undefined
         : t("ui.该类型必须通过专用业务流程", "该类型必须通过专用业务流程") },
     { key: "warehouse_code", label: t("ui.出库仓库", "出库仓库"), type: "warehouse", required: true,
-      ...(siteCode ? { filterBy: { siteCode } } : {}) } as any,
+      ...(siteCode ? { filterBy: { siteCode } } : {}) },
     { key: "item",           label: t("ui.库存物料/SKU", "库存物料/SKU"), type: "inventory-item", required: true,
       validate: validateOutboundItem,
       onPickKeys: {
@@ -187,7 +188,7 @@ export default function OutboundPage() {
     { key: "destination_house_code",    label: t("ui.领用鸡舍", "领用鸡舍"), type: "house",
       required: true,
       visibleWhen: { field: "destination_type", values: ["HOUSE"] },
-      ...(siteCode ? { filterBy: { siteCode } } : {}) } as any,
+      ...(siteCode ? { filterBy: { siteCode } } : {}) },
     { key: "destination_customer_code", label: t("ui.收货客户", "收货客户"), type: "customer",
       required: true,
       visibleWhen: { field: "destination_type", values: ["CUSTOMER"] } },
@@ -298,7 +299,7 @@ export default function OutboundPage() {
     return () => controller.abort();
   }, [allowedBatchTypes, canCreateInout, t]);
 
-  const openEdit    = useCallback((row: Row) => { if (!canEditType(row.type)) return; setEditing(row.quantity_snapshot ? { ...row, qty: (row.quantity_snapshot as { baseQty: number }).baseQty } : row); setDrawerOpen(true); }, [canEditType]);
+  const openEdit    = useCallback((row: Row) => { if (!canEditType(row.type) || row.status === "DONE") return; setEditing(row.quantity_snapshot ? { ...row, qty: (row.quantity_snapshot as { baseQty: number }).baseQty } : row); setDrawerOpen(true); }, [canEditType]);
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
   const handleSave = useCallback(async (values: Row) => {
@@ -337,7 +338,11 @@ export default function OutboundPage() {
       if (feed && !feedRequestNo.current) feedRequestNo.current = String(batchHeader.outbound_no || 'WO-FEED-' + crypto.randomUUID());
       const outboundNo = feed ? feedRequestNo.current : String(batchHeader.outbound_no || `WO-${stamp}`);
       setSubmitError('');
-      const items = batchItems.map(({ _key, ...item }) => omitEmptyIdentityFields({ ...item, item: item.item || item.product_code || item.sku_code || item.material_code }));
+      const items = batchItems.map(({ _key, ...item }) => {
+        // _key belongs to the editable table only.
+        void _key;
+        return omitEmptyIdentityFields({ ...item, item: item.item || item.product_code || item.sku_code || item.material_code });
+      });
       await apiRequest("/outbound/batch", { method: "POST", body: JSON.stringify({ documents: [{ ...batchHeader, outbound_no: outboundNo, status: "PENDING", operator: currentOperator, ...(siteCode ? { site_code: siteCode } : {}), items }] }) });
       feedRequestNo.current = '';
       setCanInspectReceipt(false);
@@ -399,6 +404,8 @@ export default function OutboundPage() {
 
   const COLUMNS: Column<Row>[] = [
     { key: "outbound_no",     title: t("ui.出库单号", "出库单号"), width: 160 },
+    { key: "reviewed_company_code", title: t("warehouse.report_owner", "报表归属"), width: 170,
+      render: (_, row) => <SaleOwnerCell row={row} /> },
     { key: "date",            title: t("ui.出库日期", "出库日期"), width: 110 },
     { key: "type",            title: t("ui.出库类型", "出库类型"), width: 110,
       render: v => {
@@ -469,7 +476,7 @@ export default function OutboundPage() {
       <DataTable
         table={TABLE}
         columns={COLUMNS}
-        params={typeFilter ? { type: typeFilter } as any : undefined}
+        params={typeFilter ? { type: typeFilter } : undefined}
         onNew={canCreateCurrent ? openNew : undefined}
         onEdit={canEditAny ? openEdit : undefined}
         onDelete={(canDeleteInout || canDeleteIssue) ? handleDelete : undefined}

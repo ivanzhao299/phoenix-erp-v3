@@ -21,6 +21,10 @@ export interface DataScopeContext {
   isGlobal: boolean;
   scopeLevel: ScopeLevel;
   allowedCompanyCodes: string[];
+  /** Active company or region assignments, excluding ancestor-only master-data visibility. */
+  allowedFinancialCompanyCodes?: string[];
+  /** Explicit company bindings and authorized regional branches for financial reports. */
+  reportCompanyCodes?: string[];
   /** Explicit company/region grants for farm records; excludes SITE parent-company projection. */
   allowedBreedingCompanyCodes?: string[];
   allowedExplicitBreedingCompanyCodes?: string[];
@@ -177,7 +181,7 @@ export class DataScopeService {
       org_id: number; is_primary: boolean; data_scope_level: string;
       company_code: string | null; project_code: string | null;
       warehouse_code: string | null; parent_id: number | null;
-      org_status: string; org_type: string | null; site_code: string | null; org_code: string;
+      parent_type: string | null; org_status: string; org_type: string | null; site_code: string | null; org_code: string;
     }> = await this.orgRepo.manager.query(`
       WITH RECURSIVE active_orgs AS (
         SELECT id FROM sys_organizations WHERE status = 'ACTIVE' AND parent_id IS NULL
@@ -188,10 +192,11 @@ export class DataScopeService {
       )
       SELECT uo.org_id, uo.is_primary, uo.data_scope_level,
              o.company_code, o.project_code, o.warehouse_code, o.parent_id,
-             o.status AS org_status, o.org_type, o.site_code, o.org_code
+             o.status AS org_status, o.org_type, o.site_code, o.org_code, parent_org.org_type AS parent_type
       FROM sys_user_orgs uo
       JOIN sys_organizations o ON o.id = uo.org_id
       JOIN active_orgs active ON active.id = o.id
+      LEFT JOIN sys_organizations parent_org ON parent_org.id = o.parent_id
       WHERE uo.user_id = $1
     `, [userIdNum]);
 
@@ -214,6 +219,9 @@ export class DataScopeService {
     }
 
     const companyCodes = new Set<string>();
+    // Financial authority must originate at a company or business unit, never a site projection.
+    const financialCompanyCodes = new Set<string>();
+    const reportCompanyCodes = new Set<string>();
     const breedingCompanyCodes = new Set<string>();
     const explicitBreedingCompanyCodes = new Set<string>();
     const breedingSiteCodes = new Set<string>();
@@ -225,10 +233,14 @@ export class DataScopeService {
       for (const row of userOrgRows) {
         const activeBinding = row.org_status === 'ACTIVE';
         const explicitCompany = activeBinding && row.org_type === 'COMPANY';
+        const regionalReport = topLevel === 'REGION' && ['REGION', 'BU'].includes(row.data_scope_level);
         const companyTree = activeBinding && (row.org_type === 'BU' || (!boundToOrganizations && row.org_type === 'GROUP'));
         if (row.company_code) {
           companyCodes.add(row.company_code);
           if (explicitCompany) {
+            financialCompanyCodes.add(row.company_code);
+            if (['COMPANY', 'REGION'].includes(row.data_scope_level) && row.company_code.trim()
+              && row.company_code !== 'ALL') reportCompanyCodes.add(row.company_code);
             breedingCompanyCodes.add(row.company_code);
             explicitBreedingCompanyCodes.add(row.company_code);
           }
@@ -249,7 +261,14 @@ export class DataScopeService {
           for (const s of siblings) {
             if (s.companyCode) {
               companyCodes.add(s.companyCode);
-              if (explicitCompany && s.orgType === 'COMPANY') breedingCompanyCodes.add(s.companyCode);
+              if (explicitCompany && s.orgType === 'COMPANY') {
+                // Siblings under the GROUP root need separate financial grants.
+                if (row.parent_type === 'BU') {
+                  financialCompanyCodes.add(s.companyCode);
+                  if (regionalReport) reportCompanyCodes.add(s.companyCode);
+                }
+                breedingCompanyCodes.add(s.companyCode);
+              }
             }
           }
         }
@@ -267,12 +286,16 @@ export class DataScopeService {
             if (c.company_code) {
               companyCodes.add(c.company_code);
               if (companyTree) breedingCompanyCodes.add(c.company_code);
+              if (companyTree && row.org_type === 'BU') {
+                financialCompanyCodes.add(c.company_code);
+                if (regionalReport) reportCompanyCodes.add(c.company_code);
+              }
             }
           }
           // 如果还是空（GROUP/HQ 节点），再向下一层
           if (childCompanies.length === 0) {
             const grandChildren = await this.orgRepo.manager.query(`
-              SELECT o2.company_code FROM sys_organizations o1
+              SELECT o2.company_code, o1.org_type AS parent_type FROM sys_organizations o1
               JOIN sys_organizations o2 ON o2.parent_id = o1.id
               WHERE o1.parent_id = $1 AND o1.status = 'ACTIVE' AND o2.org_type = 'COMPANY'
                 AND o2.status = 'ACTIVE' AND o2.company_code IS NOT NULL
@@ -281,6 +304,10 @@ export class DataScopeService {
               if (c.company_code) {
                 companyCodes.add(c.company_code);
                 if (companyTree) breedingCompanyCodes.add(c.company_code);
+                if (companyTree && row.org_type === 'BU' && c.parent_type === 'BU') {
+                  financialCompanyCodes.add(c.company_code);
+                  if (regionalReport) reportCompanyCodes.add(c.company_code);
+                }
               }
             }
           }
@@ -386,6 +413,8 @@ export class DataScopeService {
       isGlobal: false,
       scopeLevel: topLevel,
       allowedCompanyCodes: [...companyCodes],
+      allowedFinancialCompanyCodes: [...financialCompanyCodes],
+      reportCompanyCodes: [...reportCompanyCodes].filter(code => code.trim() && code !== 'ALL'),
       allowedBreedingCompanyCodes: [...breedingCompanyCodes],
       allowedExplicitBreedingCompanyCodes: [...explicitBreedingCompanyCodes],
       allowedBreedingSiteCodes: [...breedingSiteCodes],

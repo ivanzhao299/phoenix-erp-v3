@@ -54,9 +54,26 @@ export async function previewCutoverState(m:EntityManager, d:Manifest,houseCode?
   return {boundaryHash:cutoverEvidenceHash(rows),members:rows};
 }
 
+export async function lockCutoverHouse(m: EntityManager, houseCode: string): Promise<void> {
+  const [lock] = await m.query("SELECT pg_try_advisory_xact_lock(hashtext('phoenix:daily-house'),hashtext($1)) AS ok", [houseCode]);
+  if (!lock?.ok) throw new ConflictException({code:'CUTOVER_HOUSE_BUSY',message:'CUTOVER_HOUSE_BUSY'});
+}
+
 export async function changeCutoverState(m:EntityManager,d:Manifest,body:CutoverStateDto,actor:string,
   proof:()=>Promise<{checksum:string}>) {
   if(!(await m.query('SELECT pg_try_advisory_xact_lock(17455,2) AS ok'))[0].ok)throw new ConflictException({code:'CUTOVER_CONTROL_BUSY',message:'CUTOVER_CONTROL_BUSY'});
+  return writeCutoverState(m,d,body,actor,proof);
+}
+
+export function changeLockedPilotHouseState(
+  m: EntityManager, d: Manifest, body: CutoverStateDto & {houseCode: string}, actor: string,
+  proof: () => Promise<{checksum: string}>,
+) {
+  return writeCutoverState(m,d,body,actor,proof,body.houseCode);
+}
+
+async function writeCutoverState(m:EntityManager,d:Manifest,body:CutoverStateDto,actor:string,
+  proof:()=>Promise<{checksum:string}>,lockedHouse?:string) {
   const requestHash=cutoverEvidenceHash({manifestId:d.id,actor,...body});
   const [prior]=await m.query('SELECT request_hash,receipt FROM production_cutover_state_receipts WHERE intent_key=$1',[body.intentKey]);
   if(prior){
@@ -64,7 +81,10 @@ export async function changeCutoverState(m:EntityManager,d:Manifest,body:Cutover
     return prior.receipt;
   }
   const boundary=await previewCutoverState(m,d,body.houseCode);
-  if(boundary.boundaryHash!==body.boundaryHash)throw new ConflictException('CUTOVER_BOUNDARY_CHANGED');
+  if(boundary.boundaryHash!==body.boundaryHash ||
+    (lockedHouse!==undefined && boundary.members.some(row=>row.house_code!==lockedHouse))) {
+    throw new ConflictException('CUTOVER_BOUNDARY_CHANGED');
+  }
   const originalState=body.state==='ACTIVE'?'SUSPENDED':'ACTIVE';
   if(boundary.members.some(row=>row.scope_state!==originalState||row.domain_state!==(body.houseCode?'ACTIVE':originalState)))
     throw new ConflictException('CUTOVER_STATE_CHANGED');
@@ -79,9 +99,8 @@ export async function changeCutoverState(m:EntityManager,d:Manifest,body:Cutover
   const scopes=[...new Set(boundary.members.map(row=>row.scope_id))].sort();
   const houses=[...new Set(boundary.members.map(row=>row.house_code))].sort();
   const domains=new Map(boundary.members.map(row=>[row.domain_id,row]));
-  for(const house of houses){
-    if(!(await m.query("SELECT pg_try_advisory_xact_lock(hashtext('phoenix:daily-house'),hashtext($1)) AS ok",[house]))[0].ok)
-      throw new ConflictException({code:'CUTOVER_HOUSE_BUSY',message:'CUTOVER_HOUSE_BUSY'});
+  if (lockedHouse===undefined) {
+    for (const house of houses) await lockCutoverHouse(m,house);
   }
   for(const id of body.houseCode?[]:[...domains.keys()].sort()){
     const row=domains.get(id)!;

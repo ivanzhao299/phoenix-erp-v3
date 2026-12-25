@@ -26,7 +26,7 @@ jobs:
     environment: production
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -130,7 +130,7 @@ jobs:
           } catch { process.stderr.write('ERR_SEALED_OUTPUT\n'); process.exitCode=1; }
           NODE
       - name: Upload sealed evidence only
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sku-pricing-sealed-${{ github.run_id }}-${{ github.run_attempt }}
           path: sealed.json

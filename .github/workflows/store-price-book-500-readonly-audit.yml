@@ -10,6 +10,9 @@ on:
         description: 'UTC audit end timestamp, e.g. 2026-09-01 06:00:00'
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   audit:
     runs-on: ubuntu-latest
@@ -32,7 +35,7 @@ jobs:
             || { echo "window_start must be before window_end" >&2; exit 1; }
 
       - name: Readonly production price book audit
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
           WINDOW_START: ${{ inputs.window_start }}

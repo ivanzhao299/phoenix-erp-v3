@@ -239,6 +239,31 @@ export class GenericCrudService {
   }
 
   async findAllInventoryScoped(table: 'inv_batches' | 'inv_ledger', query: any, allowedWarehouseCodes: string[] | null) {
+    const { sql, queryValues } = this.buildInventoryScopedSql(table, query, allowedWarehouseCodes);
+    try {
+      return await this.entityManager.query(sql, queryValues);
+    } catch (e) {
+      this.rejectSchemaMismatch(e, table);
+      throw new InternalServerErrorException((e as Error).message);
+    }
+  }
+
+  async findInventoryLedgerPage(query: any, allowedWarehouseCodes: string[] | null) {
+    const { sql, queryValues, countSql, countValues } = this.buildInventoryScopedSql('inv_ledger', query, allowedWarehouseCodes);
+    try {
+      // Keep the page and total on the same MVCC snapshot when new stock movements arrive.
+      return await this.entityManager.transaction('REPEATABLE READ', async (manager) => {
+        const [{ total }] = await manager.query(countSql, countValues) as Array<{ total: string }>;
+        const data = await manager.query(sql, queryValues);
+        return { data, total: Number(total) };
+      });
+    } catch (e) {
+      this.rejectSchemaMismatch(e, 'inv_ledger');
+      throw new InternalServerErrorException((e as Error).message);
+    }
+  }
+
+  private buildInventoryScopedSql(table: 'inv_batches' | 'inv_ledger', query: any, allowedWarehouseCodes: string[] | null) {
     const extraWhere: string[] = [table === 'inv_batches'
       ? officialInventoryPredicate('inv_batches')
       : officialLedgerPredicate()];
@@ -264,15 +289,7 @@ export class GenericCrudService {
       }
     }
 
-    const { sql, queryValues } = this.buildFindAllSql(table, query, extraWhere, extraValues);
-
-    try {
-      const rows = await this.entityManager.query(sql, queryValues);
-      return rows;
-    } catch (e) {
-      this.rejectSchemaMismatch(e, table);
-      throw new InternalServerErrorException((e as Error).message);
-    }
+    return this.buildFindAllSql(table, query, extraWhere, extraValues);
   }
 
   async exportDailyReports(date: string, query: Record<string, unknown>, scope: DataScopeContext | null) {
@@ -540,10 +557,10 @@ export class GenericCrudService {
         LEFT JOIN sys_user op ON op.username = base.operator
         LEFT JOIN mst_stores store ON store.store_code = base.store_code) AS "inv_ledger"`,
     };
-    let sql = `SELECT * FROM ${localizedReadSource[table] ?? `"${table}"`}`;
-    if (whereClauses.length > 0) {
-      sql += ` WHERE ${whereClauses.join(' AND ')}`;
-    }
+    const from = localizedReadSource[table] ?? `"${table}"`;
+    const where = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(' AND ')}` : '';
+    const countSql = `SELECT count(*) AS total FROM ${from}${where}`;
+    let sql = `SELECT * FROM ${from}${where}`;
     // The legacy breeding daily page reverses this list before rendering.
     // Select the newest page first, then return that page oldest-first so the
     // client reversal remains correct even when total rows exceed the limit.
@@ -563,9 +580,7 @@ export class GenericCrudService {
       if (orderBy) sql += ` ORDER BY ${orderBy}`;
       sql += ` LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`;
     }
-    queryValues.push(limit, offset);
-
-    return { sql, queryValues };
+    return { sql, queryValues: [...queryValues, limit, offset], countSql, countValues: queryValues };
   }
 
   static assertNoDerivedQuantityFields(body: unknown): void {

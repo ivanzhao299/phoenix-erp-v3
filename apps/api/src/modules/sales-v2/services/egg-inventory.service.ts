@@ -1,7 +1,7 @@
 import { quantityTicks } from '../../wms/stock-quantity';
 import { eggSourceWarehouse } from '../../product-master/services/egg-source-change-policy';
 import { assertApprovedEggSku, checkApprovedEggSource } from '../../product-master/services/egg-source-change-facts';
-import { officialInventoryPredicate, officialInventoryWritablePredicate, officialInventoryCostKnownPredicate } from '../../wms/official-inventory';
+import { officialInventoryPredicate, officialInventoryWritablePredicate, inventoryValueKnown, inventoryValuationKey, inventoryPriceEvidence } from '../../wms/official-inventory';
 import { qualifyFormalProductionBatch, recordFormalProductionSources } from '../../wms/formal-production-context';
 import { qualifyDerivedInventory } from '../../wms/derived-inventory-qualification';
 import { deriveOrgScope } from '../../farm/farm.service';
@@ -1779,20 +1779,24 @@ export class EggInventoryService {
       companyCode: string | null;
       warehouseCode: string | null;
       itemCode: string | null;
+      valuationKey: string | null; currencyCode: string | null;
       bucket: 'VALUABLE' | 'FROZEN_LIKE' | 'COST_PENDING';
       qty: number;
       totalCost: number | null;
       batchCount: number;
     }>;
     summary: {
-      valuable: { qty: number; totalCost: number; batchCount: number };
-      frozenLike: { qty: number; totalCost: number; batchCount: number };
+      currencyCode: string | null;
+      completeValue: number | null;
+      valuable: { qty: number; totalCost: number | null; batchCount: number };
+      frozenLike: { qty: number; totalCost: number | null; batchCount: number };
       costPending: { qty: number; batchCount: number };
     };
   }> {
     const empty = {
-      rows: [] as Array<{ companyCode: string | null; warehouseCode: string | null; itemCode: string | null; bucket: 'VALUABLE' | 'FROZEN_LIKE' | 'COST_PENDING'; qty: number; totalCost: number | null; batchCount: number }>,
+      rows: [] as Array<{ companyCode: string | null; warehouseCode: string | null; itemCode: string | null; valuationKey: string | null; currencyCode: string | null; bucket: 'VALUABLE' | 'FROZEN_LIKE' | 'COST_PENDING'; qty: number; totalCost: number | null; batchCount: number }>,
       summary: {
+        currencyCode: null, completeValue: 0,
         valuable: { qty: 0, totalCost: 0, batchCount: 0 },
         frozenLike: { qty: 0, totalCost: 0, batchCount: 0 },
         costPending: { qty: 0, batchCount: 0 },
@@ -1800,28 +1804,29 @@ export class EggInventoryService {
     };
     const companyCodes = this.companyScope(params.companyCode);
     // companyScope 空数组 = scoped 用户请求了范围外公司：fail-closed 返回空汇总
-    if (companyCodes?.length === 0) return empty;
+    const scope = this.cls.get('dataScope');
+    const warehouses = scope?.isGlobal ? null : scope?.allowedWarehouseCodes ?? [];
+    if (!scope || companyCodes?.length === 0 || (warehouses && (!warehouses.length ||
+      params.warehouseCode && !warehouses.includes(params.warehouseCode)))) return empty;
 
     const rows = await this.ds.query(
-      `SELECT b.company_code,
-              b.warehouse_code,
-              COALESCE(b.sku_code, b.product_code) AS item_code,
-              CASE WHEN NOT ${officialInventoryCostKnownPredicate('b')} THEN 'COST_PENDING'
-                   WHEN b.status IN ('AVAILABLE','RESERVED','QUARANTINE')
-                   THEN 'VALUABLE' ELSE 'FROZEN_LIKE' END AS bucket,
-              SUM(b.qty)::float8 AS qty,
-              CASE WHEN ${officialInventoryCostKnownPredicate('b')} THEN SUM(b.qty * b.unit_cost)::float8 ELSE NULL END AS total_cost,
-              COUNT(*)::int AS batch_count
-         FROM inv_batches b
+      `WITH valued AS (
+         SELECT b.company_code,b.warehouse_code,COALESCE(b.sku_code,b.product_code) AS item_code,
+           b.qty,b.unit_cost,${inventoryValuationKey('b')} AS currency_key,
+           CASE WHEN NOT ${inventoryValueKnown('b')} THEN 'COST_PENDING'
+             WHEN b.status IN ('AVAILABLE','RESERVED','QUARANTINE') THEN 'VALUABLE' ELSE 'FROZEN_LIKE' END AS bucket
+         FROM inv_batches b ${inventoryPriceEvidence('b')}
         WHERE b.legacy_source IS NULL AND ${officialInventoryPredicate('b')}
           AND ($1::text[] IS NULL OR b.company_code = ANY($1))
           AND ($2::text IS NULL OR b.warehouse_code = $2)
-        GROUP BY b.company_code, b.warehouse_code, COALESCE(b.sku_code, b.product_code),${officialInventoryCostKnownPredicate('b')},
-                 CASE WHEN NOT ${officialInventoryCostKnownPredicate('b')} THEN 'COST_PENDING'
-                   WHEN b.status IN ('AVAILABLE','RESERVED','QUARANTINE')
-                      THEN 'VALUABLE' ELSE 'FROZEN_LIKE' END
-        ORDER BY b.company_code, b.warehouse_code, item_code, bucket`,
-      [companyCodes ?? null, params.warehouseCode ?? null],
+          AND ($3::text[] IS NULL OR b.warehouse_code = ANY($3)) AND b.qty>0
+        )
+        SELECT company_code, warehouse_code, item_code, bucket, currency_key, SUM(qty)::float8 AS qty,
+          CASE WHEN bucket='COST_PENDING' THEN NULL ELSE SUM(qty*unit_cost)::float8 END AS total_cost,
+          COUNT(*)::int AS batch_count
+        FROM valued GROUP BY company_code,warehouse_code,item_code,bucket,currency_key
+        ORDER BY company_code,warehouse_code,item_code,bucket,currency_key`,
+      [companyCodes ?? null, params.warehouseCode ?? null, warehouses],
     );
 
     const summary = {
@@ -1834,6 +1839,8 @@ export class EggInventoryService {
         companyCode: row.company_code ?? null,
         warehouseCode: row.warehouse_code ?? null,
         itemCode: row.item_code ?? null,
+        valuationKey: row.bucket === 'COST_PENDING' ? null : row.currency_key ?? null,
+        currencyCode: row.bucket !== 'COST_PENDING' && row.currency_key ? JSON.parse(row.currency_key)[1] as string : null,
         bucket: String(row.bucket)==='COST_PENDING' ? 'COST_PENDING' as const : String(row.bucket) === 'FROZEN_LIKE' ? 'FROZEN_LIKE' as const : 'VALUABLE' as const,
         qty: Number(row.qty) || 0,
         totalCost: String(row.bucket)==='COST_PENDING' ? null : Number(row.total_cost) || 0,
@@ -1846,7 +1853,12 @@ export class EggInventoryService {
       target.batchCount += entry.batchCount;
       return entry;
     });
-    return { rows: mapped, summary };
+    const mixed = new Set(rows.filter((r: any) => Number(r.total_cost) > 0).map((r: any) => r.currency_key)).size > 1;
+    const completeValue = mixed || summary.costPending.batchCount ? null : summary.valuable.totalCost + summary.frozenLike.totalCost;
+    const subtotal = (value: typeof summary.valuable) => mixed ? { ...value, totalCost: null } : value;
+    const currencyCode = completeValue === null ? null : mapped.find(r => r.currencyCode)?.currencyCode ?? null;
+    return { rows: mapped, summary: { ...summary, completeValue, currencyCode,
+      valuable: subtotal(summary.valuable), frozenLike: subtotal(summary.frozenLike) } };
   }
 
   // ── 9. 查询临期库存 ──────────────────────────────────────────────────────────

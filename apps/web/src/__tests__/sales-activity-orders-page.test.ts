@@ -110,7 +110,7 @@ describe('sales activity orders page', () => {
     expect(container.textContent).toContain('DV-9');
     expect(container.textContent).toContain('审批人');
     expect(container.querySelector('a[href="/sales2/delivery?deliveryId=9"]')).not.toBeNull();
-    expect(container.querySelector('a[href="/sales2/delivery?deliveryId=9&receiptId=10"]')).not.toBeNull();
+    expect(Array.from(container.querySelectorAll('a'), a => a.getAttribute('href'))).toContain('/sales2/delivery?deliveryId=9&receiptId=10');
     expect(container.querySelector('a[href="/finance2/ar?invoiceId=11"]')).not.toBeNull();
     expect(container.querySelector('a[href="/sales2/returns?returnId=12"]')).not.toBeNull();
     expect(container.textContent).not.toContain('分配库存');

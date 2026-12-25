@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { AlertTriangle, CheckCircle, Clock, RefreshCw, Plus } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import { RightDrawer } from "@/components/ui/RightDrawer";
 import { useToast } from "@/contexts/ToastContext";
 import { useLanguage } from "@/contexts/LanguageContext";
+import { saveNonconformance, closeNonconformance } from '@/lib/nonconformance-actions';
 import { crudApi } from "@/lib/api-client";
 import { UserSelector, BatchSelector } from "@/components/shared-selectors/MasterDataSelectors";
 import { usePermission } from "@/hooks/usePermission"; // M1:新增 NCR 对齐后端 MENU_QA_MGR:C
@@ -66,7 +67,7 @@ function createNcNumber() {
 }
 export default function NonconformancePage() {
   const toast = useToast();
-  const { canCreate } = usePermission('MENU_QA_MGR'); // M1:后端 POST /non-conformances 守卫 MENU_QA_MGR:C
+  const { canCreate, canEdit } = usePermission('MENU_QA_MGR'); // M1:后端 POST /non-conformances 守卫 MENU_QA_MGR:C
   const {
     t
   } = useLanguage();
@@ -81,11 +82,7 @@ export default function NonconformancePage() {
     CLOSED: t("ui.已关闭", "已关闭"),
     PENDING: t("status.pending", "待处置")
   };
-  const token = typeof window !== "undefined" ? sessionStorage.getItem("phoenix_token") || localStorage.getItem("phoenix_token") || "" : "";
-  const hdr = {
-    Authorization: `Bearer ${token}`,
-    "Content-Type": "application/json"
-  };
+  const [closing, setClosing] = useState<number | null>(null);
   const load = useCallback(() => {
     setLoading(true);
     crudApi.list<NCRow>("qa_non_conformance", {
@@ -101,42 +98,23 @@ export default function NonconformancePage() {
   const today = new Date().toISOString().slice(0, 10);
   const todayNcr = data.filter(r => (r.created_at || "").slice(0, 10) === today).length;
   const close_ncr = async (id: number) => {
-    await fetch(`/api/crud/qa_non_conformance/${id}`, {
-      method: "PUT",
-      headers: hdr,
-      body: JSON.stringify({
-        status: "CLOSED",
-        updated_at: new Date().toISOString()
-      })
-    });
-    toast.success(t("ui.已关闭", "已关闭"));
-    load();
+    if (!canEdit || closing !== null || saving) return;
+    setClosing(id);
+    try {
+      await closeNonconformance(id);
+      toast.success(t("ui.已关闭", "已关闭"));
+      load();
+    } catch {
+      toast.error(t("ui.操作失败", "操作失败"));
+    } finally {
+      setClosing(null);
+    }
   };
   const save = async () => {
+    if (saving || closing !== null || (editing ? !canEdit : !canCreate)) return;
     setSaving(true);
     try {
-      const payload = {
-        ...form,
-        qty: Number(form.qty) || 0,
-        status: "OPEN"
-      };
-      if (editing?.id) {
-        await fetch(`/api/crud/qa_non_conformance/${editing.id}`, {
-          method: "PUT",
-          headers: hdr,
-          body: JSON.stringify(payload)
-        });
-      } else {
-        const nc_no = createNcNumber();
-        await fetch("/api/crud/qa_non_conformance", {
-          method: "POST",
-          headers: hdr,
-          body: JSON.stringify({
-            ...payload,
-            nc_no
-          })
-        });
-      }
+      await saveNonconformance({...form, qty: Number(form.qty) || 0}, editing?.id, createNcNumber);
       toast.success(t("ui.保存成功", "保存成功"));
       setDrawerOpen(false);
       setEditing(null);
@@ -216,7 +194,7 @@ export default function NonconformancePage() {
                     <span style={actionPill(STATUS_TONE[st] || "default")}>{STATUS_LABEL[st] || st}</span>
                   </td>
                   <td style={{ display: "flex", gap: 6 }}>
-                    <button type="button" onClick={() => {
+                    {canEdit && !isClosed && <button type="button" disabled={closing !== null || saving} onClick={() => {
                       setEditing(r);
                       setForm({
                         source: r.source || "",
@@ -230,9 +208,9 @@ export default function NonconformancePage() {
                       setDrawerOpen(true);
                     }} style={actionPill("default")}>
                       {t("common.edit", "编辑")}
-                    </button>
-                    {!isClosed && (
-                      <button type="button" onClick={() => close_ncr(r.id)} style={actionPill("success")}>
+                    </button>}
+                    {canEdit && !isClosed && (
+                      <button type="button" disabled={closing !== null || saving} onClick={() => close_ncr(r.id)} style={actionPill("success")}>
                         {t("common.close", "关闭")}
                       </button>
                     )}

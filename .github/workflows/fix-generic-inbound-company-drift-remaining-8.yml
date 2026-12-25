@@ -27,14 +27,14 @@ jobs:
     timeout-minutes: 15
     environment: production
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Encode the reviewed correction script
         shell: bash
         run: echo "CORRECTION_SQL_B64=$(base64 -w0 scripts/ops/fix-generic-inbound-company-drift-remaining-8.sql)" >> "$GITHUB_ENV"
 
       - name: Correct eight batches and verify independently
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
         with:

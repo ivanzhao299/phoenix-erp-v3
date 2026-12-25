@@ -1,9 +1,10 @@
+import { checkReservedHouse, checkOpening, firstSiteHouse, requireFirstSiteHouse } from './first-site-policy';
 import { sourceDate, sourceText } from '../product-master/services/egg-source-change-policy';
 import { CutoverExtension, normalizeCutoverExtension, verifyCutoverExtension } from './production-cutover-extension';
 import { assertCutoverEvidenceScope, FINANCE_PROOF_PREFIX, FINANCE_REVIEW, financeSigningMenu, requireReviewFile } from './production-finance-review';
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { ClsService } from 'nestjs-cls';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource, EntityManager, QueryFailedError } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { FileAccessService } from '../file/file-access.service';
 import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
@@ -15,7 +16,9 @@ import { cutoverEvidenceHash, CutoverEvidenceBoundary, inspectProductionCutoverE
 import { CUTOVER_PROVENANCE_SIGNER, CutoverProvenanceSigner } from './cutover-cross-company-proof';
 import { openingCostDecimal } from './opening-cost-decimal';
 
-import { previewCutoverState,changeCutoverState } from './production-cutover-state';
+import { previewCutoverState, changeCutoverState, changeLockedPilotHouseState, lockCutoverHouse } from './production-cutover-state';
+import { BackgroundTaskService } from '../background-control/background-task.service';
+import { BACKGROUND_EXECUTION_KEY, BACKGROUND_NAMESPACE, BackgroundAdmissionDeniedError } from '../background-control/background-control.types';
 import { CutoverStateDto } from './production-cutover.dto';
 
 export interface CutoverCountLine {
@@ -39,7 +42,8 @@ const text=(value:unknown,label:string,max=128):string=>{
 @Injectable()
 export class ProductionCutoverService {
   constructor(@InjectDataSource() private readonly db:DataSource,private readonly cls:ClsService,@Optional() private readonly files?:FileAccessService,@Optional() private readonly dataScopes?:DataScopeService,
-    @Optional() @Inject(CUTOVER_PROVENANCE_SIGNER) private readonly provenanceSigner?:CutoverProvenanceSigner){}
+    @Optional() @Inject(CUTOVER_PROVENANCE_SIGNER) private readonly provenanceSigner?:CutoverProvenanceSigner,
+    @Optional() private readonly backgroundTasks?:BackgroundTaskService){}
   private authorize(company:string,warehouse:string,operation:PermCode='V',finance=false,override?:DataScopeContext){
     const user=this.cls.get('user') as any,scope=override??this.cls.get('dataScope') as DataScopeContext|undefined;
     if(!(operation==='V'?(hasPerm(user?.permissions,'MENU_PROD_INBOUND','V')||hasPerm(user?.permissions,'MENU_PROD_INBOUND','A')||hasPerm(user?.permissions,'MENU_FIN2_AR_LEDGER','E')):hasPerm(user?.permissions,finance?financeSigningMenu(user?.permissions):'MENU_PROD_INBOUND',operation)))throw new ForbiddenException('缺少盘点交接操作权限');
@@ -48,13 +52,24 @@ export class ProductionCutoverService {
     const actor=String(user?.userId??user?.id??'');if(!actor||!user?.username)throw new ForbiddenException('缺少实名操作人');
     return {actor,username:String(user.username)};
   }
-  private async identity(id:string,m: Pick<EntityManager,'query'>=this.db.manager){
+  private async identity(id:string,m: Pick<EntityManager,'query'>=this.db.manager,readOnly=false){
     const [d]=await m.query('SELECT * FROM production_cutover_manifests WHERE id=$1',[id]);
-    if(!d)throw new NotFoundException('盘点交接单不存在');return d;
+    if(!d)throw new NotFoundException('盘点交接单不存在');
+    if (!readOnly) {
+      for (const {houseCode} of d.boundary.houses) {
+        await checkReservedHouse(m, houseCode, firstSiteHouse() ? 'ordinary' : 'legacy');
+      }
+    }
+    if (firstSiteHouse() || d.payload.admissionHouse) {
+      if (!readOnly || firstSiteHouse()) requireFirstSiteHouse(d.payload.admissionHouse);
+      checkOpening({ ...d.payload, boundary:d.boundary }, d.payload.admissionHouse);
+    }
+    return d;
   }
   private async boundaryAuthority(boundary:CutoverEvidenceBoundary,m:EntityManager=this.db.manager,operation:PermCode='V'){
     this.authorize(boundary.companyCode,boundary.warehouseCode,operation);
     if(!Array.isArray(boundary.houses)||!boundary.houses.length)throw new BadRequestException('缺少实际鸡舍边界');
+    if (firstSiteHouse()) requireFirstSiteHouse(boundary.houses.length === 1 && boundary.houses[0].houseCode);
     for(const h of boundary.houses){const owner=await new OrgOwnershipService(m).resolveHouseIdentity(h.houseCode);
       if(owner.companyCode!==boundary.companyCode)throw new ForbiddenException('鸡舍与盘点公司权威归属不一致');}
   }
@@ -172,7 +187,9 @@ export class ProductionCutoverService {
       extension.kind==='INIT_EXISTING_SCOPE_ZERO'&&(totals.length!==1||totals[0].quantity!==0||totals[0].productCode!==input.boundary.productCodes[0]))) {
       throw new ConflictException('扩域禁止写旧批及期初库存，新域须逐品目签认真正零实盘');
     }
-    return {boundary:input.boundary,intentKey:input.intentKey,postingDate:input.postingDate,physicalTotals:totals,openingLines:lines,
+    const admissionHouse = firstSiteHouse();
+    if (admissionHouse) checkOpening(input, admissionHouse);
+    return {...(admissionHouse ? {admissionHouse} : {}),boundary:input.boundary,intentKey:input.intentKey,postingDate:input.postingDate,physicalTotals:totals,openingLines:lines,
       ...(extension?{extension}:{}),decisions,rawCounts,referenceDecisions:refs,evidenceFileIds:[...new Set(input.evidenceFileIds.map(f=>text(f,'盘点附件')))].sort()};
   }
   private async proofs(m:EntityManager,d:any,ids:string[],uploader?:string){
@@ -206,6 +223,7 @@ export class ProductionCutoverService {
     const company=sourceText(input.companyCode,'公司',64),warehouse=sourceText(input.warehouseCode,'仓库',64);
     const house=sourceText(input.houseCode,'鸡舍',64),product=sourceText(input.productCode,'蛋品品目',64);
     this.authorize(company,warehouse);
+    if (firstSiteHouse()) requireFirstSiteHouse(house);
     return this.db.transaction('REPEATABLE READ',async m=>{
       const [scope]=await m.query(`SELECT id,version,manifest_sha256,first_production_date::text FROM production_cutover_scopes
         WHERE state='ACTIVE' AND company_code=$1 AND warehouse_code=$2 AND house_code=$3`,[company,warehouse,house]);
@@ -230,7 +248,8 @@ export class ProductionCutoverService {
   }
   async list(company:string,warehouse:string){
     this.authorize(company,warehouse);return this.db.query(`SELECT id,document_no,state,version,company_code,warehouse_code,
-      created_by,created_at,content_hash,applied_at FROM production_cutover_manifests WHERE company_code=$1 AND warehouse_code=$2 ORDER BY created_at DESC LIMIT 100`,[company,warehouse]);
+      created_by,created_at,content_hash,applied_at FROM production_cutover_manifests WHERE company_code=$1 AND warehouse_code=$2 AND (payload->>'admissionHouse') IS NOT DISTINCT FROM $3::text
+      ORDER BY created_at DESC LIMIT 100`,[company,warehouse,firstSiteHouse()??null]);
   }
   async page(company:string,warehouse:string,filters:{cursor?:string;documentNo?:string;state?:string}){
     this.authorize(company,warehouse);
@@ -255,14 +274,15 @@ export class ProductionCutoverService {
       FROM production_cutover_manifests WHERE company_code=$1 AND warehouse_code=$2
       AND ($3::text IS NULL OR document_no=$3) AND ($4::text IS NULL OR state=$4)
       AND ($5::timestamptz IS NULL OR (created_at,id)<($5,$6::uuid))
-      ORDER BY created_at DESC,id DESC LIMIT 51`,[company,warehouse,documentNo,state,time,id]);
+        AND (payload->>'admissionHouse') IS NOT DISTINCT FROM $7::text
+      ORDER BY created_at DESC,id DESC LIMIT 51`,[company,warehouse,documentNo,state,time,id,firstSiteHouse()??null]);
     const last=rows[49];
     return {rows:rows.slice(0,50),nextCursor:rows.length>50
       ?Buffer.from(JSON.stringify([key,last.created_at,last.id])).toString('base64url'):null};
   }
 
   async get(id:string){
-    const d=await this.identity(id);this.authorize(d.company_code,d.warehouse_code);if(d.snapshot)this.evidenceAuthority(d.snapshot);
+    const d=await this.identity(id,this.db.manager,true);this.authorize(d.company_code,d.warehouse_code);if(d.snapshot)this.evidenceAuthority(d.snapshot);
     const signatures=await this.db.query(`SELECT signature_role,content_hash,snapshot_sha256,signed_by,signed_at,evidence_file_id,evidence_checksum,reason
       FROM production_cutover_signatures WHERE manifest_id=$1 ORDER BY signature_role`,[id]);
     return {...d,signatures,references:Object.entries({...d.snapshot?.obligations,...d.snapshot?.finance}).flatMap(([table,rows])=>(rows as Record<string,unknown>[]).map(fact=>({table,rowSha256:cutoverEvidenceHash(fact),fact}))),releaseAdmission:false,activationAuthorized:false};
@@ -282,6 +302,10 @@ export class ProductionCutoverService {
     const input=this.normalize(raw),actor=this.authorize(input.boundary.companyCode,input.boundary.warehouseCode,'C');
     await this.boundaryAuthority(input.boundary);const creationHash=cutoverEvidenceHash(input);
     return this.db.transaction(async m=>{
+      for (const {houseCode} of [...input.boundary.houses].sort((a,b)=>a.houseCode.localeCompare(b.houseCode))) {
+        await m.query("SELECT pg_advisory_xact_lock(hashtext('phoenix:daily-house'),hashtext($1))", [houseCode]);
+        await checkReservedHouse(m, houseCode, firstSiteHouse() ? 'ordinary' : 'legacy');
+      }
       await m.query("SELECT pg_advisory_xact_lock(hashtext('phoenix:cutover-intent'),hashtext($1))",[`${input.boundary.companyCode}:${input.intentKey}`]);
       const [prior]=await m.query('SELECT * FROM production_cutover_manifests WHERE company_code=$1 AND intent_key=$2',[input.boundary.companyCode,input.intentKey]);
       if(prior){if(prior.creation_hash!==creationHash)throw new ConflictException('相同创建意图已用于不同盘点内容');if(prior.snapshot)this.evidenceAuthority(prior.snapshot);return prior;}
@@ -341,7 +365,7 @@ export class ProductionCutoverService {
   async freeze(id:string,version:number,previewToken?:string){
     const identity=await this.identity(id);
     const {actor}=this.authorize(identity.company_code,identity.warehouse_code,'E');
-    if (!previewToken && (process.env.PRODUCTION_CUTOVER_REQUIRE_FREEZE_PREVIEW==='true' ||
+    if (!previewToken && (firstSiteHouse() || process.env.PRODUCTION_CUTOVER_REQUIRE_FREEZE_PREVIEW==='true' ||
       (process.env.NODE_ENV==='production' && process.env.PRODUCTION_CUTOVER_REQUIRE_FREEZE_PREVIEW!=='false'))) {
       throw new ConflictException({code:'CUTOVER_PREVIEW_REQUIRED',message:'请刷新页面并重新核对冻结预览'});
     }
@@ -511,7 +535,7 @@ export class ProductionCutoverService {
     return !!enrolled;
   }
   async stateReceipt(id:string,intentKey:string){
-    const d=await this.identity(id);this.authorize(d.company_code,d.warehouse_code);
+    const d=await this.identity(id,this.db.manager,true);this.authorize(d.company_code,d.warehouse_code);
     const [row]=await this.db.query('SELECT receipt FROM production_cutover_state_receipts WHERE manifest_id=$1 AND intent_key=$2',[id,intentKey]);
     if(!row)throw new NotFoundException('未找到本单对应的启停回执');
     return row.receipt;
@@ -520,18 +544,53 @@ export class ProductionCutoverService {
     const d=await this.identity(id);
     const {actor,username}=this.authorize(d.company_code,d.warehouse_code);
     const user=this.cls.get('user') as any;
+    if (firstSiteHouse()) requireFirstSiteHouse(houseCode);
     const boundary=await previewCutoverState(this.db.manager,d,houseCode);
     return {...boundary,canManage:hasPerm(user?.permissions,'MENU_PROD_INBOUND','A')&&await this.pilotController(this.db.manager,actor,username)};
   }
 
   async changeState(id:string,body:CutoverStateDto){
     const d=await this.identity(id);
+    if (firstSiteHouse()) requireFirstSiteHouse(body.houseCode);
     const {actor,username}=this.authorize(d.company_code,d.warehouse_code,'A');
     return this.db.transaction('READ COMMITTED',async m=>{
       const enrolled=await this.pilotController(m,actor,username,true);
       if(!enrolled)throw new ForbiddenException('CUTOVER_EXPLICIT_PILOT_CONTROLLER_REQUIRED');
       return changeCutoverState(m,d,body,actor,async()=>(await this.proofs(m,d,[body.evidenceFileId],username))[0]);
     });
+  }
+
+  async changePilotHouseState(id: string, body: CutoverStateDto) {
+    const houseCode = body.houseCode;
+    if (!houseCode) throw new ForbiddenException('FIRST_SITE_HOUSE_REQUIRED');
+    requireFirstSiteHouse(houseCode);
+
+    const backgroundTasks = this.backgroundTasks;
+    if (!backgroundTasks) throw new BackgroundAdmissionDeniedError('PARTICIPANT_HOLD');
+    try {
+      return await this.db.transaction('READ COMMITTED', async m => {
+        // The database transaction remains visible to maintenance fencing even
+        // if the request's dedicated background control connection disappears.
+        const [lock] = await m.query('SELECT pg_try_advisory_xact_lock_shared($1::int,$2::int) AS ok',
+          [BACKGROUND_NAMESPACE, BACKGROUND_EXECUTION_KEY]);
+        if (!lock?.ok) throw new ConflictException({code:'CUTOVER_CONTROL_BUSY',message:'CUTOVER_CONTROL_BUSY'});
+        backgroundTasks.assertActiveLocalTask();
+        await lockCutoverHouse(m,houseCode);
+
+        const d = await this.identity(id,m);
+        const {actor,username} = this.authorize(d.company_code,d.warehouse_code,'A');
+        const enrolled = await this.pilotController(m,actor,username,true);
+        if (!enrolled) throw new ForbiddenException('CUTOVER_EXPLICIT_PILOT_CONTROLLER_REQUIRED');
+        return changeLockedPilotHouseState(m,d,{...body,houseCode},actor,
+          async () => (await this.proofs(m,d,[body.evidenceFileId],username))[0]);
+      });
+    } catch (error) {
+      if (error instanceof QueryFailedError && error.driverError.code==='23505' &&
+        error.driverError.constraint==='production_cutover_state_receipts_pkey') {
+        throw new ConflictException('CUTOVER_INTENT_REUSED');
+      }
+      throw error;
+    }
   }
 
   async cancel(id:string,version:number){

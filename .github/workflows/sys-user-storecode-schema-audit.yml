@@ -10,13 +10,16 @@ on:
         description: 'UTC audit end timestamp, e.g. 2026-08-22 00:00:00'
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     environment: production
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Validate audit window
         shell: bash
         env:
@@ -32,7 +35,7 @@ jobs:
           [[ $(date -u -d "$WINDOW_START" +%s) -lt $(date -u -d "$WINDOW_END" +%s) ]] \
             || { echo "window_start must be before window_end" >&2; exit 1; }
       - name: Readonly production column audit
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
           WINDOW_START: ${{ inputs.window_start }}

@@ -1,6 +1,6 @@
 import { deriveOrgScope } from '../farm/farm.service';
 import { DataScopeGuard } from '../org/guards/data-scope.guard';
-import { Req, Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Req, Controller, Get, Query, UseGuards, ForbiddenException } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { MenuGuard, RequireMenu } from '../../common/guards/menu.guard';
 import { GroupAnalyticsService } from './services/group-analytics.service';
@@ -36,12 +36,15 @@ export class AnalyticsController {
   ) {}
 
   @Get('group') @UseGuards(DataScopeGuard) group_(@Query() q: any,@Req() req:any) { return this.group.compute(q,req.dataScope); }
-  @Get('finance')       finance_(@Query() q: any) { return this.finance.compute(q); }
+  @Get('finance') @UseGuards(DataScopeGuard) finance_(@Query() q: any, @Req() req:any) { return this.finance.compute(q,req.dataScope); }
   @Get('sales')         sales_(@Query() q: any) { return this.sales.compute(q); }
   @Get('inventory') @UseGuards(DataScopeGuard)
   inventory_(@Query() q: any, @Req() req: any) { return this.inventory.compute(q, req.dataScope); }
   @Get('production') @UseGuards(DataScopeGuard) production_(@Query() q: any, @Req() req: any) { return this.production.compute(q, deriveOrgScope(req)); }
-  @Get('shareholders')  shareholders_(@Query() q: any) { return this.shareholders.compute(q); }
+  // Legacy contributions have no enforceable holder/project intersection. Keep the URL fail-closed.
+  @Get('shareholders') shareholders_(): never {
+    throw new ForbiddenException('旧股东汇总已停用，请使用经授权的股东权益表');
+  }
   @Get('exceptions')    exceptions_() { return this.exceptions.list(); }
   @Get('forecast')      forecast_(@Query() q: any) { return this.forecast.compute(q); }
 }

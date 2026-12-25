@@ -25,10 +25,10 @@ jobs:
     # Exclusive synthetic VM experiment. No production secrets/environment,
     # SSH, deployment dispatch, floor state or production network operations.
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '20'
       - name: Pure bounded rules and kernel projection counterexamples
@@ -40,8 +40,8 @@ jobs:
           test -x /usr/sbin/nft
           test -x /usr/sbin/ip
           test -x /usr/bin/docker
-          docker pull node:20-alpine
-          docker pull postgres:${{ matrix.pg }}-alpine
+          node scripts/ci/pull-fixture-image.mjs node:20-alpine
+          node scripts/ci/pull-fixture-image.mjs postgres:${{ matrix.pg }}-alpine
       - name: Actual host and peer packets across pre-existing replacement fence
         env:
           NATIVE_PG_MAJOR: ${{ matrix.pg }}
@@ -68,7 +68,7 @@ jobs:
           exit "$kernel_result"
       - name: Retain only scoped kernel experiment receipt
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: maintenance-kernel-ingress-pg${{ matrix.pg }}
           if-no-files-found: warn
@@ -84,21 +84,21 @@ jobs:
         pg: [16, 18]
     # No environment, production secrets, SSH, deployment approval or dispatch.
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 9
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '20'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Prepare immutable isolated bases
         run: |
-          docker pull node:20-bookworm-slim
-          docker pull postgres:${{ matrix.pg }}-alpine
+          node scripts/ci/pull-fixture-image.mjs node:20-bookworm-slim
+          node scripts/ci/pull-fixture-image.mjs postgres:${{ matrix.pg }}-alpine
       - name: Actual default guards, fixed paths, FD9 and candidate collector
         env:
           NATIVE_PG_MAJOR: ${{ matrix.pg }}
@@ -146,7 +146,7 @@ jobs:
           done
       - name: Retain native allowlisted evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: maintenance-native-candidate-host-pg${{ matrix.pg }}
           if-no-files-found: warn
@@ -157,13 +157,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 9
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '20'
           cache: pnpm
@@ -190,12 +190,12 @@ jobs:
           docker run --rm --read-only --network none --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,size=512m --env MAINTENANCE_NATIVE_GIT_FIXTURE=1 "$native_git_image"
       - name: Prepare isolated Docker bases
         run: |
-          docker pull node:20-alpine
-          docker pull node:20-bookworm-slim
-          docker pull postgres:16-alpine
-          docker pull postgres:16.14-alpine
-          docker pull postgres:18-alpine
-          docker pull alpine:3.23
+          node scripts/ci/pull-fixture-image.mjs node:20-alpine
+          node scripts/ci/pull-fixture-image.mjs node:20-bookworm-slim
+          node scripts/ci/pull-fixture-image.mjs postgres:16-alpine
+          node scripts/ci/pull-fixture-image.mjs postgres:16.14-alpine
+          node scripts/ci/pull-fixture-image.mjs postgres:18-alpine
+          node scripts/ci/pull-fixture-image.mjs alpine:3.23
           mkdir -p artifacts/maintenance-ci
       # Keep Docker lifecycle tests serial: replacement observes daemon events
       # and must reject unrelated lifecycle activity during its own interval.
@@ -251,7 +251,7 @@ jobs:
         run: node scripts/ci/maintenance-legacy-source.fixture.mjs
       - name: Retain allowlisted isolated evidence only
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: legacy-maintenance-fixture-evidence
           if-no-files-found: warn
@@ -292,7 +292,7 @@ jobs:
       MODERN_HOST_FIXTURE_PG_MAJOR: ${{ matrix.pg }}
     # Exclusive experiment with no production environment, secrets or deploy.
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - name: Preload isolated fixture images
@@ -301,12 +301,12 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -x /usr/sbin/nft
-          docker pull node:20-alpine
-          docker pull "postgres:${MODERN_HOST_FIXTURE_PG_MAJOR}-alpine"
-          docker pull nginx:1.28-alpine
+          node scripts/ci/pull-fixture-image.mjs node:20-alpine
+          node scripts/ci/pull-fixture-image.mjs "postgres:${MODERN_HOST_FIXTURE_PG_MAJOR}-alpine"
+          node scripts/ci/pull-fixture-image.mjs nginx:1.28-alpine
       - name: Real host lock, kernel packets and native PostgreSQL continuity
         run: bash scripts/ci/modern-schema-native-host.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: modern-schema-native-host-proof-pg${{ matrix.pg }}

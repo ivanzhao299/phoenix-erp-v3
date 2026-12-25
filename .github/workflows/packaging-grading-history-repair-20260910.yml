@@ -27,9 +27,9 @@ jobs:
     timeout-minutes: 20
     environment: production
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Stage reviewed repair bundle
-        uses: appleboy/scp-action@v1
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
@@ -43,7 +43,7 @@ jobs:
           target: /tmp/phoenix-packaging-grading-repair-${{ github.run_id }}/bundle
       - name: Run controlled stage
         id: execute
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
           REPAIR_MODE: ${{ inputs.mode }}
@@ -72,7 +72,7 @@ jobs:
           install -d -m 700 docs/ops/runs
           printf '%s\n' "$REPAIR_OUTPUT" > "docs/ops/runs/packaging-grading-history-repair-${GITHUB_RUN_ID}-${{ inputs.mode }}.log"
           sha256sum "docs/ops/runs/packaging-grading-history-repair-${GITHUB_RUN_ID}-${{ inputs.mode }}.log" > "docs/ops/runs/packaging-grading-history-repair-${GITHUB_RUN_ID}-${{ inputs.mode }}.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: packaging-grading-history-repair-${{ github.run_id }}-${{ inputs.mode }}

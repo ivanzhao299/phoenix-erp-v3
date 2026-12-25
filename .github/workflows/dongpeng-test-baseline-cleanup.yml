@@ -36,7 +36,7 @@ jobs:
     outputs:
       host_sha256: ${{ steps.bundle.outputs.host_sha256 }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Validate immutable case and execution binding
         env:
           OPERATION: ${{ inputs.operation }}
@@ -78,7 +78,7 @@ jobs:
     environment: production
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Prepare reviewed production control payload
         run: |
           set -euo pipefail
@@ -88,7 +88,7 @@ jobs:
             echo "PRODUCTION_CONTROL_BOOTSTRAP_B64=$(base64 -w0 scripts/ops/production-control-bootstrap.sh)"
           } >> "$GITHUB_ENV"
       - name: Stage the case-bound host helper
-        uses: appleboy/scp-action@v1
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
@@ -103,7 +103,7 @@ jobs:
           strip_components: 2
       - name: Execute the fixed case through production controls
         id: execute
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           OPERATION: ${{ inputs.operation }}
           TARGET_SHA: ${{ github.sha }}
@@ -150,7 +150,7 @@ jobs:
           set -euo pipefail
           install -d -m 700 docs/ops/runs
           printf '%s\n' "$RESULT" > "docs/ops/runs/dongpeng-test-baseline-cleanup-${GITHUB_RUN_ID}.log"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: dongpeng-test-baseline-cleanup-${{ github.run_id }}

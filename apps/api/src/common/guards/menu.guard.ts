@@ -1,3 +1,4 @@
+import { firstSiteHouse } from '../../modules/wms/first-site-policy';
 import {
   CanActivate,
   ExecutionContext,
@@ -78,6 +79,9 @@ export class MenuGuard extends AuthGuard('jwt') implements CanActivate {
 
     // 写 user 到 CLS 供 service 层 cls.get('user.*') 用
     const req = context.switchToHttp().getRequest();
+    if (req.user?.impersonatedBy && firstSiteHouse() && !['GET','HEAD','OPTIONS'].includes(req.method)) {
+      throw new ForbiddenException('FIRST_SITE_REAL_OPERATOR_REQUIRED');
+    }
     if (req.user) this.cls.set('user', req.user);
 
     // 3. 无 @RequireMenu → 仅需登录

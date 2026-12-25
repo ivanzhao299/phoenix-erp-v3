@@ -14,7 +14,7 @@ import { OrgOwnershipService } from '../../org/services/org-ownership.service';
 import { WmsService } from '../../wms/wms.service';
 import { effectiveProductionReceiptQuantity } from '../../farm/effective-production-source';
 import { singaporeBusinessDate } from '../../wms/temp-production-reversal';
-import { officialInventoryCostAggregate } from '../../wms/official-inventory';
+import { inventoryPriceEvidence, officialInventoryCostAggregate } from '../../wms/official-inventory';
 import { writeInvLedger } from '../../wms/inventory-ledger.writer';
 
 const url=process.env.OFFICIAL_INVENTORY_PG_URL;
@@ -106,7 +106,8 @@ const url=process.env.OFFICIAL_INVENTORY_PG_URL;
     scope.allowedWarehouseCodes.push('WH-P');
     await db.query("INSERT INTO prc2_purchase_orders VALUES(1,'COMP-A',$1)",[currency]);
     await db.query("INSERT INTO prc2_receipts VALUES(1,'SYNTHETIC-CVT-RECEIPT','COMP-A','WH-P','CONFIRMED',1)");
-    await db.query("INSERT INTO prc2_receipt_items VALUES(1,1,'SKU-GRADE_1',20,'枚',2.123456)");
+    await db.query("INSERT INTO prc2_order_items VALUES(1,1,'SKU-GRADE_1','枚',2.123456)");
+    await db.query("INSERT INTO prc2_receipt_items VALUES(1,1,'SKU-GRADE_1',20,'枚',2.123456,1)");
     const result=await db.transaction(m=>wms.inboundFromReceipt(m,{refNo:'SYNTHETIC-CVT-RECEIPT',warehouseCode:'WH-P',operator:'maker',inboundDate:day,
       items:[{receiptItemId:'1',skuCode:'SKU-GRADE_1',itemCode:'SKU-GRADE_1',unit:'枚',qty:20,unitCost:2.123456,locationCode:'LOC-P'}]}));
     // Explicit synthetic measured dates while the purchase warehouse is still OFF. Governed dates remain immutable.
@@ -405,7 +406,7 @@ const url=process.env.OFFICIAL_INVENTORY_PG_URL;
     expect((await db.query('SELECT scope_id FROM production_batch_qualifications WHERE batch_no=$1',[r.batches[0].batchNo]))[0].scope_id)
       .toBe('50000000-0000-0000-0000-000000000001');
     expect((await db.query('SELECT official_inventory_cost_known($1) AS known',[r.batches[0].batchNo]))[0].known).toBe(false);
-    expect((await db.query(`SELECT ${officialInventoryCostAggregate('b')} FROM inv_batches b`))[0]).toMatchObject({value:null,cost_pending_batches:1,cost_pending_quantity:'100'});
+    expect((await db.query(`SELECT ${officialInventoryCostAggregate('b')} FROM inv_batches b ${inventoryPriceEvidence('b')}`))[0]).toMatchObject({value:null,cost_pending_batches:1,cost_pending_quantity:'100'});
   });
   it('serializes an all-RAW measured loss with a target-domain pause even though it creates no inventory or ledger rows',async()=>{
     const s=await source(),domain=await activateOwnedConversionDomain(db),request=plan(s.segments[0].id);

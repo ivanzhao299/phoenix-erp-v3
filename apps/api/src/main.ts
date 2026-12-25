@@ -11,7 +11,10 @@ import { join } from 'path';
 import { mkdirSync } from 'fs';
 import { currentAppEnvironment, isDevLoginAllowedEnvironment } from './auth/dev-login-policy';
 
+import { checkFirstSiteBuild, checkReservedHouse, firstSiteHouse } from './modules/wms/first-site-policy';
+
 async function bootstrap() {
+  checkFirstSiteBuild(process.env.PHOENIX_WEB_FIRST_SITE);
   const isProd = process.env.NODE_ENV === 'production';
   const appEnv = currentAppEnvironment();
   // Keep this guard before Nest app creation so a bad production env fails closed.
@@ -27,6 +30,8 @@ async function bootstrap() {
   const background = app.get(BackgroundTaskService);
   const { DataSource } = await import('typeorm');
   const runtimeDataSource = app.get(DataSource);
+  const pilot = firstSiteHouse();
+  if (pilot) await checkReservedHouse(runtimeDataSource.manager, pilot, 'ordinary');
   installBackgroundShutdown(app, background, process, async () => {
     if (runtimeDataSource.isInitialized) await runtimeDataSource.destroy();
   });
@@ -65,7 +70,8 @@ async function bootstrap() {
       : true,                  // 开发：全部放行
     credentials: true,
     methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS'],
-    allowedHeaders: ['Content-Type','Authorization','X-User-Lang'],
+    allowedHeaders: ['Content-Type','Authorization','X-User-Lang',
+      'X-Phoenix-Finance-Revision','X-Phoenix-Finance-Contract'],
   });
 
   // ── 安全响应头 ────────────────────────────────────────────────────────────────

@@ -48,7 +48,7 @@ jobs:
           test -z "$DEPLOY_RUN"
           test "$INSTALL_PROOF" = false
           test "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA"
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -62,7 +62,7 @@ jobs:
           python3 -I -B scripts/ops/verify-ghcr-image-digests.py
       - name: Retain digest verification results
         if: always() && hashFiles('phoenix-ghcr-digest-verification.json') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: phoenix-ghcr-digest-verification-${{ github.run_id }}-${{ github.run_attempt }}
           path: phoenix-ghcr-digest-verification.json
@@ -76,12 +76,12 @@ jobs:
       proof: ${{ steps.proof.outputs.json }}
       identity: ${{ steps.proof.outputs.identity }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 9
           run_install: false
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '20'
           cache: pnpm
@@ -137,7 +137,7 @@ jobs:
           appendFileSync(env.GITHUB_OUTPUT,'json='+Buffer.from(json).toString('base64')+'\nidentity='+identity+'\n');
           JS
       - name: Retain acceptance proof
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: egg-source-candidate-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/egg-source-candidate-evidence
@@ -151,7 +151,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Prepare reviewed production bootstrap
         run: |
           set -euo pipefail
@@ -161,7 +161,7 @@ jobs:
             echo "PRODUCTION_CONTROL_BOOTSTRAP_B64=$(base64 -w0 scripts/ops/production-control-bootstrap.sh)"
           } >> "$GITHUB_ENV"
       - name: Install evidence on the verified running image pair
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           TARGET_SHA: ${{ github.sha }}
           PROOF_B64: ${{ needs.accept.outputs.proof }}

@@ -12,6 +12,14 @@ test('current real production capability consumers are all pinned and preserve e
   const iot = actual.consumers.find(c => c.file.endsWith('/iot-sync.service.ts'));
   assert.equal(iot.sourceScope, 'LINE_25_ONWARD_LEGACY_HEADER_EXCLUDED'); assert.ok(iot.registrations.every(r => r.line >= 25));
 });
+test('cutover with a task capability remains pinned even without a scheduler registration', () => {
+  const file = 'apps/api/src/modules/wms/production-cutover.service.ts';
+  const contract = JSON.parse(fs.readFileSync(new URL('../ops/production-config-contract.json', import.meta.url), 'utf8'));
+  const source = fs.readFileSync(new URL('../../' + file, import.meta.url), 'utf8');
+  const pins = contract.criticalFiles;
+  assert.deepEqual(inspectBackgroundFloor({ [file]:source }, pins).missing, []);
+  assert.deepEqual(inspectBackgroundFloor({ [file]:source }, pins.filter(f => f !== file)).missing, [file]);
+});
 test('removing only the real exception-filter pin fails on its actual source', () => {
   const contract = JSON.parse(fs.readFileSync(new URL('../ops/production-config-contract.json', import.meta.url), 'utf8'));
   const source = fs.readFileSync(new URL('../../' + FILTER, import.meta.url), 'utf8');

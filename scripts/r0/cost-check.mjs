@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const { allocation, fixed } = createRequire(new URL('../../apps/api/package.json', import.meta.url))('./dist/r0/trade-store.js');
+const parts = [0,1,2].map(done => Number(allocation(100n,3,done,1)));
+assert.deepEqual(parts,[33,34,33]);
+assert.equal(fixed('0.000001',6),1n);
+assert.throws(() => fixed('0.0000001',6));
+assert.throws(() => fixed('0.001',2));
+assert.throws(() => fixed('',2,true));
+assert.equal(fixed('0',2,true),0n);
+assert.throws(() => allocation(100n,3,2,2));
+console.log('SITE_COST=PASS minor=100 split=33+34+33 unitDigits=6 amountDigits=2 unknown=denied zero=explicit excess=denied');

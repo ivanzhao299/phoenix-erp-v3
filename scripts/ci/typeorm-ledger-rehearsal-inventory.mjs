@@ -380,6 +380,30 @@ export const featureMigrations = Object.freeze([
     effective_name: 'FlockArManualFxRanges1796821200000',
     timestamp: 1796821200000,
   }),
+  Object.freeze({
+    source_file: 'apps/api/dist/database/migrations/1797390000000-F05ScopeResolver.js',
+    class_name: 'F05ScopeResolver1797390000000',
+    effective_name: 'F05ScopeResolver1797390000000',
+    timestamp: 1797390000000,
+  }),
+  Object.freeze({
+    source_file: 'apps/api/dist/database/migrations/1797989403782-ProductionHandoverCustody.js',
+    class_name: 'ProductionHandoverCustody1797989403782',
+    effective_name: 'ProductionHandoverCustody1797989403782',
+    timestamp: 1797989403782,
+  }),
+  Object.freeze({
+    source_file: 'apps/api/dist/database/migrations/1797991676658-ProductionCustodySplit.js',
+    class_name: 'ProductionCustodySplit1797991676658',
+    effective_name: 'ProductionCustodySplit1797991676658',
+    timestamp: 1797991676658,
+  }),
+  Object.freeze({
+    source_file: 'apps/api/dist/database/migrations/1798078208917-StockCostOwnership.js',
+    class_name: 'StockCostOwnership1798078208917',
+    effective_name: 'StockCostOwnership1798078208917',
+    timestamp: 1798078208917,
+  }),
 ]);
 const pinned = JSON.parse(fs.readFileSync(new URL('./typeorm-ledger-rehearsal-historical-inventory.json', import.meta.url), 'utf8'));
 const sorted = entries => [...entries].sort((a,b) => a.timestamp-b.timestamp);
