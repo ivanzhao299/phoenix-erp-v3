@@ -1,5 +1,6 @@
 'use client';
 
+import { approvalRoute } from '@/lib/first-site';
 import { type ReactNode, useId, useState } from 'react';
 import Link from 'next/link';
 import { usePermission } from '@/hooks/usePermission';
@@ -129,7 +130,7 @@ export function PrecheckResult({ result,grades,specs }: {result:Precheck;grades:
       </li>)}</ul>}
     </li>)}</ul>
     {result.rows.some(row=>row.issues.some(issue=>issue.layer==='INVENTORY'))&&
-      <p className={s.hint}>{label('domainNextStep')} {cutover.canView&&<Link href="/breeding/production-cutovers">{label('openCutover')}</Link>}</p>}
+      <p className={s.hint}>{label('domainNextStep')} {cutover.canView&&<Link href={`/breeding/${approvalRoute}`}>{label('openCutover')}</Link>}</p>}
   </section>;
 }
 

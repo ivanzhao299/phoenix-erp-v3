@@ -15,6 +15,14 @@ function parseProductionSshEntries(text) {
   const jobs = Object.entries(document.jobs), entries = [];let stepCount = 0;
   if (!jobs.length || jobs.length > 64) fail('JOB_INVENTORY_UNVERIFIED');
   for (const [name, job] of jobs) {
+    const reusable = { 'r3-trials': 'r3-single-trials', security: 'ci-security' };
+    if (Object.hasOwn(reusable, name) && mapping(job) &&
+        job.uses === `./.github/workflows/${reusable[name]}.yml` &&
+        Object.keys(job).sort().join(',') === 'permissions,uses' &&
+        mapping(job.permissions) && (name === 'security'
+          ? Object.keys(job.permissions).sort().join(',') === 'contents,pull-requests' && job.permissions['pull-requests'] === 'read'
+          : Object.keys(job.permissions).join(',') === 'contents') &&
+        job.permissions.contents === 'read') continue;
     if (!mapping(job) || Object.hasOwn(job, '<<') || !Array.isArray(job.steps)) fail('JOB_STEPS_REQUIRED');
     for (let index = 0; index < job.steps.length; index++) {
       if (++stepCount > 2048) fail('STEP_INVENTORY_UNVERIFIED');
@@ -24,7 +32,7 @@ function parseProductionSshEntries(text) {
       if (action === undefined) continue;
       if (typeof action !== 'string') fail('ACTION_REFERENCE_REQUIRED');
       if (!/^appleboy\/(?:ssh|scp)-action(?:@|$)/i.test(action)) continue;
-      if (!['appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2', 'appleboy/ssh-action@v1', 'appleboy/scp-action@v1'].includes(action)) fail('ACTION_REF_NOT_APPROVED');
+      if (!['appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2'].includes(action)) fail('ACTION_REF_NOT_APPROVED');
       const values = step.with;
       if (!mapping(values) || Object.hasOwn(values, '<<')) fail('WITH_MAPPING_REQUIRED');
       for (const [key, expected] of Object.entries(APPROVED_PRODUCTION_SSH)) if (String(values[key]) !== expected) fail(key.toUpperCase() + '_NOT_APPROVED');
@@ -41,7 +49,7 @@ export function validateProductionSshEntries(text) {
 }
 export function validateRestorationSshEntry(text) {
   const entries = parseProductionSshEntries(text);
-  if (entries.length !== 1 || entries[0].action !== 'appleboy/ssh-action@v1' || entries[0].job !== 'restore') fail('RESTORATION_ENTRY_INVENTORY_CHANGED');
+  if (entries.length !== 1 || entries[0].action !== 'appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2' || entries[0].job !== 'restore') fail('RESTORATION_ENTRY_INVENTORY_CHANGED');
   return entries;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

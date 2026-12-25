@@ -8038,6 +8038,7 @@
   "label_print.reprint.unclear": "ພິມບໍ່ຊັດເຈນ",
   "label_print.reprint.wrong_info": "ຂໍ້ມູນຜິດ ຕ້ອງພິມໃໝ່",
   "layout.go_to_profile": "ໄປທີ່ໂປຣໄຟລ໌",
+  "layout.access_denied_redirected": "ບັນຊີນີ້ບໍ່ມີສິດເຂົ້າໜ້ານັ້ນ. ລະບົບໄດ້ພາກັບໄປຫາເມນູທີ່ເຂົ້າໄດ້.",
   "layout.switch_to_dark": "ປ່ຽນເປັນໂໝດມືດ",
   "layout.switch_to_light": "ປ່ຽນເປັນໂໝດແຈ້ງ",
   "md.centerSubtitle.": "ຄຳບັນຍາຍຍ່ອຍສູນຂໍ້ມູນຫຼັກ",

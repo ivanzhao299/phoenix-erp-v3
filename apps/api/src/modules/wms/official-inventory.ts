@@ -13,11 +13,16 @@ export function officialInventoryWritablePredicate(alias = 'b'): string {
   return officialInventoryPredicate(alias).replace('official_inventory_allows(', 'official_inventory_writable(');
 }
 
-/** A numeric zero placeholder is not a confirmed cost for a newly qualified source. */
+/** Legacy zero is a placeholder unless the same company's qualification confirms it. */
 export function officialInventoryCostKnownPredicate(alias = 'b'): string {
   if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(alias)) throw new Error('Invalid SQL batch alias');
   return `(${alias}.unit_cost IS NOT NULL
-    AND (COALESCE(to_jsonb(${alias})->>'source_type','') NOT IN ('TRANSFER','TRANSFER_DAMAGE') OR to_jsonb(${alias})->>'transfer_cost_currency' IS NOT NULL)
+    AND (${alias}.unit_cost > 0 AND ${alias}.unit_cost < 'Infinity'::numeric OR
+      ${alias}.unit_cost = 0 AND EXISTS (
+        SELECT 1 FROM production_batch_qualifications zero_q
+        WHERE zero_q.batch_no=${alias}.batch_no AND zero_q.company_code=to_jsonb(${alias})->>'company_code'
+          AND zero_q.disposition='QUALIFIED' AND zero_q.cost_status='CONFIRMED'))
+    AND (COALESCE(to_jsonb(${alias})->>'source_type','') NOT IN ('TRANSFER','TRANSFER_DAMAGE') OR to_jsonb(${alias})->>'transfer_cost_currency' IS NOT NULL AND btrim(to_jsonb(${alias})->>'transfer_cost_currency')<>'')
     AND (COALESCE(to_jsonb(${alias})->>'source_type','') <> 'PACKAGING' OR EXISTS(
       SELECT 1 FROM production_batch_qualifications packaging_cost_q
       WHERE packaging_cost_q.batch_no=${alias}.batch_no AND packaging_cost_q.disposition='QUALIFIED'
@@ -30,11 +35,61 @@ export function officialInventoryCostKnownPredicate(alias = 'b'): string {
             AND (root_cost_scope.state<>'DRAFT' OR to_jsonb(cost_root)->>'receipt_item_id' IS NOT NULL OR to_jsonb(cost_root)->>'opening_manifest_id' IS NOT NULL)))))`;
 }
 
+export function activeCurrency(column: string): string {
+  if (!/^[a-z_]+(?:\.[a-z_]+)?$/.test(column)) throw new Error('Invalid currency column');
+  return `(${column} ~ '^[A-Z]{3}$' AND EXISTS (SELECT 1 FROM sys_dict currency_dict
+    WHERE currency_dict.dict_type='SYS_CURRENCY' AND currency_dict.dict_code=${column} AND currency_dict.status='ACTIVE'))`;
+}
+
+// Resolve the currency from a matching confirmed receipt, PO line and positive posting only.
+export function inventoryPriceEvidence(alias: string): string {
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(alias)) throw new Error('Invalid SQL batch alias');
+  return `LEFT JOIN LATERAL (
+    SELECT CASE WHEN count(*)=1 THEN min(NULLIF(btrim(po.currency_code),'')) END AS currency
+      FROM prc2_receipts receipt JOIN prc2_receipt_items ri ON ri.receipt_id=receipt.id
+      JOIN prc2_order_items pi ON pi.id=ri.po_item_id AND pi.po_id=receipt.po_id
+      JOIN prc2_purchase_orders po ON po.id=receipt.po_id
+      WHERE ${alias}.source_type='PURCHASE' AND receipt.receipt_no=to_jsonb(${alias})->>'source_no' AND receipt.status='CONFIRMED'
+        AND ${activeCurrency('po.currency_code')} AND pi.item_code=ri.item_code AND (NULLIF(pi.unit,'') IS NULL OR pi.unit=ri.unit)
+        AND btrim(${alias}.company_code) NOT IN ('','ALL')
+        AND receipt.company_code=${alias}.company_code AND po.company_code=${alias}.company_code
+        AND receipt.warehouse_code=${alias}.warehouse_code
+        AND ri.item_code=COALESCE(${alias}.sku_code,${alias}.material_code,${alias}.product_code) AND ri.unit=${alias}.unit
+        AND ri.actual_qty>0 AND pi.unit_price=${alias}.unit_cost
+        AND (SELECT count(*)=1 AND bool_and((proof.ref_no=receipt.receipt_no
+          AND proof.company_code=${alias}.company_code AND proof.warehouse_code=${alias}.warehouse_code
+          AND proof.qty_change=ri.actual_qty) IS TRUE)
+          FROM inv_ledger proof WHERE proof.batch_no=${alias}.batch_no AND proof.change_type='PURCHASE_INBOUND')
+  ) valuation_proof ON true`;
+}
+
+export function inventoryCurrency(alias: string): string {
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(alias)) throw new Error('Invalid SQL batch alias');
+  return `CASE WHEN ${alias}.source_type='PURCHASE' THEN valuation_proof.currency
+    WHEN ${alias}.source_type IN ('TRANSFER','TRANSFER_DAMAGE') THEN
+      (SELECT min(d.dict_code) FROM sys_dict d WHERE d.dict_type='SYS_CURRENCY' AND d.status='ACTIVE'
+        AND d.dict_code ~ '^[A-Z]{3}$' AND d.dict_code=to_jsonb(${alias})->>'transfer_cost_currency')
+    END`;
+}
+
+// Ordinary WMS entry preserves the price, but carries no independently verified currency.
+export function inventoryValueKnown(alias: string): string {
+  return `(${officialInventoryCostKnownPredicate(alias)}
+    AND (${alias}.unit_cost=0 OR (${inventoryCurrency(alias)}) IS NOT NULL))`;
+}
+
+export function inventoryValuationKey(alias: string): string {
+  return `CASE WHEN ${alias}.unit_cost>0 AND (${inventoryCurrency(alias)}) IS NOT NULL
+    THEN jsonb_build_array('currency',${inventoryCurrency(alias)})::text END`;
+}
+
 /** Never present incomplete qualified inventory as a fully valued zero-cost total. */
 export function officialInventoryCostAggregate(alias='inv_batches'):string {
-  const known=officialInventoryCostKnownPredicate(alias);
-  return `CASE WHEN COUNT(*) FILTER(WHERE ${alias}.qty>0 AND NOT ${known})>0 THEN NULL
+  const known=inventoryValueKnown(alias);
+  return `CASE WHEN COUNT(*) FILTER(WHERE ${alias}.qty>0 AND NOT ${known})>0 OR COUNT(DISTINCT ${inventoryValuationKey(alias)})
+      FILTER (WHERE ${alias}.qty>0 AND ${alias}.unit_cost>0)>1 THEN NULL
     ELSE COALESCE(SUM(${alias}.qty*${alias}.unit_cost),0) END::text AS value,
+    MIN(${inventoryValuationKey(alias)}) FILTER (WHERE ${alias}.qty>0 AND ${alias}.unit_cost>0) AS valuation_key,
     COUNT(*) FILTER(WHERE ${alias}.qty>0 AND NOT ${known})::int AS cost_pending_batches,
     COALESCE(SUM(${alias}.qty) FILTER(WHERE ${alias}.qty>0 AND NOT ${known}),0)::text AS cost_pending_quantity`;
 }

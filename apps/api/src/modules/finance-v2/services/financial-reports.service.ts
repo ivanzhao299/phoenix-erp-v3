@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource }   from '@nestjs/typeorm';
 import { DataSource }         from 'typeorm';
 import { ChanjetIntegrationService } from '../../chanjet/chanjet-integration.service';
@@ -689,15 +689,21 @@ export class FinancialReportsService {
     return '继续执行只读同步或字段映射补齐。';
   }
 
+  // A drill-down narrows the report's own menu scope. It cannot grant another company.
+  private agingScope(user: unknown, requested?: string) {
+    const { all, codes } = this.scope(user);
+    if (requested === undefined) return this.buildScopeFilter(all, codes, 1);
+    if (typeof requested !== 'string' || !requested.trim() || requested !== requested.trim()) {
+      throw new BadRequestException('公司筛选无效');
+    }
+    if (!all && !codes.includes(requested)) throw new ForbiddenException('公司超出账龄报表权限');
+    return this.buildScopeFilter(false, [requested], 1);
+  }
+
   // ── 2. AP 账龄分析 ────────────────────────────────────────────────────────
 
   async getApAging(user: any, companyCode?: string) {
-    const { all, codes } = this.scope(user);
-    const effectiveCodes = companyCode ? [companyCode] : codes;
-    const skipScope = all && !companyCode;
-
-    const params: any[] = skipScope ? [] : [effectiveCodes];
-    const filter = skipScope ? '' : 'AND company_code = ANY($1)';
+    const { filter, params } = this.agingScope(user, companyCode);
 
     const rows: any[] = await this.ds.query(
       `SELECT
@@ -786,12 +792,7 @@ export class FinancialReportsService {
   // ── 4. AR 账龄分析 ────────────────────────────────────────────────────────
 
   async getArAging(user: any, companyCode?: string) {
-    const { all, codes } = this.scope(user);
-    const effectiveCodes = companyCode ? [companyCode] : codes;
-    const skipScope = all && !companyCode;
-
-    const params: any[] = skipScope ? [] : [effectiveCodes];
-    const filter = skipScope ? '' : 'AND company_code = ANY($1)';
+    const { filter, params } = this.agingScope(user, companyCode);
 
     const rows: any[] = await this.ds.query(
       `SELECT

@@ -1,8 +1,10 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import u from "@/styles/uix-utils.module.css";
 import s from "@/components/ui/admin-ui.module.css";
+import { usePermission } from '@/hooks/usePermission';
+import { firstSite } from '@/lib/first-site';
 import PageHeader from '@/components/PageHeader';
 import { useProductGrades } from "@/hooks/useProductGrades"; // G20-1 等级走 product_grades
 import { useMasterNames } from '@/hooks/useMasterNames';
@@ -330,11 +332,26 @@ function StatCard({
 
 // ── Tab: 批次库存 ─────────────────────────────────────────────────────────────
 
+// Keep results attached to the exact filter and refresh that issued the request.
+function useInventoryQuery<T>(path:string, empty:T) {
+  const [revision, refresh] = useState(0);
+  const [result, setResult] = useState<{path:string;revision:number;data?:T;error?:string}>();
+  useEffect(() => {
+    let active = true;
+    api<T>('GET',path).then(data => {
+      if (active) setResult({path,revision,data});
+    }).catch((cause:unknown) => {
+      if (active) setResult({path,revision,error:cause instanceof Error ? cause.message : String(cause)});
+    });
+    return () => { active = false; };
+  }, [path,revision]);
+  const current = result?.path===path && result.revision===revision ? result : undefined;
+  return {data:current?.data??empty, error:current?.error??'', loading:!current, load:()=>refresh(n=>n+1)};
+}
+
 function BatchesTab() {
+  const { canCreate } = usePermission('MENU_SALES2_INVENTORY');
   const { t, lang } = useLanguage();
-  const [batches, setBatches] = useState<InvBatch[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const [productCode, setProductCode] = useState('EGG');
   const [gradeCode, setGradeCode] = useState('');
   const { grades: productGrades } = useProductGrades(); // 8 档权威源
@@ -363,29 +380,14 @@ function BatchesTab() {
   useEffect(() => {
     loadSkus().then(setSkus);
   }, []);
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const params = new URLSearchParams();
-      if (skuCodeFilter) {
-        params.set('skuCode', skuCodeFilter);
-      } else {
-        params.set('productCode', productCode);
-        if (gradeCode) params.set('gradeCode', gradeCode);
-      }
-      if (companyCode) params.set('companyCode', companyCode);
-      const data = await api<InvBatch[]>('GET', `/batches?${params}`);
-      setBatches(data);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [productCode, gradeCode, companyCode, skuCodeFilter]);
-  useEffect(() => {
-    load();
-  }, [load]);
+  const params = new URLSearchParams();
+  if (skuCodeFilter) params.set('skuCode',skuCodeFilter);
+  else {
+    params.set('productCode',productCode);
+    if (gradeCode) params.set('gradeCode',gradeCode);
+  }
+  if (companyCode) params.set('companyCode',companyCode);
+  const {data:batches, loading, error, load} = useInventoryQuery<InvBatch[]>(`/batches?${params}`, []);
 
   /** Phase H4: 选择 SKU → 自动填充 productCode/qualityGrade/packagingSpec */
   const handleSkuSelect = (skuCode: string) => {
@@ -406,6 +408,7 @@ function BatchesTab() {
     }
   };
   const handleCreate = async () => {
+    if (!canCreate) return;
     // 数量必须为正整数（防止 -2 等负数/0 提交；后端亦校验，前端先拦更友好）
     const qtyNum = Number(form.qty);
     if (!Number.isFinite(qtyNum) || qtyNum <= 0 || !Number.isInteger(qtyNum)) {
@@ -465,7 +468,7 @@ function BatchesTab() {
           </>}
         <input value={companyCode} onChange={e => setCompanyCode(e.target.value)} placeholder={t('ui.公司/农场代码','公司/农场代码')} style={inputStyle} />
         <button onClick={load} style={btnStyle('var(--color-accent)')}>{t('ui.查询','查询')}</button>
-        <button onClick={() => setShowCreate(true)} style={btnStyle('var(--status-success)')}>+ {t('ui.创建批次','创建批次')}</button>
+        {canCreate && <button onClick={() => setShowCreate(true)} style={btnStyle('var(--status-success)')}>+ {t('ui.创建批次','创建批次')}</button>}
       </div>
 
       {error && <div style={{
@@ -495,7 +498,7 @@ function BatchesTab() {
       </div>
 
       {/* 创建批次表单 */}
-      {showCreate && <div style={{
+      {canCreate && showCreate && <div style={{
       background: 'var(--status-success-bg-page)',
       border: '1px solid var(--status-success)',
       borderRadius: 10,
@@ -548,7 +551,7 @@ function BatchesTab() {
           fontSize: 13
         }}>
                 {label}
-                <input type={type} min={type === 'number' ? 1 : undefined} value={(form as any)[key]} disabled={!!form.skuCode && ['productCode', 'packagingSpec'].includes(key)} onChange={e => setForm(p => ({
+                <input type={type} min={type === 'number' ? 1 : undefined} value={form[key]} disabled={!!form.skuCode && ['productCode', 'packagingSpec'].includes(key)} onChange={e => setForm(p => ({
             ...p,
             [key]: e.target.value
           }))} style={{
@@ -669,30 +672,11 @@ function BatchesTab() {
 
 function ExpiringTab() {
   const { t, lang } = useLanguage();
-  const [batches, setBatches] = useState<InvBatch[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const [days, setDays] = useState(7);
   const [companyCode, setCompanyCode] = useState('');
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const params = new URLSearchParams({
-        days: String(days)
-      });
-      if (companyCode) params.set('companyCode', companyCode);
-      const data = await api<InvBatch[]>('GET', `/expiring?${params}`);
-      setBatches(data);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [days, companyCode]);
-  useEffect(() => {
-    load();
-  }, [load]);
+  const params = new URLSearchParams({days:String(days)});
+  if (companyCode) params.set('companyCode',companyCode);
+  const {data:batches, loading, error, load} = useInventoryQuery<InvBatch[]>(`/expiring?${params}`, []);
   return <div>
       <div className={styles.filters}>
         <label className={u.fs13}>
@@ -737,7 +721,7 @@ function ExpiringTab() {
               padding: 40
             }}>{t('ui.无临期库存','无临期库存')}</td></tr>}
               {batches.map(b => {
-            const daysLeft = (b as any).days_remaining ?? 0;
+            const daysLeft = b.days_remaining ?? 0;
             const urgent = daysLeft <= 3;
             return <tr key={b.batch_no} style={{
               background: urgent ? 'var(--status-danger-bg-page)' : 'var(--status-warning-bg-page)'
@@ -777,26 +761,9 @@ function ExpiringTab() {
 function LossTab() {
   const { t, lang } = useLanguage();
   const skuNames = useMasterNames('sku');
-  const [data, setData] = useState<LossAnalysis | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const [companyCode, setCompanyCode] = useState('');
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const params = companyCode ? `?companyCode=${companyCode}` : '';
-      const res = await api<LossAnalysis>('GET', `/loss-analysis${params}`);
-      setData(res);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [companyCode]);
-  useEffect(() => {
-    load();
-  }, [load]);
+  const params = companyCode ? '?' + new URLSearchParams({companyCode}) : '';
+  const {data, loading, error, load} = useInventoryQuery<LossAnalysis|null>(`/loss-analysis${params}`, null);
   const changeTypeLabel: Record<string, string> = {
     EXPIRE_WRITEOFF: t('ui.过期核销','过期核销'),
     DAMAGE_WRITEOFF: t('ui.破损核销','破损核销'),
@@ -926,6 +893,12 @@ const TABS = [{
   label: '损耗分析'
 }];
 export default function InventoryPage() {
+  const { canView } = usePermission('MENU_INV_BATCH');
+  if (firstSite || !canView) return null;
+  return <InventoryContent />;
+}
+
+function InventoryContent() {
   const { t } = useLanguage();
   const [tab, setTab] = useState<string>('batches');
   const [stats, setStats] = useState<DashboardStats | null>(null);

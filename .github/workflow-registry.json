@@ -1,0 +1,450 @@
+{
+  "background-control-fixture.yml": {
+    "id": "387846742",
+    "state": "active"
+  },
+  "batch3-quality-e2e.yml": {
+    "id": "371428899",
+    "state": "active"
+  },
+  "cash-balance-chain-rebuild.yml": {
+    "id": "350053451",
+    "state": "active"
+  },
+  "cash-balance-reconciliation.yml": {
+    "id": "349975414",
+    "state": "active"
+  },
+  "chanjet-admission-schema.yml": {
+    "id": "387459876",
+    "state": "active"
+  },
+  "chanjet-bidirectional-boundary-audit.yml": {
+    "id": "330413357",
+    "state": "active"
+  },
+  "chanjet-hold-approved-execution.yml": {
+    "id": "330464224",
+    "state": "active"
+  },
+  "chanjet-hold-batch-plan.yml": {
+    "id": "330445615",
+    "state": "active"
+  },
+  "chanjet-house-alignment.yml": {
+    "id": "326900664",
+    "state": "active"
+  },
+  "chanjet-product-name-failure-diagnostic.yml": {
+    "id": "342925392",
+    "state": "active"
+  },
+  "chanjet-product-name-preflight-failure-diagnostic.yml": {
+    "id": "343755893",
+    "state": "active"
+  },
+  "chanjet-product-name-preflight.yml": {
+    "id": "330434863",
+    "state": "active"
+  },
+  "chanjet-readonly-first-sync.yml": {
+    "id": "386385393",
+    "state": "active"
+  },
+  "chanjet-readonly-restoration.yml": {
+    "id": "378324032",
+    "state": "active"
+  },
+  "chanjet-user-org-binding-approved-execution.yml": {
+    "id": "330472331",
+    "state": "active"
+  },
+  "chanjet-user-org-binding-audit.yml": {
+    "id": "330472332",
+    "state": "active"
+  },
+  "check-constraint-drift-audit.yml": {
+    "id": "339253241",
+    "state": "active"
+  },
+  "ci-build.yml": {
+    "id": "299727510",
+    "state": "active"
+  },
+  "ci-security.yml": {
+    "id": "299727511",
+    "state": "active"
+  },
+  "ci-smoke.yml": {
+    "id": "299727512",
+    "state": "active"
+  },
+  "ci-web-tests.yml": {
+    "id": "304490886",
+    "state": "active"
+  },
+  "controlled-pending-migration-apply.yml": {
+    "id": "405335120",
+    "state": "active"
+  },
+  "correct-active-flocks-to-laying.yml": {
+    "id": "340887460",
+    "state": "active"
+  },
+  "daily-egg-inbound-repair.yml": {
+    "id": "405283579",
+    "state": "active"
+  },
+  "daily-egg-overpost-repair.yml": {
+    "id": "411613186",
+    "state": "active"
+  },
+  "db-migrate-tracking-fail-closed-fixture.yml": {
+    "id": "365925697",
+    "state": "active"
+  },
+  "deploy-smart-park-runner-204.yml": {
+    "id": "328501988",
+    "state": "active"
+  },
+  "deploy.yml": {
+    "id": "280228907",
+    "state": "active"
+  },
+  "dongpeng-test-baseline-cleanup.yml": {
+    "id": "443852155",
+    "state": "active"
+  },
+  "dump-prod-schema.yml": {
+    "id": "286274063",
+    "state": "active"
+  },
+  "egg-grade-consolidation-approved-execution.yml": {
+    "id": "341114790",
+    "state": "active"
+  },
+  "egg-grade-consolidation-readonly-audit.yml": {
+    "id": "341114791",
+    "state": "active"
+  },
+  "egg-grade-jsonb-scalar-reconciliation.yml": {
+    "id": "341665154",
+    "state": "active"
+  },
+  "egg-grade5-sku-manifest-production-rollout.yml": {
+    "id": "355462942",
+    "state": "active"
+  },
+  "egg-inventory-daily-db-maintenance.yml": {
+    "id": "437799305",
+    "state": "active"
+  },
+  "egg-source-cutover-release-evidence.yml": {
+    "id": "432466134",
+    "state": "active"
+  },
+  "egg-test-case-correction.yml": {
+    "id": "439242794",
+    "state": "active"
+  },
+  "feed-cutover-operator-config.yml": {
+    "id": "438905664",
+    "state": "active"
+  },
+  "fix-generic-inbound-company-drift-remaining-8.yml": {
+    "id": "344389847",
+    "state": "active"
+  },
+  "fix-pos-batch-company-ibn-20260828-vw1ssc.yml": {
+    "id": "344316124",
+    "state": "active"
+  },
+  "flock-loss-cache-production-plan.yml": {
+    "id": "429751136",
+    "state": "active"
+  },
+  "flock-refresh-readonly-audit.yml": {
+    "id": "339804365",
+    "state": "active"
+  },
+  "g201b-r4-schema-audit.yml": {
+    "id": "339298768",
+    "state": "active"
+  },
+  "historical-image-rollback-rehearsal.yml": {
+    "id": "450596478",
+    "state": "active"
+  },
+  "legacy-maintenance-fixture.yml": {
+    "id": "388101613",
+    "state": "active"
+  },
+  "manage-kingturf-migration-access.yml": {
+    "id": "344649256",
+    "state": "active"
+  },
+  "mobile-egg-houses-readonly-audit.yml": {
+    "id": "339936347",
+    "state": "active"
+  },
+  "org-site-farm-readonly-audit.yml": {
+    "id": "341873496",
+    "state": "active"
+  },
+  "outbound-400-production-audit.yml": {
+    "id": "342772199",
+    "state": "active"
+  },
+  "packaging-grading-history-repair-20260910.yml": {
+    "id": "354540680",
+    "state": "active"
+  },
+  "packaging-history-readonly-audit.yml": {
+    "id": "359194597",
+    "state": "active"
+  },
+  "packaging-history-site-rollout.yml": {
+    "id": "359219341",
+    "state": "active"
+  },
+  "packaging-repro-audit.yml": {
+    "id": "339190201",
+    "state": "active"
+  },
+  "packaging33-authenticated-readonly.yml": {
+    "id": "357441407",
+    "state": "active"
+  },
+  "packaging33-readonly-evidence.yml": {
+    "id": "357439538",
+    "state": "active"
+  },
+  "phase1-controlled-production-execution-fixture.yml": {
+    "id": "366294662",
+    "state": "active"
+  },
+  "phase1-controlled-production-execution.yml": {
+    "id": "367345443",
+    "state": "active"
+  },
+  "phase1-schema-remediation-fixture.yml": {
+    "id": "365690400",
+    "state": "active"
+  },
+  "phoenix-oidc-runner-probe.yml": {
+    "id": "424422715",
+    "state": "active"
+  },
+  "probe-office-runner-host.yml": {
+    "id": "326009414",
+    "state": "active"
+  },
+  "procurement-xiejiling-production-closeout.yml": {
+    "id": "342716044",
+    "state": "active"
+  },
+  "prod-inbound-master-data-readonly-audit.yml": {
+    "id": "341718809",
+    "state": "active"
+  },
+  "production-background-reconciliation.yml": {
+    "id": "405283580",
+    "state": "active"
+  },
+  "production-disk-maintenance.yml": {
+    "id": "326781630",
+    "state": "active"
+  },
+  "production-floor-runtime-recovery-finalize.yml": {
+    "id": "408844623",
+    "state": "active"
+  },
+  "production-floor-runtime-recovery.yml": {
+    "id": "408841991",
+    "state": "active"
+  },
+  "production-git-branch-state-audit.yml": {
+    "id": "367785303",
+    "state": "active"
+  },
+  "production-git-remote-diagnostic.yml": {
+    "id": "363278324",
+    "state": "active"
+  },
+  "production-git-state-cas-repair.yml": {
+    "id": "368033420",
+    "state": "active"
+  },
+  "production-historical-image-preload.yml": {
+    "id": "450646976",
+    "state": "active"
+  },
+  "production-identity-diagnostic.yml": {
+    "id": "363255573",
+    "state": "active"
+  },
+  "production-ledger-collection.yml": {
+    "id": "387444678",
+    "state": "active"
+  },
+  "production-ledger-preflight.yml": {
+    "id": "363233794",
+    "state": "active"
+  },
+  "production-ledger-repair-audit.yml": {
+    "id": "364073667",
+    "state": "active"
+  },
+  "production-migration-applied-state-audit.yml": {
+    "id": "365768251",
+    "state": "active"
+  },
+  "production-modern-original-recovery.yml": {
+    "id": "424489314",
+    "state": "active"
+  },
+  "production-readonly-audit.yml": {
+    "id": "347397409",
+    "state": "active"
+  },
+  "production-remediation-acceptance.yml": {
+    "id": "427443261",
+    "state": "active"
+  },
+  "production-retired-image-cleanup-20261212.yml": {
+    "id": "450750015",
+    "state": "disabled_manually"
+  },
+  "production-root-disk-audit.yml": {
+    "id": "451086671",
+    "state": "active"
+  },
+  "production-runtime-pin-reconciliation.yml": {
+    "id": "402466348",
+    "state": "active"
+  },
+  "production-schema-data-safety-audit.yml": {
+    "id": "365635056",
+    "state": "active"
+  },
+  "production-schema-data-safety-fixture.yml": {
+    "id": "365630935",
+    "state": "active"
+  },
+  "production-schema-drift-audit.yml": {
+    "id": "364991736",
+    "state": "active"
+  },
+  "production-schema-object-diff-audit.yml": {
+    "id": "365027322",
+    "state": "active"
+  },
+  "production-state-materialization.yml": {
+    "id": "408829314",
+    "state": "active"
+  },
+  "production-web-baseline-restoration.yml": {
+    "id": "430007661",
+    "state": "active"
+  },
+  "provision-bug-intake-runner.yml": {
+    "id": "325408693",
+    "state": "active"
+  },
+  "regression.yml": {
+    "id": "277344245",
+    "state": "active"
+  },
+  "sales-order-allocation-action-1-production-closeout.yml": {
+    "id": "349049468",
+    "state": "active"
+  },
+  "schema-object-manifest-runtime.yml": {
+    "id": "365045734",
+    "state": "active"
+  },
+  "sku-pricing-sealed-readonly.yml": {
+    "id": "414690990",
+    "state": "active"
+  },
+  "sku-source-activation-inspect.yml": {
+    "id": "414690991",
+    "state": "active"
+  },
+  "spec-sku-backfill-production-rollout.yml": {
+    "id": "353773588",
+    "state": "active"
+  },
+  "store-pos-inventory-shortage-readonly-audit.yml": {
+    "id": "344297682",
+    "state": "active"
+  },
+  "store-price-book-500-readonly-audit.yml": {
+    "id": "347168786",
+    "state": "active"
+  },
+  "store-v1-3-production-rollout.yml": {
+    "id": "343499466",
+    "state": "active"
+  },
+  "store-v1-4-production-closeout.yml": {
+    "id": "347153797",
+    "state": "active"
+  },
+  "store-v1-5-production-readonly-audit.yml": {
+    "id": "347299292",
+    "state": "active"
+  },
+  "supplier-warehouse-domain-production-rollout.yml": {
+    "id": "349812153",
+    "state": "active"
+  },
+  "sys-user-storecode-schema-audit.yml": {
+    "id": "339233156",
+    "state": "active"
+  },
+  "treasurer-store-payment-approved-execution.yml": {
+    "id": "352716406",
+    "state": "active"
+  },
+  "typeorm-ledger-runtime-compatibility-fixture.yml": {
+    "id": "365796461",
+    "state": "active"
+  },
+  "verify-md-center.yml": {
+    "id": "303081341",
+    "state": "active"
+  },
+  "vet-1124-ci-evidence-diagnostic.yml": {
+    "id": "428860367",
+    "state": "active"
+  },
+  "warehouse-domain-a-production-configure.yml": {
+    "id": "342592336",
+    "state": "active"
+  },
+  "warehouse-domain-a-production-regression.yml": {
+    "id": "342600853",
+    "state": "active"
+  },
+  "warehouse-domain-production-classify.yml": {
+    "id": "342555139",
+    "state": "active"
+  },
+  "warehouse-domain-readonly-audit.yml": {
+    "id": "342547159",
+    "state": "active"
+  },
+  "web-compose-evidence-fixture.yml": {
+    "id": "388404404",
+    "state": "active"
+  },
+  "web-image-readonly-audit.yml": {
+    "id": "339769244",
+    "state": "active"
+  },
+  "wms-inbound-date-production-rollout.yml": {
+    "id": "353894650",
+    "state": "active"
+  }
+}

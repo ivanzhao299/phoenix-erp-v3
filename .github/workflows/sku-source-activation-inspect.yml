@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 10
     environment: production
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { fetch-depth: 0 }
       - name: Bind reviewed main and bootstrap payload
         env:
@@ -44,7 +44,7 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Read-only plan on existing API container
         id: source_inspect
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           TARGET_SHA: ${{ inputs.expected_main_sha }}
           SKU_SOURCE_EFFECTIVE_DATE: ${{ inputs.sku_source_effective_date }}
@@ -158,7 +158,7 @@ jobs:
           fs.writeFileSync('sku-source-inspect.json',JSON.stringify(receipt,null,2)+'\n',{mode:0o600});
           NODE
       - name: Upload read-only plan receipt
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sku-source-inspect-${{ github.run_id }}
           path: sku-source-inspect.json

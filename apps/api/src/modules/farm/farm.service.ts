@@ -1,3 +1,4 @@
+import { checkReservedHouse } from '../wms/first-site-policy';
 import { productionReportFactsSql } from './production-report-facts';
 import { normalizeGradeQuantityMap, normalizeReportGrades, sameReportGrades, storedGradeStatus } from './daily-report-grades';
 import { refreshDailyFlockLayRate } from './effective-production-source';
@@ -426,6 +427,8 @@ export class FarmService {
         throw new ForbiddenException('无权写入该鸡舍的日报');
       }
       const owner = { farm_code: house.farmCode, site_code: house.siteCode || null, company_code: house.companyCode };
+      await manager.query("SELECT pg_advisory_xact_lock(hashtext('phoenix:daily-house'),hashtext($1))", [houseCode]);
+      await checkReservedHouse(manager, houseCode, 'ordinary');
       const flock = await lockDailyFlock(manager, { house_code: houseCode, log_date: logDate, farm_code: house.farmCode, company_code: house.companyCode,
         flock_no: input.flock_no });
       const prior = (await manager.query(

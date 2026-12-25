@@ -1,7 +1,8 @@
+import { FirstSiteReviewController } from './first-site-review.controller';
 import { EggDailyController } from './egg-daily.controller';
 import { EggDailyService } from './egg-daily.service';
 import { WarehouseDailyCloseService } from './warehouse-daily-close.service';
-import { ProductionCutoverController } from './production-cutover.controller';
+import { ProductionCutoverController, ProductionAdmissionController } from './production-cutover.controller';
 import { ProductionCutoverService } from './production-cutover.service';
 import { FileModule } from '../file/file.module';
 import { Module } from '@nestjs/common';
@@ -28,7 +29,7 @@ import { WmsStockLedgerEntity } from './entities/wms-stock-ledger.entity';
       WmsStockLedgerEntity,
     ]),
   ],
-  controllers: [EggDailyController, ProductionCutoverController, InboundController, OutboundController, InventoryController, StocktakeController],
+  controllers: [FirstSiteReviewController, EggDailyController, ProductionCutoverController, ProductionAdmissionController, InboundController, OutboundController, InventoryController, StocktakeController],
   providers: [EggDailyService, ProductionCutoverService, InventoryService, WmsService, WarehouseDailyCloseService],
   exports: [InventoryService, WmsService],
 })

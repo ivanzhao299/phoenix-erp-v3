@@ -5,4 +5,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends git python3 uti
 WORKDIR /fixture
 COPY . /fixture
 ENV MAINTENANCE_NATIVE_GIT_FIXTURE=1
+USER node
 CMD ["node", "--test", "scripts/ops/production-maintenance-gated-checkout.test.mjs"]

@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "NODE_ENV=test vitest run",
     "test:e2e:flock-refresh": "playwright test e2e/flock-refresh.spec.ts",
-    "test:watch": "NODE_ENV=test vitest"
+    "test:watch": "NODE_ENV=test vitest",
+    "build:r0": "next build r0 --webpack"
   },
   "dependencies": {
     "@radix-ui/react-checkbox": "^1.3.3",
@@ -29,14 +30,14 @@
     "clsx": "^2.1.1",
     "html2canvas": "^1.4.1",
     "lucide-react": "^1.14.0",
-    "next": "16.2.6",
+    "next": "16.4.6",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "recharts": "^3.8.1",
     "sonner": "^2.0.7",
     "swr": "^2.4.1",
     "tailwind-merge": "^3.6.0",
-    "xlsx": "^0.18.5"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.1",
@@ -45,10 +46,11 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.2.6",
-    "jsdom": "26.1.0",
+    "eslint-config-next": "16.4.6",
+    "jsdom": "27.4.0",
     "tailwindcss": "^4.3.0",
     "typescript": "^5",
-    "vitest": "^3.2.4"
+    "vitest": "4.1.0",
+    "vite": "7.3.8"
   }
 }

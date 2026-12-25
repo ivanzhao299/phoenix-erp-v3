@@ -1,8 +1,8 @@
 import {
-  Controller, Get, Query, UseGuards,
+  Controller, ForbiddenException, Get, Query, UseGuards,
 } from '@nestjs/common';
 import { MenuGuard, RequireMenu }      from '../../../common/guards/menu.guard';
-import { DataScopeGuard }              from '../../org/guards/data-scope.guard';
+import { FinancialReportGuard }        from '../financial-report.guard';
 import { DataScopeContext }             from '../../org/services/data-scope.service';
 import { ClsService }                  from 'nestjs-cls';
 import { FinancialReportsService }     from '../services/financial-reports.service';
@@ -12,30 +12,29 @@ import { FinancialReportsService }     from '../services/financial-reports.servi
  *
  * 路由前缀：/api/v2/finance/reports
  *
- * 11 个只读聚合端点，全部需要 MENU_FIN2_REPORT 的 'V' 权限。
+ * 13 个只读聚合端点，全部需要 MENU_FIN2_REPORT 的 'V' 权限。
  * DataScope 在 Service 层按 user.dataScope 自动过滤。
  *
  * 本控制器不做任何写入，不涉及会计凭证/总账/科目体系。
  */
 @Controller('api/v2/finance/reports')
-@UseGuards(MenuGuard, DataScopeGuard)
+@UseGuards(MenuGuard, FinancialReportGuard)
 export class FinancialReportsController {
   constructor(
     private readonly reportsSvc: FinancialReportsService,
     private readonly cls: ClsService,
   ) {}
 
-  private get user() { return this.cls.get('user') as any; }
-
   /** C2 修复：从 CLS DataScope 构建 enrichedUser */
   private get scopedUser() {
-    const user = this.cls.get('user') as any;
     const scope = this.cls.get('dataScope') as DataScopeContext | undefined;
+    if (!scope || (!scope.isGlobal && !scope.allowedCompanyCodes.length)) {
+      throw new ForbiddenException('缺少财务报表公司授权');
+    }
     return {
-      ...user,
       dataScope: {
-        scopeAll:     scope ? scope.isGlobal : false,
-        companyCodes: scope ? scope.allowedCompanyCodes : [],
+        scopeAll:     scope.isGlobal,
+        companyCodes: scope.allowedCompanyCodes,
       },
     };
   }

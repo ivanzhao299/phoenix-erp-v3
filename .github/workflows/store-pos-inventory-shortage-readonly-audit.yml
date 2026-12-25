@@ -3,13 +3,17 @@ name: Store POS Inventory Shortage Readonly Audit
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   audit:
+    timeout-minutes: 60
     runs-on: ubuntu-latest
     environment: production
     steps:
       - name: Readonly production evidence
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
         with:

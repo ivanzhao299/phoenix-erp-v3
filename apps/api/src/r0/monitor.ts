@@ -1,0 +1,368 @@
+import { trialEnabled } from './core';
+import { Catalog } from './catalog';
+import { Actor, Db, ensure, field, hash, Item, normalize, notify, uuid } from './core';
+import { instant, Operations, units } from './operations-store';
+import { meta } from './trade-store';
+type Sample = { sample: Date; reading: string; event_key: string; quality: string; revision: number };
+type Alert = { id: string; type: string; at: string; recovered: string; count: number };
+const stream = (s: Item) =>
+  hash(JSON.stringify([s.company, ...[s.data.vendor, s.data.device, s.data.channel].map(normalize)]));
+export function signals(s: Item, rows: Sample[], now: number) {
+  const v = s.data,
+    every = +v.period * 60000,
+    gap = +v.stale * 60000;
+  const alarms: Alert[] = [];
+  let current: Alert | undefined,
+    side = '',
+    start = '',
+    streak = 0,
+    rest = 0,
+    last = Date.parse(v.since),
+    latest: Sample | undefined;
+  const fire = (type: string, at: string, recovered = '') => {
+    const id = hash(JSON.stringify([s.id, type, at]));
+    const alarm = { id, type, at, recovered, count: 1 };
+    alarms.push(alarm);
+    return alarm;
+  };
+  const stop = Math.min(now, Date.parse(v.untilAt));
+  for (const row of rows) {
+    const time = row.sample.getTime();
+    if (time > stop || time < Date.parse(v.since)) continue;
+    if (row.quality !== 'VALID') {
+      streak = 0;
+      rest = 0;
+      continue;
+    }
+    if (time - last >= gap) fire('缺报', new Date(last + gap).toISOString(), row.sample.toISOString());
+    if (time - last > every * 1.5) {
+      streak = 0;
+      rest = 0;
+    }
+    if (latest && time === last) continue;
+    last = time;
+    latest = row;
+    const value = Number(row.reading),
+      level = value > +v.upper ? '过高' : value < +v.lower ? '过低' : '';
+    if (current && level && level !== current.type) {
+      current.recovered = row.sample.toISOString();
+      current = undefined;
+      streak = 0;
+      side = '';
+      rest = 0;
+    }
+    if (current) {
+      if (level) current.count++;
+      rest = value < +v.upper - Number(v.band) && value > +v.lower + Number(v.band) ? rest + 1 : 0;
+      if (rest >= +v.clear) {
+        current.recovered = row.sample.toISOString();
+        current = undefined;
+        streak = 0;
+        side = '';
+        rest = 0;
+      }
+    } else {
+      if (!level || level !== side) streak = 0;
+      side = level;
+      if (level) {
+        if (!streak) start = row.sample.toISOString();
+        if (++streak >= +v.trigger) {
+          current = fire(level, start);
+          current.count = streak;
+        }
+      }
+    }
+  }
+  const ended = now >= Date.parse(v.untilAt);
+  const offline = stop - last >= gap;
+  if (offline) fire('缺报', new Date(last + gap).toISOString());
+  return {
+    alarms,
+    last: latest?.sample.toISOString() || null,
+    value: latest?.reading ?? null,
+    offline,
+    state: ended
+      ? '已解绑'
+      : now < Date.parse(v.since)
+        ? '未启用'
+        : offline
+          ? '过期'
+          : current
+            ? '告警'
+            : streak
+              ? '疑似'
+              : latest
+                ? '正常'
+                : '待采集',
+  };
+}
+const observe = async (db: Db, s: Item, now: number) => {
+  const rows: Sample[] = await db.query(
+    'SELECT event_key,sample,reading,quality,revision FROM r3_latest WHERE binding=$1 ORDER BY sample,event_key',
+    [s.id],
+  );
+  return {
+    ...signals(s, rows, now),
+    invalid: rows.filter((r) => r.quality !== 'VALID').map((r) => ({ at: r.sample, quality: r.quality })),
+    count: rows.filter((r) => r.quality === 'VALID').length,
+  };
+};
+function allowed(c: Catalog, a: Actor, s: Item, role: 'monitor' | 'alarmReview' | 'telemetry') {
+  const house = c.index.get(s.data.house);
+  return !!house && c.can(a, 'read', s) && c.can(a, 'read', house) && c.can(a, role, house);
+}
+async function reminders(db: Db, c: Catalog, s: Item, alarms: Alert[], now: number) {
+  if (!alarms.length || Date.parse(s.data.mute) > now || now >= Date.parse(s.data.untilAt)) return;
+  const users: Actor[] = await db.query(
+    "SELECT id,person,office FROM r0_users WHERE office='MEMBER' AND status='ACTIVE' AND (valid_until IS NULL OR valid_until>now())",
+  );
+  const handled = await db.query(
+    "SELECT data->'trade'->>'alarm' AS id,stage FROM r1_documents WHERE kind='t.handle' AND anchor=$1",
+    [s.data.house],
+  );
+  for (const r of alarms) {
+    if (r.recovered || handled.some((h: { id: string }) => h.id === r.id)) continue;
+    const overdue = now - Date.parse(r.at) >= Number(s.data.escalate) * 60000;
+    for (const user of users) {
+      if (allowed(c, user, s, 'monitor'))
+        await notify(db, user.id, 'alert-' + r.id, '有待确认的环境异常，请按当前权限查看');
+      if (overdue && allowed(c, user, s, 'alarmReview'))
+        await notify(db, user.id, 'escalate-' + r.id, '环境预警超时未确认，请复核');
+    }
+  }
+}
+export async function monitorTick(db: Db, c: Catalog) {
+  if (!(await trialEnabled(db, '36'))) return;
+  const now: Date = (await db.query('SELECT clock_timestamp() AS t'))[0].t;
+  for (const s of c.items.filter((r) => r.kind === 'sensor' && c.active(r))) {
+    await reminders(db, c, s, (await observe(db, s, +now)).alarms, +now);
+  }
+}
+// A restored sampler's author is permanently disabled. Author checks on the
+// raw batch still apply. Only the scoped board may use the surviving readings.
+export async function hasRestoredSamples({ a, c, b, db }: Operations) {
+  const sensors = c.items.filter(
+    (s) =>
+      s.kind === 'sensor' &&
+      s.company === b.company &&
+      (allowed(c, a, s, 'monitor') || allowed(c, a, s, 'alarmReview')),
+  );
+  if (!sensors.length) return false;
+  const [row] = await db.query(
+    `SELECT 1 FROM r0_installation i JOIN r3_trial t ON t.module='36' AND NOT t.enabled
+     WHERE i.singleton AND i.database_name=current_database() AND i.instance<>t.instance
+       AND EXISTS (SELECT 1 FROM r0_events e WHERE e.verb='recover-copy' AND e.outcome='OK' AND e.target=i.instance::text)
+       AND EXISTS (SELECT 1 FROM r3_readings WHERE binding=ANY($1::uuid[]))`,
+    [sensors.map((s) => s.id)],
+  );
+  return !!row;
+}
+
+export async function monitorBoard(x: Operations, on: boolean) {
+  const { a, c, b, db } = x,
+    company = uuid(b.company);
+  const cards = [];
+  for (const s of c.items.filter((p) => p.kind === 'sensor' && p.company === company)) {
+    if (!(['monitor', 'alarmReview'] as const).some((r) => allowed(c, a, s, r))) {
+      if (allowed(c, a, s, 'telemetry'))
+        cards.push({
+          id: s.id,
+          house: s.data.house,
+          state: '仅采集',
+          muted: false,
+          alarms: [],
+          hourly: [],
+          invalid: [],
+          value: null,
+          last: null,
+        });
+      continue;
+    }
+    const view = await observe(db, s, +x.now);
+    const hourly = await db.query(
+      'SELECT hour,binding_version,samples,minimum,maximum,average FROM r3_hourly WHERE binding=$1 ORDER BY hour DESC LIMIT 168',
+      [s.id],
+    );
+    // Complete UTC hours without a valid event must remain visible. Exclude future slots.
+    const begin = Date.parse(s.data.since),
+      finish = Math.min(+x.now, Date.parse(s.data.untilAt)),
+      step = Number(s.data.period) * 60000;
+    const timeline = [];
+    for (
+      let start = Math.floor((finish - 1) / 3600000) * 3600000;
+      start + 3600000 > begin && timeline.length < 168;
+      start -= 3600000
+    ) {
+      const r = hourly.find((v: { hour: Date }) => +v.hour === start);
+      const expected =
+        Math.ceil((Math.min(finish, start + 3600000) - begin) / step) -
+        Math.max(0, Math.ceil((start - begin) / step));
+      const samples = r?.samples ?? 0;
+      timeline.push({
+        hour: new Date(start),
+        minimum: null,
+        maximum: null,
+        average: null,
+        ...r,
+        samples,
+        missing: Math.max(0, expected - samples),
+      });
+    }
+    const alarms = view.alarms.map((r) => {
+      const acts = x.docs.filter(
+        (d) => d.kind === 't.handle' && meta(d).sensor === s.id && meta(d).alarm === r.id,
+      );
+      return {
+        ...r,
+        stage: acts.some((d) => d.stage === 'CLOSED')
+          ? 'CLOSED'
+          : acts.some((d) => d.stage === 'HANDLED')
+            ? 'HANDLED'
+            : acts.length
+              ? 'ACK'
+              : 'OPEN',
+        notes: acts.map((d) => ({ code: d.code, proof: d.data.proof, at: d.changed_at })),
+      };
+    });
+    cards.push({
+      id: s.id,
+      house: s.data.house,
+      ...view,
+      alarms,
+      muted: Date.parse(s.data.mute) > +x.now,
+      hourly: timeline,
+    });
+  }
+  return { cards, enabled: on };
+}
+export async function monitor(x: Operations) {
+  const { b, a, c, db } = x,
+    task = field(b.task, '环境操作');
+  const sensor = x.item(b.sensor, 'sensor'),
+    house = x.item(sensor.data.house, 'house', sensor.company);
+  const role =
+    task === 'ack' || task === 'handle' ? 'monitor' : task === 'closeAlert' ? 'alarmReview' : 'telemetry';
+  ensure(allowed(c, a, sensor, role), '无场舍或设备授权', 403);
+  const base = { module: '36', sensor: sensor.id };
+  if (task === 'lease') {
+    const lease = await x.create('t.sensorBatch', 'OPEN', house, { trade: base });
+    await db.query(
+      "INSERT INTO r3_lease(id,binding,owner_id,until_at) VALUES($1,$2,$3,clock_timestamp()+interval '60 seconds')",
+      [lease.id, sensor.id, a.id],
+    );
+    return lease;
+  }
+  if (task === 'ingest') {
+    const d = x.current('t.sensorBatch', 'OPEN');
+    ensure(d.author === a.id && meta(d).sensor === sensor.id, '采集任务归属错误', 403);
+    const active = async () =>
+      ensure(
+        (
+          await db.query(
+            `SELECT 1 FROM r3_lease WHERE id=$1 AND owner_id=$2 AND binding=$3 AND until_at>clock_timestamp()
+    AND id=(SELECT id FROM r3_lease WHERE binding=$3 ORDER BY issued DESC,id DESC LIMIT 1)`,
+            [d.id, a.id, sensor.id],
+          )
+        ).length,
+        '采集租约已失效',
+      );
+    await active();
+    const rows = b.samples;
+    ensure(Array.isArray(rows) && rows.length > 0 && rows.length <= 288, '每批限 1 至 288 条样本', 400);
+    const key = stream(sensor);
+    let added = 0,
+      invalid = 0;
+    const changed = new Set<Item>();
+    for (const row of rows) {
+      ensure(row && typeof row === 'object', '样本格式非法', 400);
+      const id = field(row.event, '设备原事件'),
+        at = instant(row.at),
+        time = Date.parse(at),
+        raw = field(row.value, '原值'),
+        unit = field(row.unit, '单位');
+      ensure(/^-?\d{1,10}(\.\d{1,6})?$/.test(raw), '采样值必须是十进制数', 400);
+      const rev = units(row.revision ?? 1);
+      const target = c.items.find(
+        (i) =>
+          i.kind === 'sensor' &&
+          stream(i) === key &&
+          Date.parse(i.data.since) <= time &&
+          Date.parse(i.data.untilAt) > time,
+      );
+      const owner = target || sensor;
+      ensure(allowed(c, a, owner, 'telemetry') && c.active(owner), '历史绑定未授权或未启用', 403);
+      const rule = owner.data;
+      const fault = row.fault === true;
+      const payload = { at, raw, unit, fault, conversion: 'identity-v1' };
+      const quality = !target
+        ? 'UNBOUND'
+        : time > +x.now || (+x.now - time > 86400000 && rev === 1)
+          ? 'CLOCK'
+          : unit !== rule.measure
+            ? 'UNIT'
+            : fault
+              ? 'FAULT'
+              : +raw < +rule.floor || +raw > +rule.ceiling
+                ? 'RANGE'
+                : 'VALID';
+      const [prior] = await db.query(
+        'SELECT event_key,revision,payload,binding FROM r3_latest WHERE stream=$1 AND event_key=$2',
+        [key, id],
+      );
+      if (prior) {
+        ensure(prior.binding === owner.id, '修订不得改变绑定');
+        if (rev === prior.revision) {
+          ensure(
+            Object.entries(payload).every(([k, val]) => prior.payload[k] === val),
+            '相同事件内容冲突',
+          );
+          continue;
+        }
+      }
+      ensure(rev === (prior?.revision || 0) + 1, '样本修订号不连续');
+      if (rev > 1) {
+        x.right(x.item(owner.data.house, 'house', owner.company), 'alarmReview');
+        field(b.proof, '修订依据');
+      }
+      await db.query(
+        `INSERT INTO r3_readings(stream,event_key,revision,binding,binding_version,sample,batch,payload,reading,quality)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [key, id, rev, owner.id, owner.version, at, d.id, payload, raw, quality],
+      );
+      changed.add(owner);
+      added++;
+      if (quality !== 'VALID') invalid++;
+    }
+    for (const owner of changed)
+      await reminders(db, c, owner, (await observe(db, owner, +x.now)).alarms, +x.now);
+    await active();
+    return x.change(d, 'POSTED', {
+      proof: field(b.proof, '采集或修订依据'),
+      trade: {
+        ...base,
+        added: String(added),
+        duplicates: String(rows.length - added),
+        invalid: String(invalid),
+      },
+    });
+  }
+  const id = field(b.alarm, '预警'),
+    proof = field(b.proof, '处置记录');
+  const target = (await observe(db, sensor, +x.now)).alarms.find((r) => r.id === id);
+  ensure(target, '读数已修订，请刷新');
+  const actions = x.docs.filter((d) => d.kind === 't.handle' && meta(d).alarm === id);
+  const handle = actions.find((d) => d.stage === 'HANDLED');
+  if (task === 'ack') ensure(!actions.length, '预警已确认');
+  else if (task === 'handle') ensure(!handle && actions.some((d) => d.stage === 'ACK'), '请先确认预警');
+  else {
+    ensure(
+      task === 'closeAlert' && handle && target.recovered && !actions.some((d) => d.stage === 'CLOSED'),
+      '需先处置并恢复，禁止重复关单',
+    );
+    x.independent(a.id, handle.author);
+  }
+  return x.create('t.handle', task === 'ack' ? 'ACK' : task === 'handle' ? 'HANDLED' : 'CLOSED', house, {
+    trade: { ...base, alarm: id },
+    proof,
+  });
+}

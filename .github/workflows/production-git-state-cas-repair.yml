@@ -36,7 +36,7 @@ jobs:
       SOURCE_BRANCH_STATE_AUDIT_RUN: 36277000839
     steps:
       - name: Checkout reviewed repair workflow
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.sha }}
 
@@ -52,7 +52,7 @@ jobs:
           echo "SOURCE_BRANCH_STATE_AUDIT_RUN=$SOURCE_BRANCH_STATE_AUDIT_RUN"
 
       - name: Execute one-time production Git CAS repair over SSH
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
           REPAIR_WORKFLOW_SHA: ${{ github.sha }}

@@ -34,10 +34,11 @@ permissions:
 
 jobs:
   contract:
+    timeout-minutes: 60
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - run: |
@@ -52,7 +53,7 @@ jobs:
       contents: read
       packages: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -136,7 +137,7 @@ jobs:
           python3 -I -B scripts/ops/production-historical-image-preload.py |
             sed -n 's/^PHOENIX_PRELOAD_EVIDENCE=//p' > "$RUNNER_TEMP/exact-engine-cold-restore.json"
           test -s "$RUNNER_TEMP/exact-engine-cold-restore.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: exact-engine-cold-restore-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/exact-engine-cold-restore.json
@@ -152,7 +153,7 @@ jobs:
       contents: read
       packages: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -185,7 +186,7 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Run the selected production-origin operation
         id: production_origin
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           PHOENIX_PRELOAD_OPERATION: ${{ inputs.operation }}
           PHOENIX_PRELOAD_ID: ${{ inputs.image_id }}
@@ -250,7 +251,7 @@ jobs:
           assert evidence["operation"] == os.environ["MODE"]
           print(json.dumps(evidence, indent=2))
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: production-origin-preload-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/production-origin-preload.json

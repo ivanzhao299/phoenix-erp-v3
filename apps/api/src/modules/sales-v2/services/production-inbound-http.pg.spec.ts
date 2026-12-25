@@ -1,20 +1,34 @@
+import { ProductionCustodySplit1797991676658 } from '../../../database/migrations/1797991676658-ProductionCustodySplit';
+import { ProductionHandoverCustody1797989403782 } from '../../../database/migrations/1797989403782-ProductionHandoverCustody';
+import { installInboundHttpSchema, openSyntheticHouse, installDailyCapture } from './production-inbound-http.pg-fixture';
+import { FirstSiteReviewController } from '../../wms/first-site-review.controller';
+import { PackagingController, GradingController } from '../../terminal/packaging.controller';
+import { PackagingService } from '../../terminal/packaging.service';
+import { TerminalService } from '../../terminal/terminal.service';
+import { EggSourceChangeController } from '../../product-master/controllers/egg-source-change.controller';
+import { EggHistoryReviewService } from '../../product-master/services/egg-history-review.service';
+import { EggSourceChangeService } from '../../product-master/services/egg-source-change.service';
+import { FarmEggController } from '../../farm/farm-egg.controller';
+import { FarmEggService } from '../../farm/farm-egg.service';
+import { InventoryController } from '../../wms/inventory.controller';
+import { GenericCrudController } from '../../generic-crud/generic-crud.controller';
+import { GenericCrudService } from '../../generic-crud/generic-crud.service';
+import { EggDailyService } from '../../wms/egg-daily.service';
+import { EggDailyController } from '../../wms/egg-daily.controller';
+import { InboundController } from '../../wms/inbound.controller';
 import { createHash } from 'node:crypto';
 import { requireReviewFile } from '../../wms/production-finance-review';
 import { ChanjetCallbackController } from '../../chanjet/chanjet-callback.controller';
 import { EggSourceAccessService } from '../../product-master/services/egg-source-access.service';
 import { MenuAdminController } from '../../product-master/controllers/menu-admin.controller';
-import { ProductionFinanceReview1795400200000 } from '../../../database/migrations/1795400200000-ProductionFinanceReview';
 import { ProductionFinanceReviewController } from '../controllers/production-finance-review.controller';
 import { ProductionCutoverEvidenceBarriers1795025712607 } from '../../../database/migrations/1795025712607-ProductionCutoverEvidenceBarriers';
-import { OfficialRawCollectionReceipts1795005390930 } from '../../../database/migrations/1795005390930-OfficialRawCollectionReceipts';
 import { OfficialRawCollectionController } from '../controllers/official-raw-collection.controller';
 import { OfficialRawCollectionService } from './official-raw-collection.service';
-import { OfficialInventoryConversions1795011331222 } from '../../../database/migrations/1795011331222-OfficialInventoryConversions';
-import { AddWmsDefectDisposition1794405000000 } from '../../../database/migrations/1794405000000-AddWmsDefectDisposition';
 import { OfficialInventoryConversionController } from '../controllers/official-inventory-conversion.controller';
 import { OfficialInventoryConversionService } from './official-inventory-conversion.service';
 import { singaporeBusinessDate } from '../../wms/temp-production-reversal';
-import { installManagedSalesFixture, resetManagedSalesFixture } from './production-managed-sales.pg-fixture';
+import { resetManagedSalesFixture } from './production-managed-sales.pg-fixture';
 import { LookupController } from '../../product-master/controllers/lookup.controller';
 import { ProductMasterService } from '../../product-master/services/product-master.service';
 import { SkuPolicy } from '../../product-master/services/sku-policy';
@@ -27,14 +41,10 @@ import { ReturnOrdersService } from './return-orders.service';
 import { SalesReturnsController } from '../controllers/sales-returns.controller';
 import { FinanceCreditNoteAdapter } from '../adapters/finance-credit-note.adapter';
 import { SalesOrderLifecycleService } from './sales-order-lifecycle.service';
-import { TransferCostEvidence1795658700000 } from '../../../database/migrations/1795658700000-TransferCostEvidence';
-import { AlignWmsTransactionForms1787731200000 } from '../../../database/migrations/1787731200000-AlignWmsTransactionForms';
-import { UpgradeWmsTransferLifecycle1787965200000 } from '../../../database/migrations/1787965200000-UpgradeWmsTransferLifecycle';
 import { CUTOVER_PROVENANCE_SIGNER } from '../../wms/cutover-cross-company-proof';
 import { WmsService } from '../../wms/wms.service';
 import 'reflect-metadata';
 import * as postingClock from '../../wms/temp-production-reversal';
-import { ProductionDocumentContinuations1795400100000 } from '../../../database/migrations/1795400100000-ProductionDocumentContinuations';
 import { AnalyticsController } from '../../analytics/analytics.controller';
 import { GroupAnalyticsService } from '../../analytics/services/group-analytics.service';
 import { FinanceAnalyticsService } from '../../analytics/services/finance-analytics.service';
@@ -44,9 +54,10 @@ import { ProductionAnalyticsService } from '../../analytics/services/production-
 import { ShareholderAnalyticsService } from '../../analytics/services/shareholder-analytics.service';
 import { ExceptionAnalyticsService } from '../../analytics/services/exception-analytics.service';
 import { ForecastAnalyticsService } from '../../analytics/services/forecast-analytics.service';
-import { installEmptyCutoverClosureFixture } from './production-cutover-closure.pg-fixture';
-import { ProductionCutoverController } from '../../wms/production-cutover.controller';
+import { FirstSiteGuard } from '../../wms/first-site.guard';
+import { ProductionAdmissionController, ProductionCutoverController } from '../../wms/production-cutover.controller';
 import { ProductionCutoverService } from '../../wms/production-cutover.service';
+import { BackgroundTaskService } from '../../background-control/background-task.service';
 import { FlockLifecycleController } from '../../farm/flock-lifecycle.controller';
 import { FlockLifecycleService } from '../../farm/flock-lifecycle.service';
 import { FarmController } from '../../farm/farm.controller';
@@ -62,11 +73,10 @@ import crypto = require('crypto');
 import { existsSync,readdirSync } from 'fs';
 import { join } from 'path';
 import { PDFDocument } from 'pdf-lib';
-import sharp = require('sharp');
+const sharp: typeof import('sharp').default = require('sharp');
 import { ClsModule, ClsService } from 'nestjs-cls';
 import { DataSource, EntityManager } from 'typeorm';
 import request = require('supertest');
-import { installProductionInboundFixture } from './production-inbound.pg-fixture';
 import { InventorySourceController } from '../controllers/inventory-source.controller';
 import { ProductionInboundDocumentsController } from '../controllers/production-inbound-documents.controller';
 import { ProductionInboundDocumentsService } from './production-inbound-documents.service';
@@ -92,10 +102,10 @@ const url=process.env.OFFICIAL_INVENTORY_PG_URL;const suite=url?describe:describ
 const secret='owned-installment-http-fixture-only';
 const endpoint='/api/v2/inventory/production-inbound-documents';
 suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and PostgreSQL 18',()=>{
-  let db:DataSource,app:INestApplication,scopes:DataScopeService;let releaseBrowser:(()=>void)|undefined;const schema=`inbound_http_${process.pid}`;
-
-  // FIFO and expiry are evaluated against the actual posting day. Anchor the
-  // flock, baseline, receipts and cutover together, preserving day boundaries.
+  let db:DataSource,app:INestApplication,scopes:DataScopeService;let releaseBrowser:(()=>void)|undefined;
+  let activeTaskAssertion:jest.Mock;const schema=`inbound_http_${process.pid}`;
+  // Actual FIFO and RAW expiry use the database clock. Keep the synthetic chain in shelf life.
+  // Historical financial boundary cases below deliberately retain their original dates.
   const anchor=Date.now();
   const ago=(n:number)=>singaporeBusinessDate(new Date(anchor-n*86400000));
   const day=ago(2),baseline=ago(3),firstDay=ago(1),beforeBaseline=ago(4);
@@ -107,100 +117,27 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
   const draft=(quantity=100)=>({companyCode:'COMP-A',houseCode:'HOUSE-A',eggDate:day,warehouseCode:'WH-A',locationCode:'LOC-A',
     intentKey:randomUUID(),handoverRef:`HTTP-${randomUUID()}`,items:[{gradeCode:'GRADE_1',specCode:'LOOSE',quantity}],evidenceFileIds:[] as string[]});
   beforeAll(async()=>{
+    activeTaskAssertion=jest.fn();
     const sample=await PDFDocument.create();sample.addPage([300,200]).drawText('Owned synthetic conversion evidence');conversionPdf=Buffer.from(await sample.save());
     const u=new URL(url!);if(u.hostname!=='127.0.0.1'||!['/phoenix_temp_reversal_fixture','/installments_fixture'].includes(u.pathname))throw Error('Owned loopback fixture required');
     db=await new DataSource({type:'postgres',url,synchronize:false,migrationsRun:false,installExtensions:false,
       entities:[SysDataScopeEntity,SysOrganizationEntity,SysUserOrgEntity,SysUserProjectScopeEntity,SysUserWarehouseScopeEntity,SysUserFarmScopeEntity,FileMetadataEntity],
       extra:{options:`-c search_path=${schema}`,max:10}}).initialize();
     if(!(await db.query('SHOW server_version'))[0].server_version.startsWith('18.'))throw Error('PostgreSQL 18 required');
-    await db.query(`CREATE SCHEMA "${schema}"`);await installProductionInboundFixture(db,['GRADE_0','GRADE_1','GRADE_2','GRADE_3','GRADE_4','GRADE_5','DIRTY','BROKEN']);
-    await db.query(`ALTER TABLE sys_organizations ADD COLUMN id bigserial UNIQUE,ADD COLUMN org_name text,ADD COLUMN level int DEFAULT 2,
-        ADD COLUMN project_code text,ADD COLUMN warehouse_code text,ADD COLUMN parent_id bigint,ADD COLUMN site_code text,ADD COLUMN sort_order int DEFAULT 0;
-      CREATE TABLE sys_user_orgs(id bigserial PRIMARY KEY,user_id bigint,org_id bigint,is_primary boolean DEFAULT true,data_scope_level text,is_manager boolean DEFAULT false);
-      CREATE TABLE sys_role(role_code text PRIMARY KEY,status text);
-      CREATE TABLE sys_data_scopes(id bigserial PRIMARY KEY,role_code text,module_code text,scope_type text,enabled boolean,created_at timestamptz DEFAULT now());
-      CREATE TABLE sys_user_project_scopes(id bigserial PRIMARY KEY,user_id bigint,project_code text,created_at timestamptz);
-      CREATE TABLE sys_user_warehouse_scopes(id bigserial PRIMARY KEY,user_id bigint,warehouse_code text,created_at timestamptz);
-      CREATE TABLE sys_user_farm_scopes(id bigserial PRIMARY KEY,user_id bigint,farm_code text,created_at timestamptz);
-      CREATE TABLE sys_menu(menu_code text PRIMARY KEY,menu_name_zh text,menu_name_lo text,domain text,sort_order int,route text);
-      CREATE TABLE sys_user(user_id int PRIMARY KEY,username text,status int DEFAULT 1,role_code text);
-      CREATE TABLE fixture_permissions(role_code text,permission text);
-      INSERT INTO sys_user VALUES(1,'maker',1,'MAKER'),(2,'reviewer',1,'REVIEWER'),(3,'receiver',1,'RECEIVER'),
-        (4,'view_only',1,'VIEWER'),(5,'unbound_all',1,'MAKER'),(6,'foreign',1,'MAKER'),(7,'wrong_warehouse',1,'MAKER'),(8,'create_only',1,'CREATOR'),(9,'farm_reporter',1,'FARM_REPORTER'),(10,'farm_only',1,'FARM_REPORTER'),(11,'finance_only',1,'FINANCE_ONLY'),(12,'analyst_a',1,'ANALYST'),(13,'analyst_b',1,'ANALYST'),(14,'analyst_warehouse',1,'ANALYST'),(15,'cross_company_operator',1,'MAKER'),(16,'company_b_reviewer',1,'REVIEWER'),(17,'finance_a',1,'FIN_SIGN'),(18,'finance_b',1,'FIN_SIGN'),(19,'finance_wh2',1,'FIN_SIGN'),(20,'finance_view',1,'FIN_VIEW'),(21,'menu_operator',1,'MENU_OPERATOR');
-      INSERT INTO sys_role SELECT DISTINCT role_code,'ACTIVE' FROM sys_user;
-      INSERT INTO fixture_permissions VALUES('MAKER','MENU_PROD_INBOUND:V,C,E'),('MAKER','MENU_INV_SOURCE_MODE:V'),('REVIEWER','MENU_PROD_INBOUND:V,E,A'),
-        ('REVIEWER','MENU_FIN2_AR_LEDGER:V,E,A'),('RECEIVER','MENU_PROD_INBOUND:V,E'),('VIEWER','MENU_PROD_INBOUND:V'),('CREATOR','MENU_PROD_INBOUND:V,C'),('FARM_REPORTER','MENU_FARM_DAILY:V,E'),('FINANCE_ONLY','MENU_FIN2_AR_LEDGER:E'),('ANALYST','MENU_ANALYTICS:V');
-      INSERT INTO fixture_permissions VALUES('MENU_OPERATOR','MENU_SETTINGS_MENU_REGISTRY:E'),('FIN_SIGN','MENU_PROD_FIN_REVIEW:E'),('FIN_VIEW','MENU_PROD_FIN_REVIEW:V'),('MAKER','MENU_SALES2_RETURN:V,C,E'),('RECEIVER','MENU_SALES2_RETURN:V,E'),('VIEWER','MENU_SALES2_RETURN:V');
-      INSERT INTO sys_menu VALUES('MENU_SETTINGS_MENU_REGISTRY'),('MENU_INV_SOURCE_MODE'),('MENU_SALES2_RETURN'),('MENU_PROD_INBOUND'),('MENU_PRC2_ORDER'),('MENU_FIN2_AR_LEDGER'),('MENU_FARM_DAILY'),('MENU_DASHBOARD'),('MENU_ANALYTICS');
-      INSERT INTO sys_user_orgs(user_id,org_id,data_scope_level) SELECT u.user_id,o.id,'COMPANY' FROM sys_user u JOIN sys_organizations o
-        ON o.org_code=CASE WHEN u.user_id IN (6,13,16,18) THEN 'COMP-B' ELSE 'COMP-A' END WHERE u.user_id IN (1,2,3,4,6,8,9,11,12,13,15,16,17,18,20);
-      INSERT INTO sys_user_orgs(user_id,org_id,data_scope_level) SELECT 15,id,'COMPANY' FROM sys_organizations WHERE org_code='COMP-B';
-      INSERT INTO sys_user_farm_scopes(user_id,farm_code) VALUES(10,'FARM-A');
-      INSERT INTO sys_organizations(org_code,org_name,org_type,company_code,status,warehouse_code,parent_id)
-        SELECT 'SITE-A','Restricted site','SITE','COMP-A','ACTIVE',NULL,id FROM sys_organizations WHERE org_code='COMP-A';
-      INSERT INTO sys_user_orgs(user_id,org_id,data_scope_level) SELECT 7,id,'SELF' FROM sys_organizations WHERE org_code='SITE-A';
-      INSERT INTO sys_user_warehouse_scopes(user_id,warehouse_code) VALUES(7,'WH-A2'),(14,'WH-A2'),(19,'WH-A2');
-      INSERT INTO sys_user_orgs(user_id,org_id,data_scope_level) SELECT 19,id,'SELF' FROM sys_organizations WHERE org_code='SITE-A';
-      INSERT INTO sys_user_orgs(user_id,org_id,data_scope_level) SELECT 14,id,'SELF' FROM sys_organizations WHERE org_code='SITE-A';
-      ALTER TABLE file_metadata ADD COLUMN id bigserial UNIQUE,ADD COLUMN original_name text,ADD COLUMN stored_name text,ADD COLUMN storage_path text,
-        ADD COLUMN size_bytes bigint,ADD COLUMN checksum text,ADD COLUMN created_at timestamptz DEFAULT now(),ADD COLUMN updated_at timestamptz DEFAULT now();
-      ALTER TABLE product_grades ADD COLUMN grade_name text,ADD COLUMN stock_managed boolean DEFAULT true,ADD COLUMN sale_enabled boolean DEFAULT true,
-        ADD COLUMN default_stock_status text DEFAULT 'AVAILABLE';
-      UPDATE product_grades SET grade_name=grade_code;
-      CREATE TABLE inv_source_mode(scope_level text,scope_code text,mode text);
-      INSERT INTO inv_source_mode VALUES('GROUP','ALL','TEMP_PRODUCTION_INBOUND');
-      CREATE TABLE brd_medication_records(flock_no text,status text,start_date date,withdraw_until date,end_date date);
-      ALTER TABLE brd_flocks ADD COLUMN IF NOT EXISTS current_lay_rate numeric;
-      ALTER TABLE brd_daily_logs ADD COLUMN IF NOT EXISTS dirty_eggs int,ADD COLUMN IF NOT EXISTS broken_eggs int;
-      INSERT INTO sys_menu VALUES('MENU_FARM_DATA');
-      INSERT INTO fixture_permissions VALUES('MAKER','MENU_FARM_DATA:V'),('MAKER','MENU_FLOCK_CREATE:E'),
-        ('MAKER','MENU_FLOCK_POST:E'),('MAKER','MENU_FLOCK_CLOSE:A'),('REVIEWER','MENU_FARM_DATA:V'),
-        ('REVIEWER','MENU_FLOCK_APPROVE:A'),('REVIEWER','MENU_FLOCK_CLOSE:A'),('MAKER','MENU_FLOCK_CLEAN:A'),('REVIEWER','MENU_FLOCK_CLEAN:A');
-      INSERT INTO file_metadata(file_id,status,visibility,mime_type,module_code,owner_type,owner_id,company_code,store_code,uploaded_by)
-        VALUES('FILE-close','ACTIVE','PROTECTED','application/pdf','FLOCK_LIFECYCLE','HOUSE','HOUSE-A','COMP-A','SITE-A','maker'),
-          ('FILE-close-A2','ACTIVE','PROTECTED','application/pdf','FLOCK_LIFECYCLE','HOUSE','HOUSE-A2','COMP-A','SITE-A','maker');`);
-    await db.query(`ALTER TABLE pkg_source_batches ADD COLUMN batch_code text,ADD COLUMN source_inbound_no text,ADD COLUMN shift_id int,
-      ADD COLUMN total_qty int,ADD COLUMN dirty_qty int DEFAULT 0,ADD COLUMN cracked_qty int DEFAULT 0,ADD COLUMN batch_status text;
-      CREATE TABLE pkg_work_shifts(id int PRIMARY KEY,site_id text,production_date date,is_test boolean);`);
-    const rawMigration=db.createQueryRunner();await rawMigration.connect();
-    try{await new OfficialRawCollectionReceipts1795005390930().up(rawMigration);}finally{await rawMigration.release();}
-    await installEmptyCutoverClosureFixture(db);
-    const continuation = db.createQueryRunner();
-    try { await new ProductionDocumentContinuations1795400100000().up(continuation); }
-    finally { await continuation.release(); }
-    await db.query('ALTER TABLE brd_vaccinations ADD COLUMN flock_no text,ADD COLUMN status text,ADD COLUMN actual_date date');
-    // Replace only the empty closure contracts with the real owned transfer schema for actual handovers.
-    await db.query('DROP TABLE wms_transfer_items;DROP TABLE wms_transfer');
-    const transfers=db.createQueryRunner();await transfers.connect();
-    try{await new AlignWmsTransactionForms1787731200000().up(transfers);await new UpgradeWmsTransferLifecycle1787965200000().up(transfers);await new TransferCostEvidence1795658700000().up(transfers);}finally{await transfers.release();}
-    await db.query(`ALTER TABLE sal_sales_orders ADD COLUMN company_code text,ADD COLUMN currency_code text,ADD COLUMN total_amount numeric,
-        ADD COLUMN customer_code text,ADD COLUMN created_at timestamptz DEFAULT now(),ADD COLUMN project_code text,
-        ADD COLUMN warehouse_governance_pending boolean NOT NULL DEFAULT false;
-      ALTER TABLE sal_order_items ADD COLUMN qty numeric,ADD COLUMN amount numeric,ADD COLUMN quantity_snapshot jsonb,ADD COLUMN allocated_qty numeric;
-      CREATE TABLE fin_cash_accounts(company_code text,current_balance numeric,status text);
-      CREATE TABLE fin_ar_invoices(company_code text,balance_amount_original numeric,collection_status text);
-      CREATE TABLE fin_ap_invoices(company_code text,balance_amount_original numeric,payment_status text);
-      CREATE TABLE fin_shareholder_contributions(company_code text,amount_original numeric,status text);
-      CREATE TABLE fin_expense_requests(company_code text,amount_original numeric,status text,currency_code text,expense_date date,project_code text);
-      CREATE TABLE prc2_purchase_orders(id bigint PRIMARY KEY,company_code text,currency_code text);
-      CREATE TABLE prc2_order_items(id bigint PRIMARY KEY,po_id bigint,unit_price numeric);
-      CREATE TABLE prc2_receipts(id bigint PRIMARY KEY,receipt_no text,company_code text,warehouse_code text,status text,po_id bigint);
-      CREATE TABLE prc2_receipt_items(id bigint PRIMARY KEY,receipt_id bigint,item_code text,actual_qty numeric,unit text,po_item_id bigint);`);
-    await installManagedSalesFixture(db);
-    await db.query('DROP TABLE wms_defect_dispositions');
-    const conversionMigration=db.createQueryRunner();await conversionMigration.connect();
-    try{await new AddWmsDefectDisposition1794405000000().up(conversionMigration);await new OfficialInventoryConversions1795011331222().up(conversionMigration);await new ProductionCutoverEvidenceBarriers1795025712607().up(conversionMigration);await conversionMigration.startTransaction();
-      const financeMigration=new ProductionFinanceReview1795400200000();
-      await financeMigration.up(conversionMigration);await financeMigration.down(conversionMigration);await financeMigration.up(conversionMigration);
-      await conversionMigration.commitTransaction();}
-    finally{await conversionMigration.release();}
+    await db.query(`CREATE SCHEMA "${schema}"`);await installInboundHttpSchema(db);
+    const custody=db.createQueryRunner();
+    try {await new ProductionHandoverCustody1797989403782().up(custody);await new ProductionCustodySplit1797991676658().up(custody);} finally {await custody.release();}
     async function userInfo(id:number){const [u]=await db.query('SELECT * FROM sys_user WHERE user_id=$1 AND status=1',[id]);if(!u)return null;
       return {userId:String(u.user_id),username:u.username,roles:[u.role_code],role:u.role_code,storeCode:'ALL',
         permissions:(await db.query('SELECT permission FROM fixture_permissions WHERE role_code=$1',[u.role_code])).map((r:any)=>r.permission)};}
     class FixtureJwt extends PassportStrategy(Strategy){constructor(){super({jwtFromRequest:ExtractJwt.fromAuthHeaderAsBearerToken(),secretOrKey:secret});}
-      async validate(p:{sub:number}){return userInfo(p.sub);}}
-    @Controller('api/system') class FixtureCalendar {
+      async validate(p:{sub:number;impersonatedBy?:unknown}){
+        const user=await userInfo(p.sub);
+        return user && {...user,impersonatedBy:p.impersonatedBy};
+      }}
+    @Controller('api/system') class FixtureBrand {
       @Get('fixture-days') days(){return {synthetic:true,day,firstDay};}
+      @Get('brand') brand(){return {ok:true,data:{system_name:'Phoenix ERP · 合成验收'}};}
     }
     @Controller('api/auth') class FixtureLogin {
       @Post('fixture-finish')finish(@Body() body:{password:string}){if(body.password!=='owned-fixture')return {code:403};releaseBrowser?.();return {code:200};}
@@ -226,15 +163,18 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
       @Get('sys_dict')async dict(@Query('dict_type') type:string){return db.query("SELECT * FROM sys_dict WHERE dict_type=$1 AND status='ACTIVE'",[type]);}
     }
     const module=await Test.createTestingModule({imports:[PassportModule,ClsModule.forRoot({global:true,middleware:{mount:true}})],
-      controllers:[FixtureCalendar,FlockLifecycleController,ChanjetCallbackController,MenuAdminController,ProductionFinanceReviewController,SalesReturnsController,OfficialInventoryConversionController,OfficialRawCollectionController,AnalyticsController,ProductionCutoverController,FarmController,InventorySourceController,ProductionInboundDocumentsController,UploadController,FixtureLogin,FixtureLookups,FixtureDictionary,FixtureSkus],providers:[
-        EggSourceAccessService,FlockLifecycleService,...Reflect.getMetadata('design:paramtypes',ChanjetCallbackController).slice(0,8).map((provide:Function)=>({provide,useValue:{}})),OfficialInventoryConversionService,OfficialRawCollectionService,FixtureJwt,
+      controllers:[FixtureBrand,FirstSiteReviewController,PackagingController,GradingController,EggSourceChangeController,FarmEggController,InventoryController,EggDailyController,InboundController,FlockLifecycleController,ChanjetCallbackController,MenuAdminController,ProductionFinanceReviewController,SalesReturnsController,OfficialInventoryConversionController,OfficialRawCollectionController,AnalyticsController,ProductionCutoverController,ProductionAdmissionController,FarmController,InventorySourceController,ProductionInboundDocumentsController,UploadController,FixtureLogin,FixtureLookups,FixtureDictionary,FixtureSkus,GenericCrudController],providers:[
+        ...[PackagingService,TerminalService,EggSourceChangeService,EggHistoryReviewService].map(provide=>({provide,useValue:{}})),
+        FarmEggService,GenericCrudService,EggSourceAccessService,FlockLifecycleService,...Reflect.getMetadata('design:paramtypes',ChanjetCallbackController).slice(0,8).map((provide:Function)=>({provide,useValue:{}})),OfficialInventoryConversionService,OfficialRawCollectionService,FixtureJwt,
         FinanceCreditNoteAdapter,SalesOrderLifecycleService,
         {provide:ReturnOrdersService,inject:[ClsService,FinanceCreditNoteAdapter,EggInventoryService,SalesOrderLifecycleService],
           useFactory:(cls:ClsService,finance:FinanceCreditNoteAdapter,inventory:EggInventoryService,lifecycle:SalesOrderLifecycleService)=>
             new ReturnOrdersService(db,cls,{} as never,finance,inventory,lifecycle)},
-        GroupAnalyticsService,...[FinanceAnalyticsService,SalesAnalyticsAggregatorService,InventoryAnalyticsService,ProductionAnalyticsService,ShareholderAnalyticsService,ExceptionAnalyticsService,ForecastAnalyticsService].map(provide=>({provide,useValue:{}})),ProductionCutoverService,FarmService,ProductionInboundDocumentsService,ProductionInboundService,EggInventoryService,SkuAvailabilityService,InventorySourceModeService,FileAccessService,OrgOwnershipService,
+        GroupAnalyticsService,...[FinanceAnalyticsService,SalesAnalyticsAggregatorService,InventoryAnalyticsService,ProductionAnalyticsService,ShareholderAnalyticsService,ExceptionAnalyticsService,ForecastAnalyticsService].map(provide=>({provide,useValue:{}})),
+        {provide:BackgroundTaskService,useValue:{assertActiveLocalTask:()=>activeTaskAssertion()}},ProductionCutoverService,FarmService,ProductionInboundDocumentsService,ProductionInboundService,EggInventoryService,SkuAvailabilityService,InventorySourceModeService,FileAccessService,OrgOwnershipService,
         {provide:CUTOVER_PROVENANCE_SIGNER,useValue:{key:'SYNTHETIC-OWNED-CUTOVER-TRANSFER-PROOF-KEY',keyId:'owned-test-v1'}},
         {provide:EntityManager,useValue:db.manager},{provide:DataSource,useValue:db},
+        {provide:EggDailyService,inject:[ClsService],useFactory:(cls:ClsService)=>new EggDailyService(db,cls,{} as never)},
         {provide:WmsService,inject:[ClsService],useFactory:(cls:ClsService)=>new WmsService(db.manager,cls)},
         {provide:getRepositoryToken(FileMetadataEntity),useValue:db.getRepository(FileMetadataEntity)},
         {provide:DataScopeService,inject:[ClsService,OrgOwnershipService],useFactory:(cls:ClsService,own:OrgOwnershipService)=>new DataScopeService(
@@ -243,6 +183,8 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     app=module.createNestApplication();app.useGlobalPipes(new ValidationPipe({transform:true,whitelist:true,
       forbidNonWhitelisted:process.env.INSTALLMENT_HTTP_PRODUCTION_VALIDATION!=='1',
       ...(process.env.INSTALLMENT_HTTP_PRODUCTION_VALIDATION==='1'?{transformOptions:{enableImplicitConversion:true}}:{})}));
+    const pilot = new FirstSiteGuard();
+    app.useGlobalGuards({canActivate:context=>context.getHandler()===FixtureLogin.prototype.finish || pilot.canActivate(context)});
     app.useGlobalFilters(new AllExceptionsFilter({spawn:()=>undefined} as any));await app.init();await hydrateMenuRegistry(db.manager);scopes=app.get(DataScopeService);
     const installMenu=(id:number)=>request(app.getHttpServer()).post('/api/sys/menu-registry/install-production-finance-review').auth(token(id),{type:'bearer'});
     expect(await db.query("SELECT menu_code FROM sys_menu WHERE menu_code='MENU_PROD_FIN_REVIEW'")).toEqual([]);
@@ -251,11 +193,12 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     expect((await installMenu(21).expect(201)).body.installed).toBe(false);
     if(process.env.INSTALLMENT_HTTP_PORT)await app.listen(Number(process.env.INSTALLMENT_HTTP_PORT),'127.0.0.1');
   },30000);
-  async function resetState(emptyReports=false){
+  async function resetState(emptyReports=false, pilot=false){
     await resetManagedSalesFixture(db);
     await db.query("UPDATE inv_source_mode SET mode='TEMP_PRODUCTION_INBOUND';UPDATE md_egg_source_profiles SET status='ACTIVE'");
     // Clear only this test-owned schema, including append-only continuation history.
     await db.query(`ALTER TABLE production_inbound_reissues DISABLE TRIGGER trg_reissue_truncate;
+      ALTER TABLE production_handover_custody_events DISABLE TRIGGER custody_history;
       ALTER TABLE production_finance_review_files DISABLE TRIGGER USER;
       TRUNCATE production_conversion_documents,production_conversion_inputs,production_conversion_outputs,production_conversion_inventory_debits,
       production_batch_raw_roots,production_batch_derivation_parents,wms_defect_dispositions,
@@ -264,39 +207,57 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
       production_inbound_days,production_batch_roots,production_batch_qualifications,production_inventory_domains,production_cutover_scopes,inv_batches,
       inv_ledger,brd_flock_events,brd_flock_balances,brd_flock_daily_balances,brd_flock_house_states,brd_daily_logs,inv_flock_source_links,brd_egg_source_receipts,brd_egg_day_routes,brd_flock_occupancies,brd_flock_documents RESTART IDENTITY CASCADE;
       ALTER TABLE production_inbound_reissues ENABLE TRIGGER trg_reissue_truncate;
+      ALTER TABLE production_handover_custody_events ENABLE TRIGGER custody_history;
       ALTER TABLE production_finance_review_files ENABLE TRIGGER USER;
-      INSERT INTO brd_flock_documents(id,source_key,content_hash,kind,company_code,farm_code,site_code,house_code,flock_no,business_date,payload,status,created_by)
-        VALUES('HTTP-BASELINE','HTTP-SYNTHETIC-COUNT',repeat('b',64),'BASELINE','COMP-A','FARM-A','SITE-A','HOUSE-A','FLOCK-A','${baseline}','{}','POSTED','fixture');
-      INSERT INTO brd_flock_occupancies(id,flock_no,house_code,company_code,farm_code,site_code,began_on,capacity_snapshot,opened_document_id)
-        VALUES('HTTP-OCC','FLOCK-A','HOUSE-A','COMP-A','FARM-A','SITE-A','${baseline}',5000,'HTTP-BASELINE');
-      INSERT INTO brd_flock_events(id,document_id,line_no,flock_no,occupancy_id,company_code,farm_code,site_code,house_code,business_date,kind,quantity_delta,actor,approved_by)
-        VALUES('HTTP-BASELINE-EVENT','HTTP-BASELINE',1,'FLOCK-A','HTTP-OCC','COMP-A','FARM-A','SITE-A','HOUSE-A','${baseline}','BASELINE',1000,'fixture','fixture-reviewer');
-      INSERT INTO brd_flock_balances(flock_no,company_code,farm_code,site_code,house_code,quantity,baseline_on,last_business_date)
-        VALUES('FLOCK-A','COMP-A','FARM-A','SITE-A','HOUSE-A',1000,'${baseline}','${baseline}');
-      INSERT INTO brd_flock_daily_balances VALUES('FLOCK-A','${baseline}',0,1000,0,0);
-      INSERT INTO brd_flock_house_states(house_code,state,document_id,last_occupied_on) VALUES('HOUSE-A','OCCUPIED','HTTP-BASELINE','${baseline}');
-      INSERT INTO production_cutover_scopes(id,company_code,house_code,version,first_production_date,state,warehouse_code,flock_id,source_profile_code,manifest_sha256,evidence,confirmed_by)
-        VALUES('30000000-0000-0000-0000-000000000001','COMP-A','HOUSE-A',1,'${baseline}','DRAFT','WH-A','FLOCK-A','PROFILE-A',repeat('c',64),'{"synthetic":true}','fixture');
-      INSERT INTO production_inventory_domains VALUES('30000000-0000-0000-0000-000000000001','COMP-A','WH-A','PRD-EGG-RAW');
-      UPDATE production_cutover_scopes SET state='FENCED';UPDATE production_cutover_scopes SET state='ACTIVE',activated_at=now();
-      ${emptyReports?'':`INSERT INTO brd_daily_logs(house_code,flock_no,log_date,shift,eggs_by_grade,occupancy_id,company_code,farm_code,site_code)
-        VALUES('HOUSE-A','FLOCK-A','${day}','DAILY','{"GRADE_0":0,"GRADE_1":1000,"GRADE_2":100,"GRADE_3":0,"GRADE_4":0,"GRADE_5":0,"DIRTY":0,"BROKEN":0}','HTTP-OCC','COMP-A','FARM-A','SITE-A');`}
-
-      UPDATE product_skus SET status='ACTIVE';UPDATE file_metadata SET status='ACTIVE';UPDATE sys_user SET status=1;`);
-    await db.query(`UPDATE md_egg_source_profiles SET product_mode='VARIANT',variety_code='EGG_RED' WHERE profile_code='PROFILE-A';
-      UPDATE md_egg_source_profiles SET product_mode='STANDARD',variety_code=NULL WHERE profile_code='PROFILE-A2'`);
+    `);
+    await openSyntheticHouse(db,pilot,baseline);
+    if (!emptyReports) await db.query(`INSERT INTO brd_daily_logs(house_code,flock_no,log_date,shift,eggs_by_grade,occupancy_id,company_code,farm_code,site_code)
+        VALUES('HOUSE-A','FLOCK-A','${day}','DAILY','{"GRADE_0":0,"GRADE_1":1000,"GRADE_2":100,"GRADE_3":0,"GRADE_4":0,"GRADE_5":0,"DIRTY":0,"BROKEN":0}','HTTP-OCC','COMP-A','FARM-A','SITE-A');`);
     for(let id=1;id<=21;id++)scopes.invalidate(String(id));
+  }
+  async function installPilotReview() {
+    await db.query(`
+      INSERT INTO sys_menu(menu_code) VALUES ('MENU_WMS_MASTER'),('MENU_FARM_MASTER') ON CONFLICT DO NOTHING;
+      INSERT INTO fixture_permissions VALUES ('VIEWER','MENU_FARM_MASTER:V'),('VIEWER','MENU_FARM_DATA:V'),
+        ('VIEWER','MENU_WMS_MASTER:V'),('VIEWER','MENU_INV_SOURCE_MODE:V'),('MAKER','MENU_WMS_MASTER:V')`);
+    await hydrateMenuRegistry(db.manager);
   }
   beforeEach(()=>resetState());
   afterAll(async()=>{
     if(process.env.INSTALLMENT_HTTP_HOLD==='1'){
-      await resetState(process.env.INSTALLMENT_HTTP_GRAIN==='1');
+      const pilot=process.env.INSTALLMENT_FIRST_SITE==='1';
+      await resetState(process.env.INSTALLMENT_HTTP_GRAIN==='1',pilot);
+      if (pilot) {
+        await db.query("INSERT INTO sys_menu(menu_code) VALUES('MENU_WMS_VIEW') ON CONFLICT DO NOTHING; INSERT INTO fixture_permissions VALUES('VIEWER','MENU_WMS_VIEW:V')");
+        await installPilotReview();
+        await installDailyCapture(db);
+        if(process.env.INSTALLMENT_CUSTODY_UI==='1'){
+          process.env.PHOENIX_FIRST_SITE_CUSTODY='1';
+          await db.query(`INSERT INTO sys_menu(menu_code) VALUES('MENU_INV_LEDGER') ON CONFLICT DO NOTHING;
+            INSERT INTO fixture_permissions VALUES ('VIEWER','MENU_INV_LEDGER:V');
+            INSERT INTO wms_zones(warehouse_code,zone_code,status) VALUES ('WH-A','ZONE-HOLD','ACTIVE');
+            UPDATE wms_locations SET zone_code='ZONE-HOLD' WHERE warehouse_code='WH-A' AND location_code='LOC-A-OTHER';
+            ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS real_name text;`);
+          await hydrateMenuRegistry(db.manager);
+        } else {
+        // Move only the first freeze back a business day. The subsequent
+        // reissue and posting use the actual server and PostgreSQL clocks.
+        const service=app.get(ProductionInboundDocumentsService);
+        const ready=service.ready.bind(service);
+        const [{previous}]=await db.query("SELECT ((now() AT TIME ZONE 'Asia/Singapore')::date-1)::text AS previous");
+        jest.spyOn(service,'ready').mockImplementationOnce(async (...args)=>{
+          const clock=jest.spyOn(postingClock,'singaporeBusinessDate').mockReturnValue(previous);
+          try {return await ready(...args);} finally {clock.mockRestore();}
+        });
+        }
+      }
       if(process.env.INSTALLMENT_HTTP_CROSS==='1'){
         await crossCompanyReceipt();const {payload}=await companyBCount();const d=(await cutoverApi(6,'').send(payload).expect(201)).body;
         await cutoverApi(6,`/${d.id}/freeze`).send({version:0}).expect(201);
       }
       if(process.env.INSTALLMENT_HTTP_RAW==='1')await seedRaw();
       if(process.env.INSTALLMENT_HTTP_CONVERSION==='1')await conversionDraft();
+      if (process.env.INSTALLMENT_FIRST_SITE==='1') process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-A';
       console.log('Owned installment HTTP fixture ready');await new Promise<void>(done=>{releaseBrowser=done;});
     }
     await app?.close();if(db?.isInitialized){await db.query(`DROP SCHEMA "${schema}" CASCADE`);await db.destroy();}
@@ -388,6 +349,8 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     .field('ownerType',kind==='cutover'?'WAREHOUSE':'HOUSE').field('ownerId',kind==='cutover'?wh:'HOUSE-A').field('companyCode',company)
     .attach('file',bytes,{filename:'finance.pdf',contentType:mime});
   const cutoverEndpoint='/api/v2/inventory/production-cutovers';
+  const admissionEndpoint='/api/v2/inventory/production-admissions';
+  const admissionApi=(id:number,path='',method:'get'|'post'='post')=>request(app.getHttpServer())[method](admissionEndpoint+path).auth(token(id),{type:'bearer'});
   const cutoverApi=(id:number,path='',method:'get'|'post'|'patch'='post')=>request(app.getHttpServer())[method](cutoverEndpoint+path).auth(token(id),{type:'bearer'});
   const cutoverUpload=(id:number,warehouse='WH-A',company='COMP-A')=>request(app.getHttpServer()).post('/api/upload/contract').auth(token(id),{type:'bearer'})
     .field('moduleCode','PRODUCTION_CUTOVER').field('ownerType','WAREHOUSE').field('ownerId',warehouse).field('companyCode',company)
@@ -395,6 +358,333 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
   const cutoverBoundary=()=>({companyCode:'COMP-A',warehouseCode:'WH-A',productCodes:['PRD-EGG-RAW'],houses:[{houseCode:'HOUSE-A',firstProductionDate:firstDay}]});
   const emptyCount=(fileId:string)=>({boundary:cutoverBoundary(),intentKey:randomUUID(),postingDate:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Singapore'}).format(new Date()),
     evidenceFileIds:[fileId],physicalTotals:[{productCode:'PRD-EGG-RAW',quantity:0}],openingLines:[],decisions:[],referenceDecisions:[]});
+  it.each([[ [1000] ],[ [125,250,625] ]])('first site posts exactly the physical GRADE_1 deliveries %j',async quantities=>{
+    await resetState(false,true);
+    process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-A';
+    try {
+      for (const qty of quantities) {
+        const {ready}=await signedDraft(qty);
+        const result=await api(1,'post',`/${ready.id}/post`).send({submitKey:ready.submit_key,contentHash:ready.content_hash}).expect(201);
+        expect(result.body.totalInbound).toBe(qty);
+      }
+      expect(await db.query('SELECT qty_change::int delta FROM inv_ledger ORDER BY id')).toEqual(quantities.map(delta=>({delta})));
+      expect(await db.query('SELECT sum(qty)::int stock FROM inv_batches')).toEqual([{stock:1000}]);
+      expect(await db.query('SELECT 1 FROM production_physical_handovers')).toHaveLength(quantities.length);
+    } finally {delete process.env.PHOENIX_FIRST_SITE_HOUSE;}
+  });
+
+  it('isolated rollout — declared shortage has no stock and only accepts the outstanding source once',async()=>{
+    await resetState(false,true);
+    process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-A';process.env.PHOENIX_FIRST_SITE_CUSTODY='1';
+    try{
+      const {companyCode,houseCode,eggDate,warehouseCode}=draft();
+      const evidenceFileId=(await upload(1).expect(201)).body.fileId;
+      const dailyLogId=(await db.query('SELECT id FROM brd_daily_logs'))[0].id;
+      const body=(quantity:number,gradeCode='GRADE_1')=>({companyCode,houseCode,eggDate,warehouseCode,
+        handoverRef:randomUUID(),segments:[{dailyLogId,gradeCode,quantity,evidenceFileId}]});
+      const submit=(data:object)=>api(1,'post','/handovers').send(data);
+      await submit({...body(100),expectedQuantity:1001}).expect(409);
+      await submit({...body(100),expectedQuantity:100}).expect(409);
+      const h=(await submit({...body(100),expectedQuantity:1000}).expect(201)).body;
+      const confirm=(record:typeof h)=>api(3,'post',`/handovers/${record.id}/confirm`).send({version:1,contentHash:record.content_hash}).expect(201);
+      await submit({...body(900),supplementsId:h.id}).expect(409);
+      await confirm(h);
+      await submit({...body(901),supplementsId:h.id}).expect(409);
+      await submit({...body(1,'GRADE_2'),supplementsId:h.id}).expect(409);
+      const supplement=(await submit({...body(900),supplementsId:h.id}).expect(201)).body;
+      expect(supplement.payload.supplementsId).toBe(h.id);
+      await submit({...body(1),supplementsId:h.id}).expect(409);
+      await confirm(supplement);
+      await api(3,'post',`/handovers/${h.id}/cancel`).send({version:2,reason:'test'}).expect(409);
+      expect(await db.query('SELECT 1 FROM inv_ledger')).toHaveLength(0);
+      expect(await db.query('SELECT 1 FROM inv_batches')).toHaveLength(0);
+    }finally{delete process.env.PHOENIX_FIRST_SITE_HOUSE;delete process.env.PHOENIX_FIRST_SITE_CUSTODY;}
+  });
+
+  it.each([false,true])('isolated rollout — 020 HTTP separate posters, lossless return and resubmission (split %s)',async split=>{
+    await resetState(false,true);
+    process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-A';process.env.PHOENIX_FIRST_SITE_CUSTODY='1';
+    try {
+      const report=(await db.query('SELECT id FROM brd_daily_logs'))[0].id;
+      let replacement:{id:string;ref:string}|undefined;
+      for (const quantity of (split?[100,950,900]:[100,900,50])) {
+        const p=draft(quantity);
+        const evidenceFileId=(await upload(1).expect(201)).body.fileId;p.evidenceFileIds=[evidenceFileId];
+        if(replacement)p.handoverRef=replacement.ref;
+        const input={companyCode:p.companyCode,houseCode:p.houseCode,eggDate:p.eggDate,replacesId:replacement?.id,
+          warehouseCode:p.warehouseCode,handoverRef:p.handoverRef,segments:[{dailyLogId:report,gradeCode:'GRADE_1',quantity,evidenceFileId}]};
+        if(replacement){
+          await api(8,'post','/handovers').send(input).expect(403);
+          await api(1,'post','/handovers').send({...input,segments:[{...input.segments[0],evidenceFileId:'NOT-AVAILABLE'}]}).expect(409);
+          expect(await db.query('SELECT state FROM production_physical_handovers WHERE id=$1',[replacement.id])).toEqual([{state:'CONFIRMED'}]);
+          expect(await db.query('SELECT 1 FROM production_handover_cancellations WHERE handover_id=$1',[replacement.id])).toHaveLength(0);
+          await api(1,'post','/handovers').send({...input,segments:[{...input.segments[0],quantity:899}]}).expect(409);
+          await api(1,'post','/handovers').send({...input,segments:[{...input.segments[0],gradeCode:'GRADE_2'}]}).expect(409);
+        }
+        const h=(await api(1,'post','/handovers').send(input).expect(201)).body;
+        if(replacement){
+          expect(h.replaces_id).toBe(replacement.id);
+          expect(await db.query('SELECT state FROM production_physical_handovers WHERE id=$1',[replacement.id])).toEqual([{state:'CANCELLED'}]);
+          expect((await api(1,'post','/handovers').send(input).expect(201)).body.id).toBe(h.id);
+        }
+        const identity={version:1,contentHash:h.content_hash};
+        await api(3,'post',`/handovers/${h.id}/confirm`).send(identity).expect(201);
+        if (quantity!==50 && quantity!==950) {
+          const d=(await api(1,'post','').send(p).expect(201)).body;
+          const freeze={version:d.version,submitKey:randomUUID()};
+          await api(1,'post',`/${d.id}/ready`).send(freeze).expect(403);
+          const ready=(await api(2,'post',`/${d.id}/ready`).send(freeze).expect(201)).body;
+          const body={submitKey:ready.submit_key,contentHash:ready.content_hash};
+          await api(3,'post',`/${d.id}/post`).send(body).expect(403);
+          const receipt=(await api(2,'post',`/${d.id}/post`).send(body).expect(201)).body;
+          expect((await api(2,'post',`/${d.id}/post`).send(body).expect(201)).body).toEqual(receipt);
+          const blocked={version:2,contentHash:h.content_hash,locationCode:'LOC-A-OTHER'};
+          await api(3,'post',`/handovers/${h.id}/custody/start`).send(blocked).expect(409);
+          if(quantity===100) {
+            const summary=await api(1,'get','/balance?companyCode=COMP-A&houseCode=HOUSE-A&warehouseCode=WH-A&eggDate='+day).expect(200);
+            expect(summary.body.grades.GRADE_1).toEqual({reported:1000,posted:100,remaining:900});
+          }
+          continue;
+        }
+        const base=`/handovers/${h.id}/custody`;identity.version=2;
+        const start={...identity,locationCode:'LOC-A-OTHER'};
+        await api(7,'get',base).expect(403);
+        await api(3,'post',base+'/start').send({...start,actor:'1'}).expect(400);
+        await api(4,'post',base+'/start').send(start).expect(403);
+        const started=(await api(3,'post',base+'/start').send(start).expect(201)).body;
+        expect(started.events[0]).toMatchObject({quantity:50,detail:{parts:[{dailyLogId:report,gradeCode:'GRADE_1',returnQty:50,retainedQty:quantity-50}]}});
+        await api(1,'post',base+'/accept').send({...identity,quantity:49}).expect(409);
+        await api(1,'post',base+'/accept').send({...identity,quantity:50}).expect(201);
+        const proof=(await request(app.getHttpServer()).post('/api/upload/contract').auth(token(3),{type:'bearer'})
+          .field('moduleCode','PRODUCTION_INBOUND').field('ownerType','HOUSE').field('ownerId','HOUSE-A')
+          .field('companyCode','COMP-A').field('storeCode','SITE-A')
+          .attach('file',conversionPdf,{filename:'return.pdf',contentType:'application/pdf'}).expect(201)).body.fileId;
+        const result=(await api(3,'post',base+'/return').send({...identity,evidenceFileId:proof,reason:'isolated return'}).expect(201)).body;
+        const close={...identity,returnEventId:result.events[2].id};
+        await api(1,'post',base+'/close').send(close).expect(403);
+        await api(2,'post',base+'/close').send(close).expect(201);
+        const connection=db.createQueryRunner();
+        try{await expect(new ProductionCustodySplit1797991676658().down(connection)).rejects.toThrow('CUSTODY_SPLIT_DOWN_HOLD');}
+        finally{await connection.release();}
+        delete process.env.PHOENIX_FIRST_SITE_CUSTODY;
+        const history=(await api(4,'get',base).expect(200)).body;
+        expect(history.events.map((e:{actor:string})=>e.actor)).toEqual(['3','1','3','2']);
+        await api(2,'get',`/handovers/${h.id}/evidence/${proof}`).expect(200);
+        if(split){
+          process.env.PHOENIX_FIRST_SITE_CUSTODY='1';
+          replacement={id:h.id,ref:p.handoverRef};
+          expect(await db.query('SELECT sum(qty)::int AS stock FROM inv_batches')).toEqual([{stock:100}]);
+        }
+      }
+      expect(await db.query('SELECT count(*)::int AS n,sum(qty_change)::int AS net FROM inv_ledger')).toEqual([{n:2,net:1000}]);
+    } finally {delete process.env.PHOENIX_FIRST_SITE_HOUSE;delete process.env.PHOENIX_FIRST_SITE_CUSTODY;}
+  });
+
+  it('isolated rollout — 044 HTTP counts scoped rows and filters both original references exactly',async()=>{
+    await resetState(false,true);
+    await db.query(`ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS real_name text;
+      CREATE TABLE IF NOT EXISTS mst_stores(store_code text PRIMARY KEY);
+      ALTER TABLE mst_stores ADD COLUMN IF NOT EXISTS store_name text, ADD COLUMN IF NOT EXISTS store_name_en text, ADD COLUMN IF NOT EXISTS store_name_lo text;
+      INSERT INTO sys_menu(menu_code) VALUES('MENU_INV_LEDGER') ON CONFLICT DO NOTHING;
+      INSERT INTO fixture_permissions VALUES ('MAKER','MENU_INV_LEDGER:V')`);
+    await hydrateMenuRegistry(db.manager);
+    const ledger=(id:number,query:Record<string,string|number|undefined>)=>request(app.getHttpServer()).get('/api/crud/inv_ledger')
+      .auth(token(id),{type:'bearer'}).query(query);
+    process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-A';
+    try {
+      for (const quantity of [125,250,625]) {
+        const {ready}=await signedDraft(quantity);
+        await api(1,'post',`/${ready.id}/post`).send({submitKey:ready.submit_key,contentHash:ready.content_hash}).expect(201);
+      }
+      const page={withTotal:'true',limit:2};
+      await ledger(3,page).expect(403);
+      expect((await ledger(7,page).expect(200)).body).toMatchObject({data:[],total:0});
+      const first=(await ledger(1,page).expect(200)).body;
+      const last=(await ledger(1,{...page,offset:2}).expect(200)).body;
+      expect(first.total).toBe(3);expect(first.data).toHaveLength(2);expect(last.total).toBe(3);expect(last.data).toHaveLength(1);
+      expect(new Set([...first.data,...last.data].map(r=>r.id)).size).toBe(3);
+      const {batch_no,ref_no}=first.data[0];
+      for (const filter of [{batch_no},{ref_no},{batch_no,ref_no}]) {
+        expect((await ledger(1,{...page,...filter}).expect(200)).body).toMatchObject({data:[{batch_no,ref_no}],total:1});
+      }
+      expect((await ledger(1,{...page,batch_no,ref_no:last.data[0].ref_no}).expect(200)).body).toMatchObject({data:[],total:0});
+      expect((await ledger(1,{limit:2}).expect(200)).body).not.toHaveProperty('total');
+    } finally {
+      delete process.env.PHOENIX_FIRST_SITE_HOUSE;
+      await db.query("DELETE FROM fixture_permissions WHERE role_code='MAKER' AND permission='MENU_INV_LEDGER:V'");
+    }
+  });
+
+  it('first site limits the seven read-only registers and rejects out-of-scope document reads',async()=>{
+    const read=(actor:number,name:string)=>request(app.getHttpServer()).get('/api/v2/inventory/first-site-review/'+name)
+      .auth(token(actor),{type:'bearer'});
+    await resetState(false,true);
+    await installPilotReview();
+    await read(4,'houses').expect(404);
+    await db.query(`INSERT INTO sys_user VALUES(22,'other_site',1,'VIEWER');
+      INSERT INTO sys_organizations(org_code,org_name,org_type,company_code,status,parent_id)
+        SELECT 'SITE-A-OTHER','Other site','SITE','COMP-A','ACTIVE',id FROM sys_organizations WHERE org_code='COMP-A';
+      INSERT INTO sys_user_orgs(user_id,org_id,data_scope_level)
+        SELECT 22,id,'SELF' FROM sys_organizations WHERE org_code='SITE-A-OTHER';
+      INSERT INTO sys_user_warehouse_scopes(user_id,warehouse_code) VALUES(22,'WH-A')`);
+    const p=draft();
+    const doc=(await api(1,'post','').send(p).expect(201)).body;
+    process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-A';
+    try {
+      for(const [kind,expected] of Object.entries({houses:{house_code:'HOUSE-A',farm_code:'FARM-A'},
+        flocks:{flock_no:'FLOCK-A',breed_code:'TEST_RED'},lifecycle:{occupancy_id:'HTTP-OCC'},
+        source:{scope_level:'GROUP',mode:'TEMP_PRODUCTION_INBOUND',state:'ACTIVE'},
+        warehouses:{warehouse_code:'WH-A',admission:'ACTIVE'},zones:{zone_code:'ZONE-A',admission:'ACTIVE'},locations:{location_code:'LOC-A',zone_code:'ZONE-A',admission:'ACTIVE'}})){
+        const rows=(await read(4,kind).expect(200)).body;
+        expect(rows).toEqual(expect.arrayContaining([expect.objectContaining(expected)]));
+        expect(JSON.stringify(rows)).not.toMatch(/HOUSE-A2|WH-A2|HOUSE-B|WH-B/);
+      }
+      for(const kind of ['houses','flocks','lifecycle','source','warehouses','zones','locations']){
+        await read(22,kind).expect(403);
+      }
+      await read(3,'houses').expect(403);
+      await read(6,'warehouses').expect(403);
+      expect((await read(7,'warehouses').expect(200)).body).toEqual([]);
+      await api(1,'get','/balance').query({...p,warehouseCode:'WH-A2'}).expect(409);
+      await api(1,'get','/context').query({companyCode:'COMP-A',houseCode:'HOUSE-A2'}).expect(403);
+      process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-A2';
+      for(const kind of ['warehouses','zones','locations']){
+        const candidates=(await read(4,kind).expect(200)).body;
+        expect(candidates.length).toBeGreaterThan(0);
+        expect(candidates.every((row:any)=>row.admission==='CANDIDATE')).toBe(true);
+      }
+      expect((await read(7,'warehouses').expect(200)).body).toEqual([
+        expect.objectContaining({warehouse_code:'WH-A2',admission:'CANDIDATE'})]);
+      await api(1,'get','/'+doc.id).expect(403);
+      await api(1,'get','/handovers').query({companyCode:'COMP-A',houseCode:'HOUSE-A',eggDate:day}).expect(403);
+      expect((await api(1,'get','/recover').query({companyCode:'COMP-A',intentKey:p.intentKey}).expect(200)).body).toEqual([]);
+    } finally {
+      delete process.env.PHOENIX_FIRST_SITE_HOUSE;
+      await db.query(`DELETE FROM sys_user_warehouse_scopes WHERE user_id=22;
+        DELETE FROM sys_user_orgs WHERE user_id=22;
+        DELETE FROM sys_user WHERE user_id=22;
+        DELETE FROM sys_organizations WHERE org_code='SITE-A-OTHER';
+        DELETE FROM fixture_permissions WHERE role_code='VIEWER'
+        AND permission IN ('MENU_FARM_MASTER:V','MENU_FARM_DATA:V','MENU_WMS_MASTER:V','MENU_INV_SOURCE_MODE:V')
+        OR role_code='MAKER' AND permission='MENU_WMS_MASTER:V'`);
+    }
+  });
+  it('first site rejects old writers and wrong warehouse, then reconciles one signed handover across booking days',async()=>{
+    const call=(id:number,path:string,method:'post'|'get'='post')=>request(app.getHttpServer())[method]('/api/'+path).auth(token(id),{type:'bearer'});
+    await resetState(false,true);
+    process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-A';
+    try {
+      const old='v2/inventory/production-cutovers', key=randomUUID();
+      const periods = await db.query('SELECT * FROM production_posting_periods ORDER BY company_code,period_month');
+      await call(2,'v2/inventory/production-inbound-documents/posting-period').send({companyCode:'COMP-A',houseCode:'HOUSE-A'}).expect(403);
+      expect(await db.query('SELECT * FROM production_posting_periods ORDER BY company_code,period_month')).toEqual(periods);
+      for (const path of [old,old+'/inspect',old+'/inspect-extension',old+'/'+key+'/freeze',old+'/'+key+'/sign',old+'/'+key+'/state',
+        'v2/inventory/production-inbound','v2/inventory/raw-collection-receipts','v2/inventory/conversions','v2/inventory/source/switch',
+        'packaging/submit','packaging/tasks/1/pack-complete','grading/tasks/1/grade',
+        'product-master/egg-sources/history','product-master/egg-sources/history/'+key+'/review',
+        'product-master/egg-sources/retirement-verification/'+key,
+        'inbound/batch','inbound/batch/confirm','inbound/confirm','farm/egg/inbound','crud/inv_batches','crud/inv_ledger']) {
+        await call(1,path).send({houseCode:'HOUSE-A',warehouseCode:'WH-A',items:[{grade:'GRADE_1',qty:100}]}).expect(403);
+      }
+      await call(4,old,'get').expect(403);
+      await call(4,'product-master/egg-sources/history/reviews','get').expect(403);
+      const shadow=sign({sub:1,impersonatedBy:{id:3}},secret,{expiresIn:'1m'});
+      await request(app.getHttpServer()).post('/api/v2/inventory/production-inbound-documents')
+        .auth(shadow,{type:'bearer'}).send(draft()).expect(403);
+      await call(9,'v3/farm/daily-logs').send({house_code:'HOUSE-B'}).expect(403);
+      await api(1,'post','').send({...draft(),warehouseCode:'WH-A2',locationCode:'LOC-A2'}).expect(409);
+      await api(7,'post','').send(draft()).expect(403);
+      const previous=(await db.query("SELECT ((clock_timestamp() AT TIME ZONE 'Asia/Singapore')::date-1)::text AS day"))[0].day;
+      const clock=jest.spyOn(postingClock,'singaporeBusinessDate').mockReturnValue(previous);
+      const original=await signedDraft(100).finally(()=>clock.mockRestore());
+      const oldDoc=original.ready;
+      await api(1,'post',`/${oldDoc.id}/post`).send({submitKey:oldDoc.submit_key,contentHash:oldDoc.content_hash}).expect(409);
+      const body={version:oldDoc.version,intentKey:randomUUID()};
+      await api(4,'post',`/${oldDoc.id}/reissue`).send(body).expect(403);
+      const continuations=await Promise.all([1,1].map(id=>api(id,'post',`/${oldDoc.id}/reissue`).send(body).expect(201)));
+      const successor=continuations[0].body.documentId;
+      expect(continuations[1].body.documentId).toBe(successor);
+      const frozen=(await api(1,'post',`/${successor}/ready`).send({version:1,submitKey:randomUUID()}).expect(201)).body;
+      expect(frozen.payload.items[0].sourceDomainId).toBeTruthy();
+      const submit={submitKey:frozen.submit_key,contentHash:frozen.content_hash};
+      await db.query("UPDATE wms_zones SET status='INACTIVE' WHERE zone_code='ZONE-A'");
+      try {
+        const options=await api(1,'get','/locations').query({houseCode:'HOUSE-A',companyCode:'COMP-A',warehouseCode:'WH-A'}).expect(200);
+        expect(options.body).toEqual([]);
+        await api(1,'post',`/${successor}/post`).send(submit).expect(409);
+        expect(await db.query('SELECT 1 FROM inv_batches')).toEqual([]);
+        expect(await db.query('SELECT 1 FROM inv_ledger')).toEqual([]);
+      } finally { await db.query("UPDATE wms_zones SET status='ACTIVE' WHERE zone_code='ZONE-A'"); }
+      await api(4,'post',`/${successor}/post`).send(submit).expect(403);
+      expect(await db.query('SELECT 1 FROM inv_ledger')).toEqual([]);
+      const results=await Promise.all([1,1].map(id=>api(id,'post',`/${successor}/post`).send(submit).expect(201)));
+      expect(results[1].body).toEqual(results[0].body);
+      expect(results[0].body).toMatchObject({totalInbound:100,eggDate:day,postingDate:singaporeBusinessDate()});
+      expect((await api(4,'post',`/${successor}/reissue`).send(body).expect(201)).body.receipt).toEqual(results[0].body);
+      expect(await db.query(`SELECT h.handover_ref,h.created_by,h.confirmed_by,d.production_date::text,l.log_date::text,
+        b.qty::int AS stock,l.qty_change::int AS delta,a.quantity::int AS allocated FROM production_physical_handovers h
+        JOIN production_inbound_documents d USING(company_code,handover_ref)
+        JOIN production_inbound_lines x ON x.document_id=d.id JOIN production_inbound_allocations a ON a.document_id=x.document_id AND a.line_no=x.line_no
+        JOIN inv_ledger l ON l.id=x.inventory_ledger_id JOIN inv_batches b ON b.batch_no=l.batch_no
+        WHERE d.state='POSTED'`)).toEqual([{handover_ref:original.p.handoverRef,created_by:'1',confirmed_by:'3',
+          production_date:day,log_date:singaporeBusinessDate(),stock:100,delta:100,allocated:100}]);
+      expect(await db.query('SELECT 1 FROM inv_ledger')).toHaveLength(1);
+      expect(await db.query('SELECT 1 FROM inv_batches')).toHaveLength(1);
+      await db.query(`ALTER TABLE brd_houses ADD COLUMN IF NOT EXISTS house_name text;
+        ALTER TABLE inv_ledger ADD COLUMN IF NOT EXISTS customer_no text;
+        ALTER TABLE product_grades ADD COLUMN IF NOT EXISTS grade_name_en text, ADD COLUMN IF NOT EXISTS grade_name_lo text`);
+      const route='farm/egg/ledger?start='+day+'&end='+singaporeBusinessDate();
+      expect((await call(4,route,'get').expect(200)).body.data).toEqual([expect.objectContaining({
+        document_id:successor,batch_no:results[0].body.batches[0].batchNo,production_date:day})]);
+      expect((await call(7,route,'get').expect(200)).body.data).toEqual([]);
+    } finally {delete process.env.PHOENIX_FIRST_SITE_HOUSE;}
+  });
+
+  it('first site restricts opening to a single house, human preview and two independent signatures',async()=>{
+    const base='/api/v2/inventory/production-admissions';
+    const submit=(id:number,path='',method:'post'|'get'='post')=>request(app.getHttpServer())[method](base+path).auth(token(id),{type:'bearer'});
+    await submit(1,'','get').expect(403);
+    process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-A';
+    try {
+      const file=(await cutoverUpload(1).expect(201)).body.fileId,p=emptyCount(file);
+      await submit(1).send({...p,boundary:{...p.boundary,houses:[{houseCode:'HOUSE-A2',firstProductionDate:day}]}}).expect(409);
+      await submit(1).send({...p,decisions:[{batchNo:'OLD',disposition:'ARCHIVED_TEST',reason:'test',evidenceFileId:file}]}).expect(409);
+      const draft=(await submit(1).send(p).expect(201)).body;
+      expect(draft.payload.admissionHouse).toBe('HOUSE-A');
+      await submit(1,'/'+draft.id+'/freeze').send({version:0}).expect(409);
+      const preview=(await submit(1,'/'+draft.id+'/freeze-preview','get').expect(200)).body;
+      const frozen=(await submit(1,'/'+draft.id+'/freeze').send({version:0,previewToken:preview.previewToken}).expect(201)).body;
+      const signature={role:'BUSINESS',contentHash:frozen.content_hash,snapshotSha256:frozen.snapshot_sha256,
+        evidenceFileId:(await cutoverUpload(2).expect(201)).body.fileId,reason:'Signed warehouse count'};
+      await submit(2,'/'+draft.id+'/sign').send(signature).expect(201);
+      await submit(2,'/'+draft.id+'/sign').send({...signature,role:'FINANCE'}).expect(409);
+      const proof=(await reviewUpload(17,'cutover',draft.id).expect(201)).body.fileId;
+      await submit(17,'/'+draft.id+'/sign').send({...signature,role:'FINANCE',evidenceFileId:proof}).expect(201);
+      expect((await submit(4,'/'+draft.id,'get').expect(200)).body).toMatchObject({state:'APPROVED',activationAuthorized:false});
+      expect(await db.query('SELECT 1 FROM inv_ledger')).toEqual([]);
+    } finally {delete process.env.PHOENIX_FIRST_SITE_HOUSE;}
+  });
+  it('first-site pause HTTP path passes its transaction-scoped background admission before role denial and writes no receipt',async()=>{
+    const previousHouse=process.env.PHOENIX_FIRST_SITE_HOUSE;
+    process.env.PHOENIX_FIRST_SITE_HOUSE='HOUSE-A';
+    activeTaskAssertion.mockClear();
+    try {
+      const file=(await cutoverUpload(1).expect(201)).body.fileId;
+      const draft=(await admissionApi(1).send(emptyCount(file)).expect(201)).body;
+      const intentKey=randomUUID();
+      // REVIEWER has the menu and warehouse scope but is deliberately not enrolled
+      // in ROLE_PRODUCTION_PILOT_CONTROL in this HTTP fixture. Reaching this denial
+      // proves the dedicated route passed transactional background admission first.
+      await admissionApi(2,`/${draft.id}/state`).send({houseCode:'HOUSE-A',state:'SUSPENDED',intentKey,
+        boundaryHash:'a'.repeat(64),evidenceFileId:file,reason:'Synthetic HTTP lock regression'}).expect(403);
+      expect(activeTaskAssertion).toHaveBeenCalledTimes(1);
+      expect(await db.query('SELECT 1 FROM production_cutover_state_receipts WHERE intent_key=$1',[intentKey])).toHaveLength(0);
+      expect((await db.query('SELECT state FROM production_cutover_manifests WHERE id=$1',[draft.id]))[0].state).toBe('DRAFT');
+    } finally {
+      if(previousHouse===undefined)delete process.env.PHOENIX_FIRST_SITE_HOUSE;
+      else process.env.PHOENIX_FIRST_SITE_HOUSE=previousHouse;
+    }
+  });
   it('resolves temporary inbound availability for the scoped operator and enforces the cutover on both days', async () => {
     const stock = '/api/v2/inventory';
     const maker = request(app.getHttpServer());
@@ -1526,7 +1816,9 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
       INSERT INTO fin_expense_requests(company_code,amount_original,status,currency_code,expense_date)
         VALUES('COMP-A',5,'APPROVED','CNY','2026-11-18'),('COMP-B',500,'APPROVED','CNY','2026-11-18');
       INSERT INTO prc2_purchase_orders VALUES(1,'COMP-A','CNY');
-      INSERT INTO prc2_order_items VALUES(1,1,2),(2,1,4);
+      INSERT INTO sys_dict(dict_type,dict_code,status) SELECT 'SYS_CURRENCY',code,'ACTIVE' FROM (VALUES('CNY'),('USD')) AS currencies(code)
+        WHERE NOT EXISTS(SELECT 1 FROM sys_dict d WHERE d.dict_type='SYS_CURRENCY' AND d.dict_code=code);
+      INSERT INTO prc2_order_items VALUES(1,1,2,'SKU-GRADE_1','枚'),(2,1,4,'SKU-GRADE_1','枚');
       INSERT INTO prc2_receipts VALUES(1,'SYNTHETIC-OLD-COST-1','COMP-A','WH-A2','CONFIRMED',1),(2,'SYNTHETIC-OLD-COST-2','COMP-A','WH-A2','CONFIRMED',1);
       INSERT INTO prc2_receipt_items VALUES(1,1,'SKU-GRADE_1',100,'枚',1),(2,2,'SKU-GRADE_1',100,'枚',2);
       INSERT INTO inv_ledger(batch_no,change_type,qty_change,ref_no,company_code,warehouse_code)
@@ -1537,9 +1829,17 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     await groupFacts();await groupApi(1).expect(403);await groupApi(12,'?companyCode=COMP-B').expect(403);await groupApi(13,'?companyCode=COMP-A').expect(403);
     const result=(await groupApi(12).expect(200)).body;
     expect(result).toMatchObject({revenue:100,grossProfit:80,netProfit:75,cashBalance:31,receivable:7,payable:3,shareholderInput:2,
-      grossProfitStatus:'COMPLETE',grossProfitCostPendingLines:0,grossProfitCurrency:'CNY',grossProfitBasis:'ORDER_ESTIMATE',inventoryValue:621});
+      grossProfitStatus:'COMPLETE',grossProfitCostPendingLines:0,grossProfitCurrency:'CNY',grossProfitBasis:'ORDER_ESTIMATE',inventoryValue:null,inventoryCostPendingBatches:1});
     expect(result.dimensions).toEqual({companyCount:1,projectCount:0,customerCount:1});
-    const scoped=(await groupApi(14).expect(200)).body;expect(scoped.inventoryValue).toBe(600);expect(scoped.grossProfit).toBe(80);
+    await db.query("DELETE FROM sys_user_orgs WHERE user_id=14 AND org_id=(SELECT id FROM sys_organizations WHERE org_code='COMP-A')");
+    try { await groupApi(14).expect(403); }
+    finally { await db.query("INSERT INTO sys_user_orgs(user_id,org_id,data_scope_level) SELECT 14,id,'COMPANY' FROM sys_organizations WHERE org_code='COMP-A'"); }
+    const scoped=(await groupApi(14).expect(200)).body;expect(scoped.inventoryCurrency).toBe('CNY');expect(scoped.inventoryValue).toBe(600);expect(scoped.grossProfit).toBe(80);
+    // The third batch lacks a receipt. The two proven prices can be added only in the same currency.
+    await db.query(`INSERT INTO prc2_purchase_orders VALUES(2,'COMP-A','USD');
+      UPDATE prc2_order_items SET po_id=2 WHERE id=2;
+      UPDATE prc2_receipts SET po_id=2 WHERE id=2`);
+    expect((await groupApi(14).expect(200)).body).toMatchObject({inventoryValue:null,inventoryCostPendingBatches:0});
     await db.query("UPDATE inv_batches SET warehouse_code=NULL WHERE batch_no='SYNTHETIC-GROUP-COST-1'");
     expect((await groupApi(14).expect(200)).body).toMatchObject({grossProfit:null,netProfit:null,grossProfitStatus:'COST_PENDING'});
   });

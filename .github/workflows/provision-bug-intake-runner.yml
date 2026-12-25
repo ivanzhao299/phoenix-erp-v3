@@ -39,7 +39,7 @@ jobs:
           }
 
       - name: Back up RBAC and provision full-automation runner account
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           BUG_INTAKE_RUNNER_PASSWORD: ${{ secrets.BUG_INTAKE_RUNNER_PASSWORD }}
         with:

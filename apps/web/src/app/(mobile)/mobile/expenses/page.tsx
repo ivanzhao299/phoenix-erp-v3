@@ -2,11 +2,14 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { ChevronLeft, RefreshCw, Plus, Receipt, Clock, CheckCircle, XCircle, Wallet, Send } from 'lucide-react';
+import { ChevronLeft, RefreshCw, Receipt, Clock, CheckCircle, XCircle, Wallet, Send } from 'lucide-react';
 import { useMobileTheme } from '@/contexts/MobileThemeContext';
 import { useMobilePermission } from '@/hooks/useMobilePermission';
 import { useLanguage } from '@/contexts/LanguageContext';
-import { getMobileToken, authHeader } from '@/lib/mobile-auth-token';
+import { usePermission } from '@/hooks/usePermission';
+import { expenseFetch, FinanceUpgrade } from '@/lib/finance-upgrade';
+import { linkedReimbursements } from '@/lib/expense-reimbursements';
+import { authHeader } from '@/lib/mobile-auth-token';
 import { mobileApi } from '@/lib/mobile-api';
 import { AttachmentUploader } from '@/components/design-system/forms/AttachmentUploader';
 
@@ -21,6 +24,7 @@ interface ExpenseRecord {
   status: string;
   expense_date: string | null;
   description: string | null;
+  company_code: string;
   company_name: string;
   requester_name: string | null;
   created_at: string;
@@ -35,7 +39,7 @@ interface ExpenseRecord {
 // ── Auth ──────────────────────────────────────────────────────────────────────
 
 async function apiFetch<T>(url: string, opts?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await expenseFetch(url, {
     ...opts,
     headers: {
       'Content-Type': 'application/json',
@@ -110,6 +114,7 @@ export default function MobileExpensesPage() {
     isDark
   } = useMobileTheme();
   const { t } = useLanguage();
+  const { canView: canReadReimbursements } = usePermission('MENU_FIN2_REIMBURSE');
   const { allowed, loading: permLoading } = useMobilePermission('expenses');  // F10 加固：页面级门禁
   // 费用类型 / 状态标签的 i18n 映射（在组件内按 t 翻译，键复用 mob.biz.*）
   const expenseTypeI18n: Record<string, string> = {
@@ -147,6 +152,7 @@ export default function MobileExpensesPage() {
     attachmentUrls: [] as string[]
   });
   const [saving, setSaving] = useState(false);
+  const [edited, setEdited] = useState(false);
   const [saveErr, setSaveErr] = useState('');
 
   // G101：费用类型走字典 FIN_EXPENSE_TYPE（兜底 EXPENSE_TYPES，零回归）
@@ -189,35 +195,54 @@ export default function MobileExpensesPage() {
 
   // ── 数据加载 ──────────────────────────────────────────────────────────────
 
-  const loadList = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const res = await apiFetch<{
-        data: ExpenseRecord[];
-      }>('/api/v2/finance/expenses?pageSize=50');
-      setRecords(res.data);
-    } catch {
-      setError(t('mob.biz.load_failed', '加载失败'));
-    } finally {
-      setLoading(false);
-    }
+  const loadList = useCallback((signal?: AbortSignal) => {
+    return apiFetch<{ data: ExpenseRecord[] }>('/api/v2/finance/expenses?pageSize=50', { signal })
+      .then(res => {
+        if (signal?.aborted) return;
+        setError('');
+        setRecords(res.data);
+      })
+      .catch(() => {
+        if (!signal?.aborted) setError(t('mob.biz.load_failed', '加载失败'));
+      })
+      .finally(() => {
+        if (!signal?.aborted) setLoading(false);
+      });
   }, [t]);
   useEffect(() => {
-    void loadList();
+    const controller = new AbortController();
+    void loadList(controller.signal);
+    return () => controller.abort();
   }, [loadList]);
-  const loadDetail = useCallback(async (id: number) => {
-    setDetailLoading(true);
-    try {
-      const d = await apiFetch<ExpenseRecord>(`/api/v2/finance/expenses/${id}`);
-      setDetail(d);
-    } finally {
-      setDetailLoading(false);
-    }
-  }, []);
+  const [detailRefresh, setDetailRefresh] = useState(0);
   useEffect(() => {
-    if (selectedId) void loadDetail(selectedId);else setDetail(null);
-  }, [selectedId, loadDetail]);
+    if (selectedId === null) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function loadDetail() {
+      setDetailLoading(true);
+      setError('');
+      try {
+        const d = await apiFetch<ExpenseRecord>(`/api/v2/finance/expenses/${selectedId}`, { signal });
+        const reimbursements = await linkedReimbursements<NonNullable<ExpenseRecord['reimbursements']>[number]>(
+          apiFetch, d, canReadReimbursements, signal,
+        ).catch(() => {
+          if (!signal.aborted) setError(t('fin2.expenses.reimb_load_failed', '关联报销暂不可用'));
+          return [];
+        });
+        if (!signal.aborted) setDetail({ ...d, reimbursements });
+      } catch {
+        if (!signal.aborted) {
+          setDetail(null);
+          setError(t('mob.biz.load_failed', '加载失败'));
+        }
+      } finally {
+        if (!signal.aborted) setDetailLoading(false);
+      }
+    }
+    void loadDetail();
+    return () => controller.abort();
+  }, [selectedId, detailRefresh, canReadReimbursements, t]);
 
   // ── 提交审批 ──────────────────────────────────────────────────────────────
 
@@ -227,7 +252,8 @@ export default function MobileExpensesPage() {
         method: 'POST',
         body: '{}'
       });
-      void loadDetail(id);
+      setDetailRefresh(v => v + 1);
+      setLoading(true);
       void loadList();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : t('mob.biz.submit_failed', '提交失败'));
@@ -265,7 +291,9 @@ export default function MobileExpensesPage() {
         description: '',
         attachmentUrls: []
       });
+      setEdited(false);
       setTab('list');
+      setLoading(true);
       void loadList();
     } catch (e: unknown) {
       setSaveErr(e instanceof Error ? e.message : t('mob.biz.create_failed', '创建失败'));
@@ -336,6 +364,8 @@ export default function MobileExpensesPage() {
         }}>{t('mob.biz.expense_detail', '费用申请详情')}</span>
         </div>
 
+        <FinanceUpgrade busy />
+        {error && <div role="alert">{error}</div>}
         {detailLoading ? <div style={{
         textAlign: 'center',
         color: sub,
@@ -435,7 +465,7 @@ export default function MobileExpensesPage() {
               </button>}
 
             {/* 关联报销 */}
-            {detail.reimbursements && detail.reimbursements.length > 0 && <div style={{
+            {canReadReimbursements && detail.reimbursements && detail.reimbursements.length > 0 && <div style={{
           background: card,
           borderRadius: 14,
           padding: 16
@@ -478,11 +508,12 @@ export default function MobileExpensesPage() {
 
   // ── 主视图 ───────────────────────────────────────────────────────────────
 
-  return <div style={{
+  return <div onChangeCapture={() => { if (tab === 'create') setEdited(true); }} style={{
     background: bg,
     minHeight: '100vh',
     padding: '16px 16px 32px'
   }}>
+      <FinanceUpgrade busy={saving || tab === 'create' || edited || form.attachmentUrls.length > 0} />
       {/* 顶部 */}
       <div style={{
       display: 'flex',
@@ -509,7 +540,7 @@ export default function MobileExpensesPage() {
           color: text
         }}>{t('mob.biz.expense_request', '费用申请')}</span>
         </div>
-        <button onClick={() => void loadList()} disabled={loading} style={{
+        <button onClick={() => { setLoading(true); void loadList(); }} disabled={loading} style={{
         background: 'none',
         border: 'none',
         cursor: 'pointer',
@@ -572,7 +603,7 @@ export default function MobileExpensesPage() {
         }}>{t('mob.biz.tap_new_to_create', '点击"新建"发起申请')}</div>
             </div> : records.map(item => {
         const cfg = STATUS_CFG[item.status] ?? STATUS_CFG.DRAFT;
-        return <div key={item.id} onClick={() => setSelectedId(item.id)} style={{
+        return <div key={item.id} onClick={() => { setDetail(null); setDetailLoading(true); setSelectedId(item.id); }} style={{
           background: card,
           borderRadius: 14,
           padding: 16,

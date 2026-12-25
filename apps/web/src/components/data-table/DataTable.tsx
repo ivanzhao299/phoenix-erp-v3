@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Pencil, Trash2, Plus, RefreshCw } from "lucide-react";
 import { crudApi } from "@/lib/api-client";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -27,6 +27,8 @@ export interface DataTableProps<T = Record<string, unknown>> {
   rowKey?: string;
   pageSize?: number;
   emptyText?: string;
+  /** An unavailable ledger must never look like a verified zero balance. */
+  strictRead?: boolean;
   showActions?: boolean;
   newLabel?: string;
   refreshKey?: number;
@@ -36,7 +38,13 @@ export interface DataTableProps<T = Record<string, unknown>> {
 }
 
 // ── DataTable ────────────────────────────────────────────────
-export function DataTable<T = Record<string, unknown>>({
+export function DataTable<T = Record<string, unknown>>(props: DataTableProps<T>) {
+  // A different filter is a different result set. Start at page one without requesting the old offset first.
+  const key = JSON.stringify([props.table, props.params ?? {}]);
+  return <DataTableRows key={key} {...props} />;
+}
+
+function DataTableRows<T>({
   table,
   columns,
   params = {},
@@ -47,6 +55,7 @@ export function DataTable<T = Record<string, unknown>>({
   rowKey = "id",
   pageSize = 20,
   emptyText: _emptyText,
+  strictRead = false,
   showActions = false,
   newLabel: _newLabel,
   refreshKey = 0,
@@ -58,14 +67,12 @@ export function DataTable<T = Record<string, unknown>>({
   const [data, setData]       = useState<T[]>([]);
   const [total, setTotal]     = useState(0);
   const [page, setPage]       = useState(1);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError]     = useState<string | null>(null);
 
-  // ✅ 关键修复：用 useRef 稳定 params，避免每次渲染时 JSON.stringify 产生新字符串引用
-  // JSON.stringify 在 deps 数组中每次都是新字符串 → useCallback 永远重新创建 → 无限请求
-  const paramsKey = useMemo(() => JSON.stringify(params), [params]); // eslint-disable-line react-hooks/exhaustive-deps
   const paramsRef = useRef(params);
-  useEffect(() => { paramsRef.current = params; }, [params]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [refresh, requestRefresh] = useState(0);
+  const loadFailure = t('ui.加载失败', '加载失败');
 
   const load = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
@@ -84,29 +91,28 @@ export function DataTable<T = Record<string, unknown>>({
         setData(res.data ?? []);
         setTotal(res.total ?? 0);
       }
-    } catch (e: any) {
-      if (signal.aborted || e?.name === 'AbortError') return; // cancelled — ignore
-      const msg = e instanceof Error ? e.message : t('ui.加载失败', '加载失败');
+    } catch (e: unknown) {
+      if (signal.aborted || (e instanceof Error && e.name === 'AbortError')) return; // cancelled — ignore
+      const msg = e instanceof Error ? e.message : loadFailure;
       const isEmptyState = msg.includes("does not exist") ||
         msg.includes("relation") || msg.includes("404") ||
         msg.includes("403") || msg.includes("not found");
-      if (isEmptyState) { setData([]); setTotal(0); }
+      if (isEmptyState && !strictRead) { setData([]); setTotal(0); }
       else setError(msg);
     } finally {
       if (!signal.aborted) setLoading(false);
     }
-  }, [table, page, pageSize, refreshKey, paramsKey]); // ✅ paramsKey 只在 params 真正变化时才变
+  }, [table, page, pageSize, strictRead, loadFailure]);
 
   // AbortController cancels in-flight request on cleanup — prevents React Strict Mode
   // from firing two simultaneous requests to the server (cleanup aborts the first).
   useEffect(() => {
     const ctrl = new AbortController();
-    load(ctrl.signal);
+    queueMicrotask(() => {
+      if (!ctrl.signal.aborted) void load(ctrl.signal);
+    });
     return () => ctrl.abort();
-  }, [load]);
-
-  // ✅ 重置页码：只在 table 或 paramsKey 变化时触发，避免每次渲染都触发
-  useEffect(() => { setPage(1); }, [table, paramsKey]);
+  }, [load, refresh, refreshKey]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
@@ -146,9 +152,9 @@ type="button"                 className={styles.deleteBtn}
     <div className={styles.wrap}>
       {/* Toolbar */}
       <div className={styles.toolbar}>
-        <span className={styles.totalInfo}>{t('ui.共', '共')} <b>{total}</b> {t('ui.条记录', '条记录')}</span>
+        <span className={styles.totalInfo}>{t('ui.共', '共')} <b>{strictRead && (loading || error) ? '—' : total}</b> {t('ui.条记录', '条记录')}</span>
         <div className={styles.toolbarRight}>
-          <button type="button" className={styles.refreshBtn} onClick={() => { const ctrl = new AbortController(); load(ctrl.signal); }} title={t('common.refresh', '刷新')}>
+          <button type="button" className={styles.refreshBtn} onClick={() => requestRefresh(n => n + 1)} title={t('common.refresh', '刷新')}>
             <RefreshCw size={14} />
           </button>
           {/* G20-1: 仅当 showNewInToolbar=true 才渲染 toolbar 新建按钮，

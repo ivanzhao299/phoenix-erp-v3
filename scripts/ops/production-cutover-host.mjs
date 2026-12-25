@@ -25,6 +25,7 @@ const secure=name=>secureJson(path.join(directory,name));
 export function validateSiteAuthority(a,binding,record,operation){
   if(a?.schema!=='phoenix.production-cutover-site-authority/1'||binding.purpose!==CUTOVER_PURPOSE)fail('SITE_AUTHORITY');
   assertSameBinding(a.binding,binding);
+  if(a.admissionHouse!==undefined && (typeof a.admissionHouse!=='string'||!/^[A-Za-z0-9_.-]{1,64}$/.test(a.admissionHouse)))fail('ADMISSION_HOUSE');
   if(a.fenceGeneration!==record.generation||!num(a.fenceGeneration)||!num(a.environmentGeneration)
     ||typeof a.environmentId!=='string'||!/^[A-Za-z0-9_.-]{1,128}$/.test(a.environmentId)
     ||!digits(a.operatorId)||!name(a.database)||!name(a.executorRole)||!digits(a.clusterIdentifier)
@@ -113,6 +114,17 @@ export function workerArgs(a){
     '--entrypoint','/usr/local/bin/node',a.bundle.imageId,'/app/dist/scripts/production-cutover-worker.js','--host-stdio'];
 }
 
+// The house belongs to the independently approved site authority. Its digest
+// is checked again against the original permit inside the transaction.
+export function workerFrame(operation,a,permit){
+  const frame={operation,permit,database:a.database,role:a.executorRole};
+  if(operation==='execute' && a.admissionHouse!==undefined){
+    if(permit.authoritySha256!==canonicalDigest(a))fail('ADMISSION_AUTHORITY_CHANGED');
+    return {...frame,operation:'admit',house:a.admissionHouse};
+  }
+  return frame;
+}
+
 export async function runCutoverWorker({operation,a,permit,control,check,onBackend=()=>{},launch=spawn}){
   let child,deadline;
   try{
@@ -126,7 +138,7 @@ export async function runCutoverWorker({operation,a,permit,control,check,onBacke
       const v=JSON.parse(value);if(v.step!==step)fail('CONTROL_PROTOCOL');return v;
     };
     const send=v=>child.stdin.write(JSON.stringify(v)+'\n');
-    send({operation,permit,database:a.database,role:a.executorRole});
+    send(workerFrame(operation,a,permit));
     const {backend}=await frame('BACKEND');
     if(!num(backend.pid)||![backend.start_micros,backend.server_micros,backend.database_oid].every(digits))fail('BACKEND_IDENTITY');
     const verifyBackend=async()=>{

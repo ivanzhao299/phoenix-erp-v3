@@ -9,7 +9,7 @@ import { AuthGuard } from '@nestjs/passport';
 import { MenuGuard, RequireAnyMenu, RequireMenu } from '../../../common/guards/menu.guard';
 import { DataScopeGuard } from '../../org/guards/data-scope.guard';
 import { ProductionInboundDocumentsService } from '../services/production-inbound-documents.service';
-import { CreateProductionInboundDto, EditProductionInboundDto, PostProductionInboundDto,
+import { StartCustodyDto, AcceptCustodyDto, ReturnCustodyDto, CloseCustodyDto, CreateProductionInboundDto, EditProductionInboundDto, PostProductionInboundDto,
   ProductionDocumentIdDto, ProductionDocumentVersionDto, ReadyProductionInboundDto,
   CreateProductionReversalDto, ReissueProductionDocumentDto, ApproveProductionReversalDto, RecordProductionFinancialClearanceDto,
   CreatePhysicalHandoverDto, ConfirmPhysicalHandoverDto, CancelPhysicalHandoverDto, ProductionPostingPeriodDto } from '../dto/production-inbound-document.dto';
@@ -69,6 +69,28 @@ export class ProductionInboundDocumentsController {
   @UseGuards(new StrictBodyGuard(ConfirmPhysicalHandoverDto))
   confirmHandover(@Param() p:ProductionDocumentIdDto,@Body() body:ConfirmPhysicalHandoverDto) {
     return this.documents.confirmPhysicalHandover(p.id,body.version,body.contentHash);
+  }
+  @Get('handovers/:id/custody') @RequireMenu('MENU_PROD_INBOUND','V')
+  custody(@Param() p:ProductionDocumentIdDto) { return this.documents.custody(p.id); }
+  @Post('handovers/:id/custody/start') @RequireMenu('MENU_PROD_INBOUND','E')
+  @UseGuards(new StrictBodyGuard(StartCustodyDto))
+  startCustody(@Param() p:ProductionDocumentIdDto,@Body() body:StartCustodyDto) {
+    return this.documents.custody(p.id,{...body,stage:'STARTED'});
+  }
+  @Post('handovers/:id/custody/accept') @RequireMenu('MENU_PROD_INBOUND','C')
+  @UseGuards(new StrictBodyGuard(AcceptCustodyDto))
+  acceptCustody(@Param() p:ProductionDocumentIdDto,@Body() body:AcceptCustodyDto) {
+    return this.documents.custody(p.id,{...body,stage:'ACCEPTED'});
+  }
+  @Post('handovers/:id/custody/return') @RequireMenu('MENU_PROD_INBOUND','E')
+  @UseGuards(new StrictBodyGuard(ReturnCustodyDto))
+  returnCustody(@Param() p:ProductionDocumentIdDto,@Body() body:ReturnCustodyDto) {
+    return this.documents.custody(p.id,{...body,stage:'RETURNED'});
+  }
+  @Post('handovers/:id/custody/close') @RequireMenu('MENU_PROD_INBOUND','A')
+  @UseGuards(new StrictBodyGuard(CloseCustodyDto))
+  closeCustody(@Param() p:ProductionDocumentIdDto,@Body() body:CloseCustodyDto) {
+    return this.documents.custody(p.id,{...body,stage:'CLOSED'});
   }
   @Post('handovers/:id/cancel') @RequireMenu('MENU_PROD_INBOUND','V')
   @UseGuards(new StrictBodyGuard(CancelPhysicalHandoverDto))

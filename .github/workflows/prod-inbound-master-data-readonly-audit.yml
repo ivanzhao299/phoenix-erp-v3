@@ -8,13 +8,17 @@ on:
         required: false
         default: ''
 
+permissions:
+  contents: read
+
 jobs:
   audit:
+    timeout-minutes: 60
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: inputs.confirm_minimal_write == 'WRITE_GRADE1_X1'
         with:
           node-version: '20'
@@ -46,7 +50,7 @@ jobs:
           console.log(JSON.stringify(body));
           NODE
       - name: Readonly production master-data audit
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
         with:

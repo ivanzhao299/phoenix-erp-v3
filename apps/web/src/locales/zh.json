@@ -8005,6 +8005,7 @@
   "dict.WMS_STATUS": "库存状态",
   "dict.WMS_ZONE_TYPE": "库区类型",
   "layout.go_to_profile": "前往个人中心",
+  "layout.access_denied_redirected": "当前账号无权访问原页面，已返回可用菜单。",
   "layout.switch_to_dark": "切换到深色模式",
   "layout.switch_to_light": "切换到浅色模式",
   "md.centerSubtitle.": "主数据中心副标题",

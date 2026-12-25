@@ -17,7 +17,7 @@ test('production identity diagnostic remains manual and read-only', () => {
   assert.match(workflow, /permissions:\s*\n\s+contents:\s+read/);
   assert.match(workflow, /environment:\s+production-readonly/);
   assert.match(workflow, /RUN_PRODUCTION_IDENTITY_DIAGNOSTIC/);
-  assert.match(workflow, /appleboy\/ssh-action@v1/);
+  assert.match(workflow, /appleboy\/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2/);
   assert.match(workflow, /DIAG_STAGE=SSH_CONNECTED/);
   assert.match(workflow, /DIAG_RESULT=PASS/);
 

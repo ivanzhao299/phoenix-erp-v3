@@ -11,6 +11,7 @@
  * 注意: Edge Runtime 不支持 Node.js API，只用标准 Web API
  */
 
+import { firstSite, retiredFirstSitePath } from './lib/first-site';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
@@ -96,6 +97,10 @@ function isMobileDevice(request: NextRequest): boolean {
 
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  if (firstSite && pathname === '/dashboard') return NextResponse.redirect(new URL('/home', request.url));
+  if (retiredFirstSitePath(pathname) || (!firstSite && pathname === '/breeding/production-admissions')) {
+    return new NextResponse('该入口未开放', { status: 403 });
+  }
   const originalTarget = `${pathname}${request.nextUrl.search}`;
 
   // 1. 移动端分流（必须在 isPublic 之前，否则 /login 会被提前放行）
@@ -112,7 +117,7 @@ export function middleware(request: NextRequest) {
       const p = parseJwtPayload(token);
       const roles: string[] = p && Array.isArray(p.roles) ? p.roles : (p?.role ? [p.role] : []);
       const isAdmin = roles.includes('ROLE_ADMIN') || roles.includes('ROLE_SYSOPS');
-      dest = isAdmin ? '/dashboard' : '/home';
+      dest = isAdmin && !firstSite ? '/dashboard' : '/home';
     }
     return NextResponse.redirect(new URL(dest, request.url));
   }

@@ -1,3 +1,4 @@
+import { ADMISSIONS } from './first-site.guard';
 import { financeReviewEditors } from './production-finance-review';
 import { StrictBodyGuard } from '../../common/guards/strict-body.guard';
 import { Body, Controller, Get, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
@@ -8,10 +9,8 @@ import { ProductionCutoverService } from './production-cutover.service';
 import { CutoverStateDto, CutoverStateReceiptParams, CreateCutoverDto, EditCutoverDto, CutoverBoundaryDto, CutoverIdDto, CutoverSignDto, CutoverVersionDto, CutoverFreezeDto } from './production-cutover.dto';
 
 const readers=[{menu:'MENU_PROD_INBOUND',perm:'V' as const},{menu:'MENU_PROD_INBOUND',perm:'A' as const},{menu:'MENU_FIN2_AR_LEDGER',perm:'E' as const}];
-@Controller('api/v2/inventory/production-cutovers')
-@UseGuards(AuthGuard('jwt'),MenuGuard,DataScopeGuard)
-export class ProductionCutoverController {
-  constructor(private readonly cutovers:ProductionCutoverService){}
+abstract class InventoryApprovalActions {
+  constructor(protected readonly cutovers:ProductionCutoverService){}
   @Post('inspect') @RequireAnyMenu(readers)
   @UseGuards(new StrictBodyGuard(CutoverBoundaryDto))
   inspect(@Body() body:CutoverBoundaryDto){return this.cutovers.inspect(body);}
@@ -53,10 +52,27 @@ export class ProductionCutoverController {
   stateBoundary(@Param() p:CutoverIdDto,@Query('houseCode') house?:string){return this.cutovers.statePreview(p.id,house);}
   @Get(':id/state-receipts/:intentKey') @RequireAnyMenu(readers)
   stateReceipt(@Param() p:CutoverStateReceiptParams){return this.cutovers.stateReceipt(p.id,p.intentKey);}
-  @Post(':id/state') @RequireMenu('MENU_PROD_INBOUND','A')
-  @UseGuards(new StrictBodyGuard(CutoverStateDto))
-  changeState(@Param() p:CutoverIdDto,@Body() body:CutoverStateDto){return this.cutovers.changeState(p.id,body);}
   @Post(':id/cancel') @RequireMenu('MENU_PROD_INBOUND','E')
   @UseGuards(new StrictBodyGuard(CutoverVersionDto))
   cancel(@Param() p:CutoverIdDto,@Body() body:CutoverVersionDto){return this.cutovers.cancel(p.id,body.version);}
+}
+
+@Controller('api/v2/inventory/production-cutovers')
+@UseGuards(AuthGuard('jwt'),MenuGuard,DataScopeGuard)
+export class ProductionCutoverController extends InventoryApprovalActions {
+  constructor(service:ProductionCutoverService) { super(service); }
+
+  @Post(':id/state') @RequireMenu('MENU_PROD_INBOUND','A')
+  @UseGuards(new StrictBodyGuard(CutoverStateDto))
+  changeState(@Param() p:CutoverIdDto,@Body() body:CutoverStateDto){return this.cutovers.changeState(p.id,body);}
+}
+
+@Controller(ADMISSIONS)
+@UseGuards(AuthGuard('jwt'),MenuGuard,DataScopeGuard)
+export class ProductionAdmissionController extends InventoryApprovalActions {
+  constructor(service:ProductionCutoverService) { super(service); }
+
+  @Post(':id/state') @RequireMenu('MENU_PROD_INBOUND','A')
+  @UseGuards(new StrictBodyGuard(CutoverStateDto))
+  changeState(@Param() p:CutoverIdDto,@Body() body:CutoverStateDto){return this.cutovers.changePilotHouseState(p.id,body);}
 }

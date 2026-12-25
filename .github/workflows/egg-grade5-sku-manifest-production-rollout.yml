@@ -13,15 +13,19 @@ on:
 defaults:
   run:
     shell: bash
+permissions:
+  contents: read
+
 jobs:
   preflight:
+    timeout-minutes: 60
     if: inputs.phase == 'preflight'
     environment: production-readonly
     runs-on: ubuntu-latest
     env:
       PRODUCTION_BUSINESS_WRITES: '0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: node scripts/ops/egg-grade5-manifest.mjs "${{ inputs.manifest_path }}" | tee manifest-hash.json
       - run: test "$(node -e "console.log(require('./manifest-hash.json').sha256)")" = "${{ inputs.manifest_sha256 }}"
       - name: Require full revision
@@ -166,7 +170,7 @@ jobs:
           assert p['status'] == ('PASS' if p['rc'] == 0 else 'FAIL')
           assert os.path.getsize('grade5-preflight.log') > 0
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: grade5-preflight-${{ github.run_id }}
@@ -188,6 +192,7 @@ jobs:
           assert all(p.get(k) == 0 for k in ('transport_rc','ssh_rc','result_rc','log_rc')), 'transport failed'
           PY
   apply:
+    timeout-minutes: 60
     # Controlled apply / production dry-run / gated rollback for the single canonical
     # EGG+GRADE_5+PKG_PACK_SPEC_3 SKU (docs/ops/egg-grade5-sku-apply-design-review-20260911.md).
     if: inputs.phase == 'apply' || inputs.phase == 'dry-run' || inputs.phase == 'rollback-soft' || inputs.phase == 'rollback-hard'
@@ -200,7 +205,7 @@ jobs:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # gate 1: recompute manifest hash from the checked-out manifest and compare with input
       - run: node scripts/ops/egg-grade5-manifest.mjs "${{ inputs.manifest_path }}" | tee manifest-hash.json
       - run: test "$(node -e "console.log(require('./manifest-hash.json').sha256)")" = "${{ inputs.manifest_sha256 }}"
@@ -371,7 +376,7 @@ jobs:
           assert p['status'] == ('PASS' if p['rc'] == 0 else 'FAIL')
           assert os.path.getsize('grade5-apply.log') > 0
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: grade5-apply-${{ github.run_id }}
@@ -395,6 +400,7 @@ jobs:
           assert all(p.get(k) == 0 for k in ('transport_rc','ssh_rc','result_rc','log_rc')), 'transport failed'
           PY
   verify:
+    timeout-minutes: 60
     if: inputs.phase == 'verify'
     environment: production-readonly
     runs-on: ubuntu-latest
@@ -407,5 +413,5 @@ jobs:
       READONLY_DB_NAME: ${{ secrets.READONLY_DB_NAME }}
       READONLY_DB_PASSWORD: ${{ secrets.READONLY_DB_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: ASSERTION_SQL_PATH=scripts/ops/readonly-audits/egg-grade5-production-snapshot.sql HTTP_ASSERTIONS_PATH= AUDIT_RUN_ID="${{ github.run_id }}" AUDIT_BUNDLE_DIR=. NODE_ENV=test bash scripts/ops/run-production-readonly-audit.sh

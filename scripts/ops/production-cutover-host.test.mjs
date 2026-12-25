@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {validateSiteAuthority,workerArgs,verifySiteEvidence} from './production-cutover-host.mjs';
+import {validateSiteAuthority,workerFrame,workerArgs,verifySiteEvidence} from './production-cutover-host.mjs';
 import {canonicalDigest} from './production-maintenance-receipts.mjs';
 
 const sha='a'.repeat(40),sum='f'.repeat(64);
@@ -39,4 +39,14 @@ test('opaque site documents or changes to source/deployment identity fail closed
 test('ordinary invocation cannot initialize a worker or activate a pilot',()=>{
   const run=spawnSync(process.execPath,['scripts/ops/production-cutover-host.mjs'],{encoding:'utf8'});
   assert.equal(run.status,2);assert.equal(run.stdout,'');assert.equal(run.stderr,'PRODUCTION_CUTOVER=HOLD\n');
+});
+
+test('signed house selects only the dedicated admission operation and cannot be swapped',()=>{
+  const a={...authority(),admissionHouse:'HOUSE-A'},record={generation:6};
+  const permit=validateSiteAuthority(a,binding,record,'execute');
+  assert.equal(workerFrame('execute',a,permit).operation,'admit');
+  assert.equal(workerFrame('execute',a,permit).house,'HOUSE-A');
+  assert.equal(workerFrame('recover',a,permit).operation,'recover');
+  assert.throws(()=>workerFrame('execute',{...a,admissionHouse:'HOUSE-B'},permit),/ADMISSION_AUTHORITY_CHANGED/);
+  assert.throws(()=>validateSiteAuthority({...a,admissionHouse:''},binding,record,'execute'),/ADMISSION_HOUSE/);
 });

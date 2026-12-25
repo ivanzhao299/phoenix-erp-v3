@@ -75,7 +75,7 @@ jobs:
     timeout-minutes: 25
     environment: production
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { fetch-depth: 0 }
       - name: Validate reviewed binding
         env:
@@ -286,7 +286,7 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Run ${{ inputs.phase }} over controlled SSH
         id: controlled_remote
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           TARGET_SHA: ${{ github.sha }}
           PHASE: ${{ inputs.phase }}
@@ -738,7 +738,7 @@ jobs:
         run: node scripts/ops/egg-source-permissions-inspection-receipt.mjs "$RUNNER_TEMP/egg-source-permissions-inspection.json"
       - name: Retain validated inspection receipt
         if: inputs.phase == 'inspect' && (inputs.audit_scope == 'egg-source-permissions-1126' || inputs.audit_scope == 'egg-source-house-1126' || inputs.audit_scope == 'egg-source-legacy-creation-1126' || inputs.audit_scope == 'inventory-1127' || inputs.audit_scope == 'egg-source-standard-1127' || inputs.audit_scope == 'egg-source-retirement-1127' || inputs.audit_scope == 'egg-source-operations-1127' || inputs.audit_scope == 'procurement-ap-1128' || inputs.audit_scope == 'packaging-shift-close-1128' || inputs.audit_scope == 'egg-inventory-daily-1202' || inputs.audit_scope == 'egg-test-case-1203' || inputs.audit_scope == 'feed-ledger-1202' || inputs.audit_scope == 'flock-ar-fx-1205' || inputs.audit_scope == 'dongpeng-1207' || inputs.audit_scope == 'flock-ar-company-1208' || inputs.audit_scope == 'flock-ar-manual-fx-1209')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ inputs.audit_scope == 'flock-ar-manual-fx-1209' && 'flock-ar-manual-fx-inspection' || inputs.audit_scope == 'flock-ar-company-1208' && 'flock-ar-company-inspection' || inputs.audit_scope == 'dongpeng-1207' && 'dongpeng-1207-inspection' || inputs.audit_scope == 'flock-ar-fx-1205' && 'flock-ar-fx-inspection' || inputs.audit_scope == 'feed-ledger-1202' && 'feed-ledger-inspection' || inputs.audit_scope == 'egg-inventory-daily-1202' && 'egg-inventory-daily-inspection' || inputs.audit_scope == 'egg-test-case-1203' && 'egg-test-case-inspection' || inputs.audit_scope == 'packaging-shift-close-1128' && 'packaging-shift-close-inspection' || inputs.audit_scope == 'procurement-ap-1128' && 'procurement-ap-inspection' || inputs.audit_scope == 'egg-source-operations-1127' && 'egg-source-operations-inspection' || inputs.audit_scope == 'egg-source-retirement-1127' && 'egg-source-retirement-inspection' || inputs.audit_scope == 'egg-source-standard-1127' && 'egg-source-standard-inspection' || inputs.audit_scope == 'inventory-1127' && 'inventory-schema-inspection' || inputs.audit_scope == 'egg-source-legacy-creation-1126' && 'egg-source-legacy-creation-inspection' || inputs.audit_scope == 'egg-source-house-1126' && 'egg-source-house-inspection' || 'egg-source-permissions-inspection' }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/egg-source-permissions-inspection.json

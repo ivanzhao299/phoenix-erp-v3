@@ -6,6 +6,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ClsModule } from 'nestjs-cls';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
+import { FirstSiteGuard } from './modules/wms/first-site.guard';
 import { APP_GUARD, APP_INTERCEPTOR, APP_FILTER } from '@nestjs/core';
 import { MenuGuard } from './common/guards/menu.guard';
 import { StoreCodeInterceptor } from './common/interceptors/store-code.interceptor';
@@ -103,6 +104,7 @@ import { BugIntakeModule } from './modules/bug-intake/bug-intake.module';
       username: process.env.DB_USER || 'mac',
       password: process.env.DB_PASSWORD || '',
       database: process.env.DB_NAME || 'phoenix_erp',
+      applicationName: 'phoenix-erp-api',
       autoLoadEntities: true,
       synchronize: false, // schema belongs to the separately controlled migration track
       migrationsRun: false,
@@ -158,6 +160,7 @@ import { BugIntakeModule } from './modules/bug-intake/bug-intake.module';
   ],
   controllers: [DebugController, HealthController],
   providers: [
+    { provide: APP_GUARD, useClass: FirstSiteGuard },
     // Admission must wrap all downstream interceptors and their audit children.
     { provide: APP_INTERCEPTOR, useClass: BackgroundHttpInterceptor },
     ApiBootstrapSchemaCheck,

@@ -8038,6 +8038,7 @@
   "label_print.reprint.unclear": "Print Unclear",
   "label_print.reprint.wrong_info": "Wrong Info, Reprint",
   "layout.go_to_profile": "Go to Profile",
+  "layout.access_denied_redirected": "Your account cannot access that page. You have been returned to an available menu.",
   "layout.switch_to_dark": "Switch to Dark Mode",
   "layout.switch_to_light": "Switch to Light Mode",
   "md.centerSubtitle.": "Master Data Center Subtitle",

@@ -68,3 +68,7 @@ docs/ops/runs/bug-intake-inbox/
 # Playwright E2E artifacts (local runtime output)
 apps/web/test-results/
 apps/web/playwright-report/
+
+# R0 static export and generated Next type references
+apps/web/r0/out/
+apps/web/r0/next-env.d.ts

@@ -1,4 +1,5 @@
 "use client";
+import { firstSite, retiredFirstSitePath } from '@/lib/first-site';
 import { EGG_SOURCE_MENU } from '@/lib/egg-source-permissions';
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
@@ -12,9 +13,9 @@ import {
   AlertTriangle, Tag, Layers, PackagePlus, PackageMinus,
   ListChecks, Search, FileText, FilePlus, CreditCard,
   Shield, Activity, BookOpen, Star, Receipt, MapPin,
-  Megaphone, Database, ChevronDown, ChevronRight, type LucideIcon,
+  Database, ChevronDown, ChevronRight, type LucideIcon,
   Warehouse, MapPinned, Car, UserCheck, FileWarning,
-  ClipboardCheck, PackageCheck, BarChart, PieChart,
+  ClipboardCheck, PackageCheck, PieChart,
   Wheat, ScrollText, FlaskConical, ArrowLeftRight, DollarSign,
   History, RefreshCw, TrendingDown, Banknote, Building, ShoppingBag,
   BarChart3, Minus, Network, Smartphone, ToggleRight, Zap,
@@ -103,7 +104,7 @@ export const MENU: MenuItem[] = [
     // 日产蛋入库（库存来源模式 P1A：临时生产入库模式下直接形成销售库存）
     { id: "prod-inbound",   path: "/breeding/daily-inbound",  Icon: PackagePlus,    label: "日产蛋入库",   perm: "MENU_PROD_INBOUND" },
     { id: "production-finance-review", path: "/breeding/production-finance-review", Icon: ClipboardList, label: "生产财务核签", perm: "MENU_PROD_FIN_REVIEW", altPermissions: [{ menu: "MENU_PROD_FIN_REVIEW", perm: "E" }, { menu: "MENU_FIN2_AR_LEDGER", perm: "E" }] },
-    { id: "production-cutovers", path: "/breeding/production-cutovers", Icon: PackagePlus, label: "正式库存切换盘点", perm: "MENU_PROD_INBOUND", altPermissions: [{ menu: "MENU_PROD_INBOUND", perm: "A" }, { menu: "MENU_FIN2_AR_LEDGER", perm: "E" }] },
+    { id: firstSite ? "production-admissions" : "production-cutovers", path: firstSite ? "/breeding/production-admissions" : "/breeding/production-cutovers", Icon: PackagePlus, label: firstSite ? "交库开通与扩品目" : "正式库存切换盘点", perm: "MENU_PROD_INBOUND", altPermissions: [{ menu: "MENU_PROD_INBOUND", perm: "A" }, { menu: "MENU_FIN2_AR_LEDGER", perm: "E" }] },
     { id: "production-installments", path: "/breeding/production-inbound", Icon: PackagePlus, label: "正式分次生产入库", perm: "MENU_PROD_INBOUND" },
     { id: "prod-source-history", path: "/breeding/egg-source-history", Icon: ScrollText, label: "历史蛋品来源核认", perm: "MENU_PROD_INBOUND" },
     { id: "prod-inbound-ledger", path: "/breeding/daily-inbound-ledger", Icon: ScrollText, label: "日产蛋入库台账", perm: "MENU_PROD_INBOUND" },
@@ -127,6 +128,7 @@ export const MENU: MenuItem[] = [
   // 3. 库存管理 — 仓储库存 + 批次库存 + 临期库存 + 损耗管理
   { id: "inventory", Icon: Warehouse, label: "库存管理", perm: "MENU_WMS_VIEW", children: [
     { id: "wh-dash",     path: "/warehouse",              Icon: LayoutDashboard, label: "库存总览",   perm: "MENU_WMS_VIEW"  },
+    // One visible route. Sales write permissions are checked separately by the page and API.
     { id: "inv-batch",   path: "/sales2/inventory",       Icon: Layers,          label: "成品批次",   perm: "MENU_INV_BATCH" },
     { id: "inv-srcmode", path: "/warehouse/source-mode",  Icon: Settings,        label: "库存来源模式", perm: "MENU_INV_SOURCE_MODE" },
     { id: "wh-in",       path: "/warehouse/inbound",      Icon: PackagePlus,     label: "入库管理",   perm: "MENU_WMS_INOUT" },
@@ -178,7 +180,6 @@ export const MENU: MenuItem[] = [
     { id: "s2-store-inv",   path: "/store/inventory",    Icon: Archive,         label: "门店库存",   perm: "MENU_STORE_MGR"        },
     { id: "s2-store-rep",   path: "/store/replenish",    Icon: ShoppingBag,     label: "补货申请",   perm: "MENU_STORE_REPLENISH"  },
     { id: "s2-store-loss",  path: "/store/losses",       Icon: Minus,           label: "损耗记录",   perm: "MENU_STORE_MGR"        },
-    { id: "s2-inventory",   path: "/sales2/inventory",   Icon: Archive,         label: "鸡蛋库存",   perm: "MENU_SALES2_INVENTORY" },
     { id: "s2-reports",     path: "/sales2/reports",     Icon: BarChart2,       label: "销售分析",   perm: "MENU_SALES2_REPORT"    },
   ]},
 
@@ -319,6 +320,12 @@ export const MENU: MenuItem[] = [
 export type PermissionChecker = (menuCode?: string | null, permCode?: string) => boolean;
 
 export function canAccessMenuItem(item: MenuItem, hasPermission: PermissionChecker): boolean {
+  if (item.path && retiredFirstSitePath(item.path)) return false;
+  if (firstSite && item.id === 'production-admissions') {
+    return hasPermission('MENU_PROD_INBOUND', 'C') || hasPermission('MENU_PROD_INBOUND', 'A')
+      || hasPermission('MENU_FIN2_AR_LEDGER', 'E');
+  }
+  if (firstSite && item.path === '/home') return true;
   if (!item.perm) return true;
   const requiredPerm = item.requiredPerm ?? "V";
   if (hasPermission(item.perm, requiredPerm)) return true;
@@ -371,6 +378,7 @@ export function findMenuItemByPath(pathname: string): MenuItem | undefined {
 }
 
 export function canAccessPath(pathname: string, hasPermission: PermissionChecker): boolean {
+  if (retiredFirstSitePath(pathname)) return false;
   const item = findMenuItemByPath(pathname);
   if (!item) return true;
   return canAccessMenuItem(item, hasPermission);
@@ -584,7 +592,7 @@ export function Sidebar({ pinned, hovered, onHoverEnter, onHoverLeave }: Sidebar
       </nav>
 
       {/* Bottom */}
-      {expanded_ && (
+      {expanded_ && !firstSite && (
         <Link href="/profile" prefetch={false} className={styles.profileLink}>
           <Settings size={13} />
           <span>{t('layout.profile_link', '个人中心 / 修改密码')}</span>

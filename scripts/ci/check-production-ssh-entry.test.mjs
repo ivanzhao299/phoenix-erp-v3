@@ -36,7 +36,7 @@ test('YAML merge keys, cycles, multiple documents and custom tags fail closed wi
 const restoration=fs.readFileSync(new URL('../../.github/workflows/chanjet-readonly-restoration.yml',import.meta.url),'utf8');
 test('restoration has one approved SSH entry in its protected restore job',()=>{
   const [entry]=validateRestorationSshEntry(restoration);
-  assert.equal(entry.job,'restore');assert.equal(entry.action,'appleboy/ssh-action@v1');
+  assert.equal(entry.job,'restore');assert.equal(entry.action,'appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2');
 });
 for(const [kind,mutate] of [
   ['host secret regression',s=>s.replace("host: '47.236.122.224'",'host: ${{ secrets.DEPLOY_HOST }}')],
@@ -44,7 +44,7 @@ for(const [kind,mutate] of [
   ['missing fingerprint',s=>s.replace("          fingerprint: '"+APPROVED_PRODUCTION_SSH.fingerprint+"'\n",'')],
   ['wrong fingerprint',s=>s.replace(APPROVED_PRODUCTION_SSH.fingerprint,'SHA256:UNAPPROVED')],
   ['proxy key alone',s=>s.replace('          port: 22','          port: 22\n          proxy_key: ${{ secrets.DEPLOY_PROXY_SSH_KEY }}')],
-  ['different action',s=>s.replace('appleboy/ssh-action@v1','appleboy/scp-action@v1')],
+  ['different action',s=>s.replace('appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2','appleboy/scp-action@v1')],
   ['different job',s=>s.replace('  restore:\n','  unprotected:\n')],
   ['aliased second job',s=>s.replace('  restore:\n','  restore: &copy\n')+'\n  duplicate: *copy\n'],
   ['duplicate host',s=>s.replace("          host: '47.236.122.224'","          host: '47.236.122.224'\n          host: '192.0.2.1'")],

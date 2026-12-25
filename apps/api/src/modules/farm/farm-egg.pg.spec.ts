@@ -58,6 +58,13 @@ describePg('Issue 400 isolated PostgreSQL HTTP inventory chain', () => {
     if (Math.floor(Number(version.server_version_num) / 10000) !== 18) throw new Error('PostgreSQL 18 fixture required');
     await ds.query('CREATE SCHEMA IF NOT EXISTS issue400');
     await ds.query(`
+      -- The existing TEMP writer also checks original packaging facts before claiming the day.
+      CREATE TABLE IF NOT EXISTS pkg_packing_records(code text,grading_code text,grading_codes_json jsonb);
+      CREATE TABLE IF NOT EXISTS pkg_grading_records(id bigint,code text);
+      CREATE TABLE IF NOT EXISTS pkg_grading_source_links(grading_id bigint,source_batch_id bigint);
+      CREATE TABLE IF NOT EXISTS pkg_source_batches(id bigint,house_code text);
+      CREATE TABLE IF NOT EXISTS brd_egg_day_routes(company_code text,house_code text,production_date date,entry_mode text,
+        PRIMARY KEY(company_code,house_code,production_date));
       CREATE TABLE IF NOT EXISTS product_grades (grade_code text PRIMARY KEY, grade_name text, grade_name_en text, grade_name_lo text, status text, sort_order int);
       CREATE TABLE IF NOT EXISTS product_skus (sku_code text PRIMARY KEY, product_code text, grade_code text, spec_code text, status text);
       ALTER TABLE product_skus ADD COLUMN IF NOT EXISTS variety_code text, ADD COLUMN IF NOT EXISTS effective_date date, ADD COLUMN IF NOT EXISTS expire_date date;
@@ -97,7 +104,7 @@ describePg('Issue 400 isolated PostgreSQL HTTP inventory chain', () => {
       if (!(await sourceRunner.hasTable('md_egg_source_profiles'))) await new EggSourceProfiles1794400001000().up(sourceRunner);
     } finally { await sourceRunner.release(); }
     await ds.query(`
-      TRUNCATE md_egg_source_profiles, inv_ledger, inv_batches, product_skus, product_grades, sys_organizations, brd_farms, brd_houses, wms_warehouses, wms_locations,
+      TRUNCATE brd_egg_day_routes, md_egg_source_profiles, inv_ledger, inv_batches, product_skus, product_grades, sys_organizations, brd_farms, brd_houses, wms_warehouses, wms_locations,
         mst_products,packaging_specs,brd_flocks,sys_dict,md_product_varieties,md_variety_breeds,md_sku_org_scope RESTART IDENTITY;
       INSERT INTO mst_products VALUES ('PRD-EGG-RAW','ACTIVE','枚','枚',NULL),('PRD-FEED-1','ACTIVE','kg','kg',NULL);
       INSERT INTO packaging_specs VALUES ('LOOSE','ACTIVE','枚','枚',1);

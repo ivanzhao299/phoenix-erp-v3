@@ -1,3 +1,6 @@
+import { firstSiteHouse } from '../../wms/first-site-policy';
+import type { ChangeScope } from '../services/egg-source-change.service';
+
 import { readEggSourceVerification,signEggSourceVerification } from '../services/egg-source-retirement-verification';
 import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, HttpException, InternalServerErrorException, Logger, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
@@ -13,6 +16,18 @@ import { SourceSkuBlocked } from '../services/sku-availability.service';
 import type { ChangeListQuery } from '../services/egg-source-change-read';
 import { EggSourceChangeService,sourceContractVersion,type SourceContractVersion } from '../services/egg-source-change.service';
 
+function pilotScope(scope: ChangeScope): ChangeScope {
+  const house = firstSiteHouse();
+  if (!house) return scope;
+  const narrow = (rows: readonly ChangeScope[]) => rows
+    .filter(row => !row.restrictedHouse || row.restrictedHouse === house)
+    .map(row => ({ ...row, restrictedHouse: house }));
+  return { ...scope, restrictedHouse: house,
+    viewGrants: narrow(scope.viewGrants ?? [scope]),
+    actionGrants: scope.actionGrants && narrow(scope.actionGrants),
+    houseScope: scope.houseScope && pilotScope(scope.houseScope),
+    visibilityScope: scope.visibilityScope && pilotScope(scope.visibilityScope) };
+}
 
 @Controller('api/product-master/egg-sources')
 @UseGuards(MenuGuard,DataScopeGuard)
@@ -44,7 +59,7 @@ export class EggSourceChangeController {
   }
 
   private async accessScope(req: any, action: EggSourceHouseAction = 'V', manager?: EntityManager, contract?:SourceContractVersion) {
-    return (await this.access.resolve(req.user,action,manager,contract)).scope;
+    return pilotScope((await this.access.resolve(req.user,action,manager,contract)).scope);
   }
 
   private createScope(req:any,version:unknown,manager?:EntityManager) {
@@ -54,7 +69,7 @@ export class EggSourceChangeController {
 
   private async reader(req:any,manager?:EntityManager) {
     const access=await this.access.resolve(req.user,'V',manager,undefined,undefined,false);
-    return { scope: access.scope, actor: access.actor, edit: !!access.edit.length, approve: !!access.approve.length,
+    return { scope: pilotScope(access.scope), actor: access.actor, edit: !!access.edit.length, approve: !!access.approve.length,
       editGrants:access.edit,approveGrants:access.approve,houseCreateGrants:access.houseCreate,
       houseEditGrants:access.houseEdit,houseApproveGrants:access.houseApprove,
       warehouseCodes:access.warehouseScope?.allowedWarehouseCodes,warehouseGlobal:access.warehouseScope?.isGlobal,
@@ -102,7 +117,7 @@ export class EggSourceChangeController {
   async legacyCreationResolution(@Param('key') key:string,@Query('houseCode') house:string,
     @Query('companyCode') company:string,@Req() req:any) {
     const actor=this.actor(req);
-    return {code:200,data:await this.service.legacyCreationResolution(key,house,company,actor,async (m,lock)=>(await this.access.resolve(req.user,'V',m,undefined,undefined,lock)).scope)};
+    return {code:200,data:await this.service.legacyCreationResolution(key,house,company,actor,async (m,lock)=>pilotScope((await this.access.resolve(req.user,'V',m,undefined,undefined,lock)).scope))};
   }
 
   @Get('changes/:id/action-requests/:key')

@@ -1035,7 +1035,7 @@ describe('EggInventoryService getInventoryValuation (INV-401)', () => {
       { company_code: 'COMP-A', warehouse_code: 'WH-1', item_code: 'SKU-PACK', bucket: 'COST_PENDING', qty: 30, total_cost: null, batch_count: 1 },
     ]);
     const clsGet = jest.fn((key: string) => (key === 'dataScope'
-      ? { isGlobal: false, allowedCompanyCodes: ['COMP-A'] }
+      ? { isGlobal: false, allowedCompanyCodes: ['COMP-A'], allowedWarehouseCodes: ['WH-1'] }
       : undefined));
     const service = new EggInventoryService({ query } as never, { get: clsGet } as never);
 
@@ -1047,13 +1047,15 @@ describe('EggInventoryService getInventoryValuation (INV-401)', () => {
     expect(String(sql)).toContain("'FROZEN_LIKE'");
     // INV-203 口径：排除 legacy_source 旧库存
     expect(String(sql)).toContain('b.legacy_source IS NULL');
-    expect(String(sql)).toContain('SUM(b.qty * b.unit_cost)');
+    expect(String(sql)).toContain('SUM(qty*unit_cost)');
     expect(String(sql)).toContain("COALESCE(to_jsonb(b)->>'source_type','') <> 'PACKAGING'");
     expect(String(sql)).toContain("packaging_cost_q.cost_status='CONFIRMED'");
-    expect(String(sql)).toMatch(/GROUP BY b\.company_code, b\.warehouse_code/);
+    expect(String(sql)).toMatch(/GROUP BY company_code,warehouse_code/);
     // scope 过滤与仓库过滤均走绑定参数（$1 公司数组 / $2 仓库）
     expect(params[0]).toEqual(['COMP-A']);
     expect(params[1]).toBe('WH-1');
+    expect(params[2]).toEqual(['WH-1']);
+    expect(result.summary.completeValue).toBeNull();
     // 分桶汇总
     expect(result.summary.valuable).toEqual({ qty: 100, totalCost: 250.5, batchCount: 2 });
     expect(result.summary.frozenLike).toEqual({ qty: 10, totalCost: 12, batchCount: 1 });
@@ -1067,7 +1069,7 @@ describe('EggInventoryService getInventoryValuation (INV-401)', () => {
   it('fails closed to an empty summary when a scoped user requests an out-of-scope company', async () => {
     const query = jest.fn(async () => { throw new Error('must not query'); });
     const clsGet = jest.fn((key: string) => (key === 'dataScope'
-      ? { isGlobal: false, allowedCompanyCodes: ['COMP-A'] }
+      ? { isGlobal: false, allowedCompanyCodes: ['COMP-A'], allowedWarehouseCodes: ['WH-1'] }
       : undefined));
     const service = new EggInventoryService({ query } as never, { get: clsGet } as never);
 
@@ -1079,11 +1081,13 @@ describe('EggInventoryService getInventoryValuation (INV-401)', () => {
     expect(result.summary.frozenLike).toEqual({ qty: 0, totalCost: 0, batchCount: 0 });
   });
 
-  it('queries globally without company binding when the caller is unscoped (system flows)', async () => {
+  it('queries globally only for an explicit global scope', async () => {
     const query = jest.fn(async () => []);
     const service = new EggInventoryService({ query } as never, { get: jest.fn().mockReturnValue(undefined) } as never);
 
-    await service.getInventoryValuation({});
+    expect((await service.getInventoryValuation({})).rows).toEqual([]);
+    expect(query).not.toHaveBeenCalled();
+    await new EggInventoryService({ query } as never, { get: () => ({isGlobal:true}) } as never).getInventoryValuation({});
 
     const [sql, params] = (query.mock.calls as any[][])[0];
     expect(String(sql)).toContain('($1::text[] IS NULL OR b.company_code = ANY($1))');

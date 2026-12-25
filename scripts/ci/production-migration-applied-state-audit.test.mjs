@@ -26,7 +26,7 @@ test('workflow contains production read-only and independent ledger reads', () =
 });
 
 test('runner checkout and Phase 1 membership are exact', () => {
-  assert.match(workflow, /uses: actions\/checkout@v5[\s\S]*?ref: \$\{\{ github\.sha \}\}/);
+  assert.match(workflow, /uses: actions\/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09[\s\S]*?ref: \$\{\{ github\.sha \}\}/);
   assert.doesNotMatch(runnerSection, /178960\\d\{6\}/);
   for (const timestamp of ['1789600000000', '1789600100000', '1789600200000', '1789600300000']) assert.match(runnerSection, new RegExp(timestamp));
   assert.match(runnerSection, /PHASE1_EXPECTED_COUNT/);

@@ -45,6 +45,18 @@ export class OutboundController {
     return await this.wmsService.confirmBatchStandaloneOutbound(body, req.user);
   }
 
+  @Get('standalone/:outbound_no/ownership')
+  @RequireMenu('MENU_WMS_INOUT', 'V')
+  previewOwner(@Param('outbound_no') no: string) {
+    return this.wmsService.outboundOwner(no);
+  }
+
+  @Post('standalone/:outbound_no/ownership')
+  @RequireMenu('MENU_WMS_INOUT', 'E')
+  correctOwner(@Param('outbound_no') no: string, @Body() body: any) {
+    return this.wmsService.outboundOwner(no, body ?? {});
+  }
+
   @Post('standalone/:outbound_no/confirm')
   @RequireMenu('MENU_WMS_INOUT', 'E', ['MENU_WMS_ISSUE'])
   async confirmStandalone(@Param('outbound_no') outboundNo: string, @Req() req: any) {

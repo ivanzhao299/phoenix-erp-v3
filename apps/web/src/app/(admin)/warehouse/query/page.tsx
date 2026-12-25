@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { RefreshCw, Search, Warehouse } from "lucide-react";
 import { StatusBadge } from "@/components/design-system/status/StatusBadge";
+import { firstSite } from '@/lib/first-site';
 import PageHeader from "@/components/PageHeader";
 import request, { type ApiError } from "@/lib/api-client";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -60,7 +61,7 @@ export default function StockQueryPage() {
     <div>
       <PageHeader
         title={t("ui.库存查询", "库存查询")}
-        subtitle={t("ui.按权限范围查询库存批次余量和状态", "按权限范围查询库存批次余量和状态")}
+        subtitle={firstSite ? t("firstSite.queryScope","按权限查看仓库内所有来源的批次余量。核对本舍交库时请使用正式台账的批次号。") : t("ui.按权限范围查询库存批次余量和状态", "按权限范围查询库存批次余量和状态")}
       />
       <div style={{
         display: "grid",

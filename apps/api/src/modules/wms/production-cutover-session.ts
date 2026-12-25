@@ -1,5 +1,5 @@
 import { QueryRunner } from 'typeorm';
-import { applyApprovedProductionCutover } from './production-cutover-executor';
+import { applyApprovedProductionCutover, applyProductionAdmission } from './production-cutover-executor';
 
 export interface HostPermit {
   admissionId:string; manifestId:string; manifestVersion:number; contentHash:string; snapshotSha256:string;
@@ -65,6 +65,15 @@ export async function recoverCutoverOutcome(q:QueryRunner,p:HostPermit){
 }
 
 export async function executeBoundCutover(q:QueryRunner,p:HostPermit,fence:()=>Promise<void>){
+  return runBoundAdmission(q,p,fence);
+}
+
+export function executeBoundProductionAdmission(q:QueryRunner,p:HostPermit,fence:()=>Promise<void>,house:string){
+  if (!house) throw Error('FIRST_SITE_HOUSE_REQUIRED');
+  return runBoundAdmission(q,p,fence,house);
+}
+
+async function runBoundAdmission(q:QueryRunner,p:HostPermit,fence:()=>Promise<void>,house?:string){
   if(q.isTransactionActive)throw Error('CUTOVER_IDLE_SESSION_REQUIRED');
   await fence();
   await q.startTransaction('READ COMMITTED');
@@ -72,7 +81,8 @@ export async function executeBoundCutover(q:QueryRunner,p:HostPermit,fence:()=>P
   try{
     const permit=await matchingPermit(q,p);
     if(!permit||permit.consumed_xid)throw Error('CUTOVER_ORIGINAL_UNUSED_PERMIT_REQUIRED');
-    const receipt=await applyApprovedProductionCutover(q,{admissionId:p.admissionId,admissionDigest:permit.admission_digest});
+    const request={admissionId:p.admissionId,admissionDigest:permit.admission_digest};
+    const receipt=house ? await applyProductionAdmission(q,request,house) : await applyApprovedProductionCutover(q,request);
     await fence();committing=true;
     await q.commitTransaction();
     return {status:'COMMITTED' as const,receipt};

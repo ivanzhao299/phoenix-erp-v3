@@ -113,6 +113,15 @@ export class BackgroundTaskService implements BeforeApplicationShutdown, OnModul
     try { return await this.context.run(graph, work); }
     finally { await this.finish(graph); }
   }
+  assertActiveLocalTask(): void {
+    const graph = this.context.getStore();
+    if (!graph || graph.closed || !this.graphs.has(graph) || !graph.grants.has('LOCAL') ||
+      this.poisoned || this.stopping || !this.executionHeld || !this.backend.status().connected) {
+      throw new BackgroundAdmissionDeniedError('PARTICIPANT_HOLD');
+    }
+    this.manifest.authorize(this.identity, 'LOCAL');
+  }
+
   async runScheduled<T>(name: string, kind: BackgroundTaskKind, work: () => Promise<T>): Promise<T | undefined> {
     let started = false;
     try { return await this.run(name, kind, async () => { started = true; return work(); }); }

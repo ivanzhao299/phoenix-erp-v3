@@ -51,7 +51,7 @@ test('production workflow is manually approved and retains artifacts', () => {
   assert.match(workflow, /workflow_dispatch:/);
   assert.match(workflow, /environment: production/);
   assert.match(workflow, /APPROVE-BAL-RECON-20260904B/);
-  assert.match(workflow, /upload-artifact@v4/);
+  assert.match(workflow, /upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/);
   assert.match(workflow, /EVIDENCE_B64_BEGIN/);
   assert.match(workflow, /tar -tzf/);
 });

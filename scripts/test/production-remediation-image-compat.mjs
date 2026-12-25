@@ -10,7 +10,8 @@ const docker = (...args) => execFileSync('docker', args, {encoding:'utf8', cwd:r
 const git = (...args) => execFileSync('git', args, {encoding:'utf8', cwd:root}).trim();
 const revision = docker('image','inspect',image,'--format','{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}');
 assert.equal(revision, image+' '+candidate);
-// Reviewed against main 37f67b4a8 and the cold/upgrade rehearsal. Keep this list independent of the candidate.
+// Main #709 reviewed 34 top-level migrations. Four more belong to this integration.
+// Keep the list independent of the candidate. R0 uses its own data source and cold-install gate.
 const modules = git('diff','--name-only','6bb88544275dfef591cb96c0078f73e88496433b',candidate,'--','apps/api/src/database/migrations')
   .split('\n').filter(file => /^apps\/api\/src\/database\/migrations\/\d{13}-\w+\.ts$/.test(file))
   .map(file=>file.split('/').pop().slice(0,-3));
@@ -49,6 +50,10 @@ assert.deepEqual(modules, [
   '1796731300000-FlockArCompanyFxControls',
   '1796731400000-FlockArRuntimeActivations',
   '1796821200000-FlockArManualFxRanges',
+  '1797390000000-F05ScopeResolver',
+  '1797989403782-ProductionHandoverCustody',
+  '1797991676658-ProductionCustodySplit',
+  '1798078208917-StockCostOwnership',
 ], 'expected reviewed post-20 extension set');
 const code = `
 const assert = require('node:assert/strict');

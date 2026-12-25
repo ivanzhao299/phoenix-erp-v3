@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 10
     environment: production
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Read matching error logs and reproduce validation without persistence
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}

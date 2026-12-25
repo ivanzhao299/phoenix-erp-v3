@@ -1,30 +1,37 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { firstSiteTrial } from '@/lib/first-site';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
 import { MobileThemeProvider } from '@/contexts/MobileThemeContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 
+function subscribeNetwork(change: () => void) {
+  window.addEventListener('online', change);
+  window.addEventListener('offline', change);
+  return () => {
+    window.removeEventListener('online', change);
+    window.removeEventListener('offline', change);
+  };
+}
+
 /** 全局断网提示条 — 悬浮在底部，网络恢复后 2 秒自动消失 */
 function NetworkBanner() {
   const { t } = useLanguage();
-  const [offline, setOffline] = useState(false);
+  const offline = useSyncExternalStore(subscribeNetwork, () => !navigator.onLine, () => false);
   const [showRestore, setShowRestore] = useState(false);
 
   useEffect(() => {
-    const handleOffline = () => { setOffline(true); setShowRestore(false); };
-    const handleOnline  = () => {
-      setOffline(false);
+    let timer: number | undefined;
+    const handleOnline = () => {
       setShowRestore(true);
-      setTimeout(() => setShowRestore(false), 2500);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setShowRestore(false), 2500);
     };
-    window.addEventListener('offline', handleOffline);
-    window.addEventListener('online',  handleOnline);
-    // 初始检测（页面加载时已经离线）
-    if (!navigator.onLine) setOffline(true);
+    window.addEventListener('online', handleOnline);
     return () => {
-      window.removeEventListener('offline', handleOffline);
-      window.removeEventListener('online',  handleOnline);
+      window.clearTimeout(timer);
+      window.removeEventListener('online', handleOnline);
     };
   }, []);
 
@@ -153,7 +160,7 @@ export default function MobileLayout({ children }: { children: React.ReactNode }
       <div
         style={{
           position: 'fixed',
-          inset: 0,
+          inset: firstSiteTrial ? '32px 0 0' : 0,
           overflowY: 'auto',
           overscrollBehavior: 'none',
           WebkitOverflowScrolling: 'touch',

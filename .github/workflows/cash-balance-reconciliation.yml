@@ -23,9 +23,10 @@ concurrency:
 
 jobs:
   validate:
+    timeout-minutes: 60
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - run: node --test scripts/ops/cash-balance-reconciliation-policy.test.mjs
       - run: bash scripts/ops/run-cash-balance-reconciliation.sh --validate
 
@@ -36,9 +37,9 @@ jobs:
     timeout-minutes: 20
     environment: production
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Stage reviewed bundle
-        uses: appleboy/scp-action@v1
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
@@ -52,7 +53,7 @@ jobs:
           target: /tmp/phoenix-cash-balance-reconciliation-${{ github.run_id }}/bundle
       - name: Run protected reconciliation
         id: execute
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
           RECON_RUN_ID: ${{ github.run_id }}
@@ -88,7 +89,7 @@ jobs:
           install -d -m 700 docs/ops/runs
           printf '%s\n' "$OUTPUT" | awk '/EVIDENCE_B64_BEGIN/{on=1;next}/EVIDENCE_B64_END/{on=0}on' | tr -d '\n' | base64 -d > "docs/ops/runs/cash-balance-reconciliation-${GITHUB_RUN_ID}.tgz"
           tar -tzf "docs/ops/runs/cash-balance-reconciliation-${GITHUB_RUN_ID}.tgz" >/dev/null
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: cash-balance-reconciliation-${{ github.run_id }}

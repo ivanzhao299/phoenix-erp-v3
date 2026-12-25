@@ -1,7 +1,8 @@
 import {
-  Controller, Get, Query, UseGuards,
+  Controller, Get, Header, Logger, Query, UseGuards,
 } from '@nestjs/common';
 import { MenuGuard, RequireMenu } from '../../../common/guards/menu.guard';
+import { DashboardField, DashboardScopes, FinancialReportGuard } from '../financial-report.guard';
 import { DataScopeGuard }         from '../../org/guards/data-scope.guard';
 import { DataScopeContext }        from '../../org/services/data-scope.service';
 import { ClsService }             from 'nestjs-cls';
@@ -91,6 +92,8 @@ export class FinanceV2Controller {
    * Finance V2 Dashboard 汇总：AP 统计 + 模块状态
    */
   @Get('dashboard')
+  @Header('Cache-Control', 'private, no-store')
+  @UseGuards(FinancialReportGuard)
   @RequireMenu('MENU_FIN2_DASHBOARD', 'V', [
     'MENU_FIN2_REPORT',
     'MENU_FIN2_AP',
@@ -104,21 +107,32 @@ export class FinanceV2Controller {
     'MENU_FIN2_REIMBURSE',
   ])
   async dashboard() {
-    const u = this.scopedUser;
-    // C2 修复：从 CLS DataScope 读取（DataScopeGuard 已将正确 scope 写入 CLS）
-    const scope = this.cls.get('dataScope') as DataScopeContext | undefined;
-    const companyCodes: string[] | null = (!scope || scope.isGlobal)
-      ? null
-      : scope.allowedCompanyCodes;
-
-    const [apSummary, cashSummary, todayCash, pendingTransfers, shSummary, expenseSummary] = await Promise.allSettled([
-      this.apInvoices.getSummary(),
-      this.cashAccSvc.getSummary(u),
-      this.cashTxnSvc.getTodaySummary(companyCodes),
-      this.tfrSvc.getPendingCount(companyCodes),
-      this.shContribSvc.getSummary(u),
-      this.expenseSvc.getSummary(u),
-    ]);
+    const fields = this.cls.get<DashboardScopes>('financeDashboardScopes') ?? {};
+    // Subqueries using CLS (notably AP) must see only their own scope, even in parallel.
+    const read = async <T>(key: DashboardField, query: (codes: string[] | null) => Promise<T>) => {
+      const scope = fields[key];
+      if (!scope || (!scope.isGlobal && !scope.allowedCompanyCodes.length)) return null;
+      try {
+        return await this.cls.runWith({ ...this.cls.get() }, () => {
+          this.cls.set('dataScope', scope);
+          return query(scope.isGlobal ? null : scope.allowedCompanyCodes);
+        });
+      } catch {
+        Logger.warn(`财务汇总查询失败 (${key})`, FinanceV2Controller.name);
+        // An unavailable aggregate must not be presented as a measured zero.
+        return null;
+      }
+    };
+    const [apSummary, cashSummary, todayCash, pendingTransfers, shSummary, expenses, reimbursements] =
+      await Promise.all([
+        read('MENU_FIN2_AP', () => this.apInvoices.getSummary()),
+        read('MENU_FIN2_CASH_VIEW', () => this.cashAccSvc.getSummary(this.scopedUser)),
+        read('MENU_FIN2_CASH_TXN', codes => this.cashTxnSvc.getTodaySummary(codes)),
+        read('MENU_FIN2_CASH_TRANSFER', codes => this.tfrSvc.getPendingCount(codes)),
+        read('MENU_FIN2_SHAREHOLDER', () => this.shContribSvc.getSummary(this.scopedUser)),
+        read('MENU_FIN2_EXPENSE', () => this.expenseSvc.expenseTotals(this.scopedUser)),
+        read('MENU_FIN2_REIMBURSE', () => this.expenseSvc.reimbursementTotals(this.scopedUser)),
+      ]);
 
     return {
       modules: {
@@ -126,7 +140,7 @@ export class FinanceV2Controller {
           status:      'RUNTIME',
           description: '应付账款（fin_ap_invoices AP Runtime）',
           source:      'fin_ap_invoices',
-          summary:     apSummary.status === 'fulfilled' ? apSummary.value : null,
+          summary:     apSummary,
         },
         ar: {
           status:      'RUNTIME',
@@ -137,22 +151,22 @@ export class FinanceV2Controller {
           status:      'RUNTIME',
           description: '资金账户中心（fin_cash_accounts + fin_cash_transactions）',
           source:      'fin_cash_accounts',
-          summary:          cashSummary.status === 'fulfilled' ? cashSummary.value : null,
-          todayIn:          todayCash.status === 'fulfilled' ? todayCash.value.todayIn : 0,
-          todayOut:         todayCash.status === 'fulfilled' ? todayCash.value.todayOut : 0,
-          pendingTransfers: pendingTransfers.status === 'fulfilled' ? pendingTransfers.value : 0,
+          summary:          cashSummary,
+          todayIn:          todayCash?.todayIn ?? null,
+          todayOut:         todayCash?.todayOut ?? null,
+          pendingTransfers,
         },
         shareholder: {
           status:      'RUNTIME',
           description: '股东资金（fin_shareholder_contributions + fin_shareholder_settlements）',
           source:      'fin_shareholder_contributions',
-          summary:     shSummary.status === 'fulfilled' ? shSummary.value : null,
+          summary:     shSummary,
         },
         expense: {
           status:      'RUNTIME',
           description: 'Expense Runtime（fin_expense_requests + fin_reimbursements）',
           source:      'fin_expense_requests',
-          summary:     expenseSummary.status === 'fulfilled' ? expenseSummary.value : null,
+          summary:     expenses || reimbursements ? { ...expenses, ...reimbursements } : null,
         },
         reports: {
           status:      'RUNTIME',

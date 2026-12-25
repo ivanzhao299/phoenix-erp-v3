@@ -1,4 +1,5 @@
-import { officialInventoryPredicate, officialLedgerPredicate, officialInventoryCostAggregate, officialInventoryCostKnownPredicate } from '../../wms/official-inventory';
+import { reportSaleOwners } from '../../wms/outbound-ownership';
+import { inventoryPriceEvidence, officialInventoryPredicate, officialLedgerPredicate, officialInventoryCostAggregate, inventoryValueKnown } from '../../wms/official-inventory';
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectEntityManager } from '@nestjs/typeorm';
 import { EntityManager } from 'typeorm';
@@ -68,43 +69,54 @@ export class InventoryAnalyticsService {
       AND ($5::text IS NULL OR ${alias}.sku_code=$5)`;
 
     try {
-      const [distribution, legacyOut, costPendingByUnit, legacyOnHand, salesByUnit, stockByUnit, movementTotals, aging, slow] = await Promise.all([
-        this.em.query(
-          `SELECT COALESCE(b.status,'UNKNOWN') AS status, COUNT(*)::text AS cnt,
+      const [distribution, legacyOut, costPendingByUnit, legacyOnHand, salesByUnit, stockByUnit, movementTotals, aging, slow] = await this.em.transaction('REPEATABLE READ', async db => {
+        const sales = await db.query(`SELECT DISTINCT l.ref_no FROM inv_ledger l JOIN inv_batches b ON b.batch_no=l.batch_no
+          WHERE l.change_type='SALE_OUTBOUND' AND l.company_code IS NULL AND l.warehouse_code=b.warehouse_code
+            AND l.created_at >= NOW()-INTERVAL '30 days' AND l.ref_no IS NOT NULL AND ${where('b')}`,params);
+        const owners = await reportSaleOwners(db,sales.map((r: {ref_no:string})=>r.ref_no),filters.companyCodes,filters.warehouseCodes);
+        const corrected = owners.filter(o=>o.action==='APPLY' && o.valid).flatMap(o=>o.ledger_ids);
+        const ownerMatch = corrected.length
+          ? "(l.company_code=b.company_code OR (l.company_code IS NULL AND l.change_type='SALE_OUTBOUND' AND l.id=ANY($6::bigint[])))"
+          : 'l.company_code=b.company_code';
+        const salesParams = corrected.length ? [...params,corrected] : params;
+        // One transaction owns one connection. Stop at the first failed query.
+        return [
+          await db.query(
+            `SELECT COALESCE(b.status,'UNKNOWN') AS status, COUNT(*)::text AS cnt,
              ${officialInventoryCostAggregate('b')}
-           FROM inv_batches b WHERE ${officialInventoryPredicate('b')} AND ${where('b')}
+           FROM inv_batches b ${inventoryPriceEvidence('b')} WHERE ${officialInventoryPredicate('b')} AND ${where('b')}
            GROUP BY COALESCE(b.status,'UNKNOWN')`, params),
-        this.em.query(
-          `SELECT COALESCE(SUM(ABS(l.qty_change)),0)::text AS qty
+          await db.query(
+            `SELECT COALESCE(SUM(ABS(l.qty_change)),0)::text AS qty
            FROM inv_ledger l JOIN inv_batches b ON b.batch_no=l.batch_no
            WHERE ${officialLedgerPredicate('l')} AND ${officialInventoryPredicate('b')}
              AND l.company_code=b.company_code AND l.warehouse_code=b.warehouse_code
              AND l.change_type IN ('OUTBOUND','SALES','TRANSFER')
              AND l.created_at >= NOW() - INTERVAL '30 days' AND ${where('b')}`, params),
-        this.em.query(
-          `SELECT COALESCE(NULLIF(btrim(b.unit),''),'UNKNOWN') AS unit,
-             COALESCE(SUM(b.qty) FILTER (WHERE b.qty>0 AND NOT (${officialInventoryCostKnownPredicate('b')})),0)::text AS quantity
-           FROM inv_batches b WHERE ${officialInventoryPredicate('b')} AND ${where('b')}
+          await db.query(
+            `SELECT COALESCE(NULLIF(btrim(b.unit),''),'UNKNOWN') AS unit,
+             COALESCE(SUM(b.qty) FILTER (WHERE b.qty>0 AND NOT (${inventoryValueKnown('b')})),0)::text AS quantity
+           FROM inv_batches b ${inventoryPriceEvidence('b')} WHERE ${officialInventoryPredicate('b')} AND ${where('b')}
            GROUP BY COALESCE(NULLIF(btrim(b.unit),''),'UNKNOWN')`, params),
-        this.em.query(
-          `SELECT COALESCE(SUM(b.qty),0)::text AS qty FROM inv_batches b
+          await db.query(
+            `SELECT COALESCE(SUM(b.qty),0)::text AS qty FROM inv_batches b
            WHERE ${officialInventoryPredicate('b')} AND b.status='AVAILABLE' AND ${where('b')}`, params),
-        this.em.query(
-          `SELECT COALESCE(NULLIF(btrim(b.unit),''),'UNKNOWN') AS unit,
+          await db.query(
+            `SELECT COALESCE(NULLIF(btrim(b.unit),''),'UNKNOWN') AS unit,
              COALESCE(SUM(ABS(l.qty_change)),0)::text AS qty
            FROM inv_ledger l JOIN inv_batches b ON b.batch_no=l.batch_no
            WHERE ${officialLedgerPredicate('l')} AND ${officialInventoryPredicate('b')}
-             AND l.company_code=b.company_code AND l.warehouse_code=b.warehouse_code AND l.qty_change<0
+             AND ${ownerMatch} AND l.warehouse_code=b.warehouse_code AND l.qty_change<0
              AND l.change_type IN ('FIFO_OUT','SALE_OUTBOUND')
              AND l.created_at >= NOW() - INTERVAL '30 days' AND ${where('b')}
-           GROUP BY COALESCE(NULLIF(btrim(b.unit),''),'UNKNOWN')`, params),
-        this.em.query(
-          `SELECT COALESCE(NULLIF(btrim(b.unit),''),'UNKNOWN') AS unit,
+           GROUP BY COALESCE(NULLIF(btrim(b.unit),''),'UNKNOWN')`, salesParams),
+          await db.query(
+            `SELECT COALESCE(NULLIF(btrim(b.unit),''),'UNKNOWN') AS unit,
              COALESCE(SUM(b.qty_available),0)::text AS qty
            FROM inv_batches b WHERE ${officialInventoryPredicate('b')} AND b.status='AVAILABLE' AND ${where('b')}
            GROUP BY COALESCE(NULLIF(btrim(b.unit),''),'UNKNOWN')`, params),
-        this.em.query(
-          `SELECT COALESCE(NULLIF(btrim(b.unit),''),'UNKNOWN') AS unit,
+          await db.query(
+            `SELECT COALESCE(NULLIF(btrim(b.unit),''),'UNKNOWN') AS unit,
              COALESCE(SUM(ABS(l.qty_change)) FILTER (WHERE l.change_type IN ('TRANSFER','TRANSFER_OUT','DEFECT_TRANSFER_OUT')),0)::text AS transfer_out,
              COALESCE(SUM(ABS(l.qty_change)) FILTER (WHERE l.change_type IN ('SALE_RETURN','SALES_RETURN_INBOUND')),0)::text AS sale_return,
              COALESCE(SUM(ABS(l.qty_change)) FILTER (WHERE l.qty_change<0 AND l.change_type NOT IN
@@ -116,27 +128,28 @@ export class InventoryAnalyticsService {
              AND l.company_code=b.company_code AND l.warehouse_code=b.warehouse_code
              AND l.created_at >= NOW() - INTERVAL '30 days' AND ${where('b')}
            GROUP BY COALESCE(NULLIF(btrim(b.unit),''),'UNKNOWN')`, params),
-        this.em.query(
-          `SELECT CASE
+          await db.query(
+            `SELECT CASE
               WHEN b.created_at > NOW() - INTERVAL '30 days' THEN '0-30'
               WHEN b.created_at > NOW() - INTERVAL '60 days' THEN '31-60'
               WHEN b.created_at > NOW() - INTERVAL '90 days' THEN '61-90'
               WHEN b.created_at > NOW() - INTERVAL '180 days' THEN '91-180'
               ELSE '180+'
             END AS bucket, COUNT(*)::text AS cnt, ${officialInventoryCostAggregate('b')}
-           FROM inv_batches b WHERE ${officialInventoryPredicate('b')} AND b.status IN ('AVAILABLE','QUARANTINE','RESERVED')
+           FROM inv_batches b ${inventoryPriceEvidence('b')} WHERE ${officialInventoryPredicate('b')} AND b.status IN ('AVAILABLE','QUARANTINE','RESERVED')
              AND ${where('b')} GROUP BY 1 ORDER BY 1`, params),
-        this.em.query(
-          `SELECT COUNT(*)::text AS c FROM inv_batches b
+          await db.query(
+            `SELECT COUNT(*)::text AS c FROM inv_batches b
            WHERE ${officialInventoryPredicate('b')} AND b.status='AVAILABLE' AND b.qty_available>0
              AND b.created_at < NOW() - INTERVAL '90 days' AND ${where('b')}
              AND NOT EXISTS (
                SELECT 1 FROM inv_ledger l WHERE l.batch_no=b.batch_no
-                 AND l.company_code=b.company_code AND l.warehouse_code=b.warehouse_code AND l.qty_change<0
+                 AND ${ownerMatch} AND l.warehouse_code=b.warehouse_code AND l.qty_change<0
                  AND l.change_type IN ('FIFO_OUT','SALE_OUTBOUND')
                  AND l.created_at > NOW() - INTERVAL '30 days'
-             )`, params),
-      ]);
+             )`, salesParams),
+        ];
+      });
 
       const byStatus: InventoryAnalyticsResult['byStatus'] = {};
       for (const row of distribution) {
@@ -190,7 +203,7 @@ export class InventoryAnalyticsService {
         salesOutToAvailable30Day: salesOutToAvailable?.rate ?? null,
         salesOutToAvailableByUnit: turnoverByUnit,
         otherMovementsByUnit,
-        capitalOccupation: Object.values(byStatus!).some(value => value.value === null)
+        capitalOccupation: new Set(distribution.map((r: any) => r.valuation_key).filter(Boolean)).size > 1 || Object.values(byStatus!).some(value => value.value === null)
           ? null : Object.values(byStatus!).reduce((sum, value) => sum + (value.value ?? 0), 0),
         costPendingBatches: Object.values(byStatus!).reduce((sum, value) => sum + value.costPendingBatches, 0),
         costPendingQuantity: Object.values(byStatus!).reduce((sum, value) => sum + value.costPendingQuantity, 0),

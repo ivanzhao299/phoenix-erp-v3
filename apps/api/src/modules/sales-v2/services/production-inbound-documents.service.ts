@@ -1,3 +1,5 @@
+import { assertNotHeld, custodyEnabled, CustodyCommand, CustodyPart, recordCustody } from './production-handover-custody';
+import { checkReservedHouse, firstSiteHouse, requireFirstSiteHouse } from '../../wms/first-site-policy';
 import { assertApprovedEggSku, checkApprovedEggSource, requireEggProductDomain } from '../../product-master/services/egg-source-change-facts';
 import { assertFlockOpenForHandover } from '../../farm/flock-handover-blockers';
 import { assertNewHandoverGrades } from '../../farm/daily-report-grades';
@@ -81,7 +83,8 @@ export class ProductionInboundDocumentsService {
     const user = this.cls.get('user') as any;
     return text(String(user?.userId ?? user?.id ?? user?.username ?? ''), '制单人');
   }
-  private authorize(company: string, warehouse?: string): void {
+  private authorize(company: string, warehouse?: string, house?: string): void {
+    if (firstSiteHouse() && warehouse !== undefined) requireFirstSiteHouse(house);
     const scope = this.cls.get('dataScope') as DataScopeContext | undefined;
     if (!scope || typeof scope.isGlobal !== 'boolean') throw new ForbiddenException('缺少有效数据范围');
     if (!scope.isGlobal && (!scope.allowedCompanyCodes?.includes(company)
@@ -89,6 +92,7 @@ export class ProductionInboundDocumentsService {
   }
   async context(company: string,house: string) {
     text(company,'公司');text(house,'鸡舍');
+    if (firstSiteHouse()) requireFirstSiteHouse(house);
     const owner=await new OrgOwnershipService(this.db.manager).resolveHouseIdentity(house);
     if(owner.companyCode!==company)throw new ForbiddenException('鸡舍公司归属不匹配');
     const dataScope=this.cls.get('dataScope') as DataScopeContext|undefined;
@@ -101,11 +105,13 @@ export class ProductionInboundDocumentsService {
     return {state:scope?.state??'OFF',firstProductionDate:scope?.first_production_date??null};
   }
   async locations(company:string,house:string,warehouse:string) {
-    text(company,'公司');text(house,'鸡舍');text(warehouse,'仓库');this.authorize(company,warehouse);
+    text(company,'公司');text(house,'鸡舍');text(warehouse,'仓库');this.authorize(company,warehouse,house);
+    const activeZone = firstSiteHouse() ? `AND EXISTS (SELECT 1 FROM wms_zones z
+      WHERE z.warehouse_code=l.warehouse_code AND z.zone_code=l.zone_code AND z.status IN ('ACTIVE','NORMAL'))` : '';
     const rows=await this.db.query(`SELECT l.location_code,l.warehouse_code,l.status,
       to_jsonb(l)->>'location_name' AS location_name,to_jsonb(l)->>'zone_code' AS zone_code
       FROM wms_locations l JOIN wms_warehouses w ON w.warehouse_code=l.warehouse_code
-      WHERE l.warehouse_code=$3 AND w.company_code=$1 AND w.status='ACTIVE' AND l.status IN ('ACTIVE','NORMAL')
+      WHERE l.warehouse_code=$3 AND w.company_code=$1 AND w.status='ACTIVE' AND l.status IN ('ACTIVE','NORMAL') ${activeZone}
       AND EXISTS(SELECT 1 FROM production_inventory_domains d JOIN production_cutover_scopes s ON s.id=d.scope_id
         WHERE s.company_code=$1 AND s.house_code=$2 AND s.state IN ('ACTIVE','SUSPENDED')
         AND d.company_code=$1 AND d.warehouse_code=$3) ORDER BY l.location_code LIMIT 500`,[company,house,warehouse]);
@@ -118,9 +124,16 @@ export class ProductionInboundDocumentsService {
   }
   async evidence(kind: 'document'|'handover',id: string,fileId: string) {
     const d=kind==='document'?await this.identity(id):(await this.db.query('SELECT * FROM production_physical_handovers WHERE id=$1',[id]))[0];
-    if(!d||!this.files)throw new NotFoundException('附件不可访问');this.authorize(d.company_code,d.payload.warehouseCode);
+    if(!d||!this.files)throw new NotFoundException('附件不可访问');this.authorize(d.company_code,d.payload.warehouseCode,d.house_code);
     const ids=new Set<string>([...(d.payload.evidenceFileIds??[]),...(d.payload.sources??[]).map((a:any)=>a.evidenceFileId),
       ...(d.payload.items??[]).flatMap((i:any)=>(i.sources??[]).map((a:any)=>a.snapshot?.evidenceFileId??a.sourceSnapshot?.evidenceFileId))].filter(Boolean));
+    if (!ids.has(fileId) && kind==='handover' && firstSiteHouse() &&
+        (await this.db.query("SELECT to_regclass('production_handover_custody_events') AS history"))[0]?.history) {
+      const [returned]=await this.db.query(`SELECT 1 FROM production_handover_custody_events e JOIN file_metadata f
+        ON f.file_id=e.detail->'evidence'->>'evidenceFileId' AND f.checksum=e.detail->'evidence'->>'evidenceChecksum'
+        WHERE e.handover_id=$1 AND e.stage='RETURNED' AND f.file_id=$2`,[id,fileId]);
+      if (returned) ids.add(fileId);
+    }
     if(!ids.has(fileId)&&kind==='document') {
       const permissions=(this.cls.get('user') as any)?.permissions;
       if(hasPerm(permissions,'MENU_PROD_INBOUND','A')||hasPerm(permissions,'MENU_FIN2_AR_LEDGER','E')) {
@@ -158,10 +171,12 @@ export class ProductionInboundDocumentsService {
     text(id,'单据ID');
     const [doc] = await db.query('SELECT *,production_date::text AS production_date,expected_posting_date::text AS expected_posting_date FROM production_inbound_documents WHERE id=$1', [id]);
     if (!doc) throw new NotFoundException('生产交库单不存在');
-    this.authorize(doc.company_code,doc.payload.warehouseCode); return doc;
+    this.authorize(doc.company_code,doc.payload.warehouseCode,doc.house_code); return doc;
   }
   private async lockDay(m: EntityManager, d: Document, requireActive = true, createDay = true) {
+    if (firstSiteHouse()) requireFirstSiteHouse(d.house_code);
     await m.query("SELECT pg_advisory_xact_lock(hashtext('phoenix:daily-house'),hashtext($1))",[d.house_code]);
+    await checkReservedHouse(m, d.house_code, 'ordinary');
     const [scope] = await m.query(`SELECT *,first_production_date::text AS first_production_date
       FROM production_cutover_scopes WHERE company_code=$1 AND house_code=$2 AND state<>'DRAFT'
         AND EXISTS(SELECT 1 FROM production_inventory_domains domain WHERE domain.scope_id=production_cutover_scopes.id
@@ -169,7 +184,7 @@ export class ProductionInboundDocumentsService {
     if (!scope || d.production_date < scope.first_production_date || d.scope_id && d.scope_id !== scope.id
       || requireActive && scope.state !== 'ACTIVE') throw new ConflictException({ code:'PRODUCTION_SCOPE_CLOSED',
       message:'测试期记录已归档或该范围尚未启用，请在正式期间新建交库单' });
-    this.authorize(d.company_code,d.payload.warehouseCode);
+    this.authorize(d.company_code,d.payload.warehouseCode,d.house_code);
     if (createDay) await m.query(`INSERT INTO production_inbound_days(company_code,house_code,production_date,scope_id)
       VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [d.company_code,d.house_code,d.production_date,scope.id]);
     await m.query('SELECT company_code FROM production_inbound_days WHERE company_code=$1 AND house_code=$2 AND production_date=$3 FOR UPDATE', [d.company_code,d.house_code,d.production_date]);
@@ -201,7 +216,7 @@ export class ProductionInboundDocumentsService {
   }
   private async currentDocument(m: EntityManager, id: string) {
     const [d] = await m.query('SELECT *,production_date::text AS production_date,expected_posting_date::text AS expected_posting_date FROM production_inbound_documents WHERE id=$1 FOR UPDATE',[id]);
-    this.authorize(d.company_code,d.payload.warehouseCode); return d as Document;
+    this.authorize(d.company_code,d.payload.warehouseCode,d.house_code); return d as Document;
   }
   private version(d: Document, expected: number) {
     if (!Number.isSafeInteger(expected) || d.version !== expected) throw new ConflictException('单据已被修改，请找回原单后重试');
@@ -214,8 +229,8 @@ export class ProductionInboundDocumentsService {
     return lockProductionHandoverEvidence(m,{companyCode:d.company_code,houseCode:d.house_code},sources,creator);
   }
   async createPhysicalHandover(input: { companyCode:string;houseCode:string;eggDate:string;warehouseCode:string;handoverRef:string;
-    rawCollectionSourceId?:string;replacesId?:string;segments:Array<{ dailyLogId:number;gradeCode:string;quantity:number;evidenceFileId:string }> }) {
-    this.authorize(input.companyCode,input.warehouseCode);assertEggDate(input.eggDate);text(input.handoverRef,'实物交接号');
+    expectedQuantity?:number;supplementsId?:string;rawCollectionSourceId?:string;replacesId?:string;segments:Array<{ dailyLogId:number;gradeCode:string;quantity:number;evidenceFileId:string }> }) {
+    this.authorize(input.companyCode,input.warehouseCode,input.houseCode);assertEggDate(input.eggDate);text(input.handoverRef,'实物交接号');
     const actor=this.actor(); const creationHash=productionContentHash(input);
     if(!Array.isArray(input.segments)||!input.segments.length||input.segments.length>100)throw new BadRequestException('交接须明确列出实际班次、档位及数量');
     if(new Set(input.segments.map(s=>`${s.dailyLogId}:${s.gradeCode}`)).size!==input.segments.length)throw new BadRequestException('交接来源班次和档位重复');
@@ -224,14 +239,46 @@ export class ProductionInboundDocumentsService {
       await this.lockCreation(m,input.companyCode,`physical:${input.handoverRef}`,input.handoverRef);
       const history=await m.query('SELECT *,production_date::text AS production_date FROM production_physical_handovers WHERE company_code=$1 AND handover_ref=$2 ORDER BY created_at',[input.companyCode,input.handoverRef]);
       const prior=history.find((d:any)=>d.creation_hash===creationHash);
-      if(prior){this.authorize(prior.company_code,prior.payload.warehouseCode);return prior;}
-      if(history.some((d:any)=>d.state!=='CANCELLED'))throw new ConflictException('同一实物交接号已有未废止记录，不能改写来源');
+      if(prior){this.authorize(prior.company_code,prior.payload.warehouseCode,prior.house_code);return prior;}
+      if(history.some((d:any)=>d.state!=='CANCELLED'&&d.id!==input.replacesId))throw new ConflictException('同一实物交接号已有未废止记录，不能改写来源');
+      let originalSupplement:string|undefined;
+      let holding:string|undefined;
       if(history.length) {
         const old=history.find((d:any)=>d.id===input.replacesId);
-        if(!old||old.state!=='CANCELLED'||old.house_code!==input.houseCode||old.production_date!==input.eggDate)throw new ConflictException('重新签认须明确引用同舍同日已受控废止的原交接');
+        if(!old||old.house_code!==input.houseCode||old.production_date!==input.eggDate)throw new ConflictException('重新签认须明确引用同舍同日已受控废止的原交接');
+        originalSupplement=old.payload.supplementsId;
+        if(history.some((h:any)=>h.replaces_id===old.id))throw new ConflictException('须引用末次废止的交接');
+        if((await m.query("SELECT to_regclass('production_handover_custody_events') AS history"))[0]?.history){
+          const [closed]=await m.query("SELECT detail FROM production_handover_custody_events WHERE handover_id=$1 AND stage='CLOSED'",[old.id]);
+          if(closed){
+            holding=old.id;
+            if(actor!==old.created_by)throw new ForbiddenException('只允许原登记人重签退交留存量');
+            const retained:CustodyPart[]=(closed.detail.parts??[]).filter((part:CustodyPart)=>part.retainedQty>0);
+            if(!custodyEnabled() || !firstSiteHouse() || input.rawCollectionSourceId || old.payload.warehouseCode!==input.warehouseCode ||
+                retained.length!==input.segments.length || !retained.every(part=>input.segments.some(item=>
+                  item.dailyLogId===part.dailyLogId && item.gradeCode===part.gradeCode && item.quantity===part.retainedQty))){
+              throw new ConflictException('退交后只可按原仓、原班次和档位重新登记全部留存量');
+            }
+          }
+        }
+        if(!holding && old.state!=='CANCELLED')throw new ConflictException('同一实物交接号已有未废止记录，不能改写来源');
       }else if(input.replacesId)throw new ConflictException('被替换的原交接不存在');
       const identity={company_code:input.companyCode,house_code:input.houseCode,production_date:input.eggDate,payload:{warehouseCode:input.warehouseCode}};
       const scope=await this.lockDay(m,identity);
+      if(holding){
+        // Until the new draft commits, keep the original confirmed, blocked and discoverable even on a suspended day.
+        const [receipt]=await m.query(`SELECT h.content_hash,h.scope_id,c.actor,r.detail,r.actor AS receiver
+          FROM production_physical_handovers h
+          JOIN production_handover_custody_events c ON c.handover_id=h.id AND c.stage='CLOSED'
+          JOIN production_handover_custody_events r ON r.handover_id=h.id AND r.stage='RETURNED'
+          WHERE h.id=$1 AND h.state='CONFIRMED' FOR UPDATE OF h`,[holding]);
+        if(!receipt || receipt.scope_id!==scope.id)throw new ConflictException('留存量已处理或原范围发生变化');
+        await this.handoverEvidence(m,identity,[receipt.detail.evidence],receipt.receiver);
+        await m.query(`INSERT INTO production_handover_cancellations(id,handover_id,original_hash,reason,evidence,actor)
+          VALUES($1,$2,$3,$4,$5,$6)`,[randomUUID(),holding,receipt.content_hash,receipt.detail.reason,
+          JSON.stringify([receipt.detail.evidence]),receipt.actor]);
+        await m.query("UPDATE production_physical_handovers SET state='CANCELLED',version=version+1 WHERE id=$1",[holding]);
+      }
       await assertFlockOpenForHandover(m,input.companyCode,input.houseCode,input.eggDate);
       const reports=await this.reports(m,identity);
       await assertNewHandoverGrades(m, reports.filter(report => input.segments.some(segment => Number(report.id) === segment.dailyLogId)));
@@ -243,6 +290,36 @@ export class ProductionInboundDocumentsService {
           houseCode:r.house_code,productionDate:r.production_date,shift:r.shift};
       });
       await this.handoverEvidence(m,identity,sources,actor);
+      const discrepancy:{expectedQuantity?:number;supplementsId?:string}={};
+      const supplementsId=originalSupplement??input.supplementsId;
+      if(input.expectedQuantity!=null || supplementsId!=null){
+        if(!firstSiteHouse() || !custodyEnabled() || input.rawCollectionSourceId || (input.replacesId && !originalSupplement) || sources.length!==1 ||
+           (input.expectedQuantity!=null && supplementsId!=null) || (originalSupplement && input.supplementsId && originalSupplement!==input.supplementsId)) throw new ConflictException('短收与补交须按单一原班次及档位独立登记');
+        const line=sources[0];
+        const report=reports.find(r=>Number(r.id)===line.dailyLogId)!;
+        const related=await m.query(`SELECT id,state,payload FROM production_physical_handovers h
+          WHERE scope_id=$1 AND production_date=$2 AND state<>'CANCELLED'
+            AND EXISTS(SELECT 1 FROM jsonb_array_elements(h.payload->'sources') s
+              WHERE s->>'dailyLogId'=$3 AND s->>'gradeCode'=$4)`,[scope.id,input.eggDate,String(line.dailyLogId),line.gradeCode]);
+        const used=(await this.usage(m,identity)).get(sourceQuotaKey(line.dailyLogId,line.gradeCode));
+        const limit=Number(report.eggs_by_grade[line.gradeCode]);
+        if(used?.rawUsedQty || !Number.isSafeInteger(limit))throw new ConflictException('短收来源无法核对');
+        if(input.expectedQuantity!=null){
+          count(input.expectedQuantity);
+          if(related.length || used?.ordinaryNet || input.expectedQuantity<=line.quantity || input.expectedQuantity>limit)
+            throw new ConflictException('应交须大于首笔实收且不超过该班次档位日报量');
+          discrepancy.expectedQuantity=input.expectedQuantity;
+        }else{
+          const parent=related.find((row:{id:string})=>row.id===supplementsId);
+          if(!parent || parent.state!=='CONFIRMED' || parent.payload.warehouseCode!==input.warehouseCode ||
+            !parent.payload.expectedQuantity || parent.payload.sources[0].reportHash!==line.reportHash)
+            throw new ConflictException('补交须关联同仓、同班次、同档位的已确认短收记录');
+          const reserved=related.reduce((sum:number,row:{payload:{sources:typeof sources}})=>sum+
+            (row.payload.sources.find(s=>s.dailyLogId===line.dailyLogId&&s.gradeCode===line.gradeCode)?.quantity??0),0);
+          if(reserved+line.quantity>parent.payload.expectedQuantity)throw new ConflictException('补交超过原待补数量或存在未结交接');
+          discrepancy.supplementsId=supplementsId;
+        }
+      }
       let rawCollection:Record<string,any>|undefined;
       if(input.rawCollectionSourceId){
         if((await m.query(`SELECT 1 FROM production_inbound_documents WHERE company_code=$1 AND handover_ref=$2 AND kind='INBOUND'
@@ -251,7 +328,7 @@ export class ProductionInboundDocumentsService {
         assertRawCollectionTotals(source,sources);
         rawCollection={sourceBatchId:source.id,batchCode:source.batch_code,shiftId:source.shift_id,sourceHash:productionContentHash(source),sourceSnapshot:source};
       }
-      const payload={warehouseCode:input.warehouseCode,sources,gradeCoverageVerified:true,...(rawCollection?{rawCollection}:{})};const hash=productionContentHash({company:input.companyCode,
+      const payload={warehouseCode:input.warehouseCode,sources,gradeCoverageVerified:true,...discrepancy,...(rawCollection?{rawCollection}:{})};const hash=productionContentHash({company:input.companyCode,
         house:input.houseCode,day:input.eggDate,handoverRef:input.handoverRef,payload});
       const [doc]=await m.query(`INSERT INTO production_physical_handovers(id,company_code,house_code,production_date,scope_id,
         handover_ref,content_hash,creation_hash,payload,created_by,replaces_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
@@ -260,13 +337,13 @@ export class ProductionInboundDocumentsService {
   }
   async confirmPhysicalHandover(id: string,version: number,contentHash: string) {
     const [before]=await this.db.query('SELECT *,production_date::text AS production_date FROM production_physical_handovers WHERE id=$1',[id]);
-    if(!before)throw new NotFoundException('实物交接记录不存在');this.authorize(before.company_code,before.payload.warehouseCode);
+    if(!before)throw new NotFoundException('实物交接记录不存在');this.authorize(before.company_code,before.payload.warehouseCode,before.house_code);
     const actor=this.actor();if(!hasPerm((this.cls.get('user') as any)?.permissions,'MENU_PROD_INBOUND','E'))throw new ForbiddenException('缺少交接接收确认权限');
     return this.db.transaction(async m=>{
       if(before.payload.rawCollection)await m.query("SELECT pg_advisory_xact_lock(hashtextextended('packaging-chain:false',0))");
       await this.lockDay(m,before,false,false);
       const [d]=await m.query('SELECT *,production_date::text AS production_date FROM production_physical_handovers WHERE id=$1 FOR UPDATE',[id]);
-      this.authorize(d.company_code,d.payload.warehouseCode);
+      this.authorize(d.company_code,d.payload.warehouseCode,d.house_code);
       if (d.state === 'CONFIRMED' && d.confirmed_by === actor && d.content_hash === contentHash && d.version === version + 1) return d;
       this.version(d,version);
       if(d.state!=='DRAFT'||d.content_hash!==contentHash||d.created_by===actor)throw new ConflictException('交接须由另一名实名接收人确认原始分段摘要');
@@ -301,18 +378,76 @@ export class ProductionInboundDocumentsService {
     });
   }
   async handovers(company: string,house: string,day: string) {
+    if (firstSiteHouse()) requireFirstSiteHouse(house);
     this.authorize(company);assertEggDate(day);
     const rows=await this.db.query(`SELECT *,production_date::text AS production_date FROM production_physical_handovers
       WHERE company_code=$1 AND house_code=$2 AND production_date=$3 ORDER BY created_at DESC`,[company,house,day]);
-    return rows.filter((d:Document)=>{try{this.authorize(d.company_code,d.payload.warehouseCode);return true;}catch{return false;}});
+    return rows.filter((d:Document)=>{try{this.authorize(d.company_code,d.payload.warehouseCode,d.house_code);return true;}catch{return false;}});
+  }
+  async custody(id:string, command?:CustodyCommand) {
+    if (!firstSiteHouse() || (command && !custodyEnabled())) throw new ForbiddenException('首场待核保管未启用');
+    const actor=this.actor();
+    const permissions=(this.cls.get('user') as {permissions:string[]})?.permissions;
+    return this.db.transaction(async m=>{
+      const select='SELECT *,production_date::text AS production_date FROM production_physical_handovers WHERE id=$1';
+      const [before]=await m.query(select,[id]);
+      if (!before) throw new NotFoundException('找不到原交接');
+      this.authorize(before.company_code,before.payload.warehouseCode,before.house_code);
+      const scope=await this.lockDay(m,before,command?.stage==='STARTED',false);
+      if (command && !['ACTIVE','SUSPENDED'].includes(scope.state)) throw new ConflictException('当前范围无法办理保管');
+      if (!command && !(await m.query("SELECT to_regclass('production_handover_custody_events') AS history"))[0]?.history) {
+        throw new ForbiddenException('首场待核保管未启用');
+      }
+      const [h]=await m.query(select+' FOR UPDATE',[id]);
+      this.authorize(h.company_code,h.payload.warehouseCode,h.house_code);
+      return recordCustody(m,h,actor,permissions,command,async()=>{
+        const reports=await this.reports(m,h);
+        const usage=await this.usage(m,h);
+        const signed=await m.query(`SELECT s->>'dailyLogId' AS log,s->>'gradeCode' AS grade,sum((s->>'quantity')::int) AS received
+          FROM production_physical_handovers x CROSS JOIN LATERAL jsonb_array_elements(x.payload->'sources') s
+          WHERE x.company_code=$1 AND x.house_code=$2 AND x.production_date=$3 AND x.scope_id=$4
+            AND x.state='CONFIRMED' GROUP BY 1,2`,[h.company_code,h.house_code,h.production_date,h.scope_id]);
+        const parts:CustodyPart[]=[];
+        for(const source of h.payload.sources){
+          const {dailyLogId,gradeCode,quantity}=source;
+          const report=reports.find(r=>Number(r.id)===dailyLogId);
+          if(!report || report.report_hash!==source.reportHash) return null;
+          const reported=Number(report.eggs_by_grade[gradeCode]);
+          const used=usage.get(sourceQuotaKey(dailyLogId,gradeCode));
+          const posted=used?.ordinaryNet??0;
+          const total=signed.find((row:{log:string;grade:string})=>row.log===String(dailyLogId)&&row.grade===gradeCode);
+          // Do not infer which of two pending receipts owns a shortage, or net different shifts/grades together.
+          if(!Number.isSafeInteger(reported) || posted<0 || posted>reported || used?.rawUsedQty ||
+              Number(total?.received)!==posted+quantity) return null;
+          const retainedQty=Math.min(quantity,reported-posted);
+          parts.push({dailyLogId,gradeCode,retainedQty,returnQty:quantity-retainedQty});
+        }
+        return parts.some(part=>part.returnQty>0)?parts:null;
+      });
+    });
   }
   async cancelPhysicalHandover(id:string,version:number,reason:string,evidenceFileIds:string[]=[]) {
     text(reason,'交接废止依据',1000);const actor=this.actor();const user=this.cls.get('user') as any;
     const [before]=await this.db.query('SELECT *,production_date::text AS production_date FROM production_physical_handovers WHERE id=$1',[id]);
-    if(!before)throw new NotFoundException('原交接不存在');this.authorize(before.company_code,before.payload.warehouseCode);
+    if(!before)throw new NotFoundException('原交接不存在');this.authorize(before.company_code,before.payload.warehouseCode,before.house_code);
     return this.db.transaction(async m=>{
       await this.lockDay(m,before,false);const [d]=await m.query('SELECT * FROM production_physical_handovers WHERE id=$1 FOR UPDATE',[id]);
-      this.authorize(d.company_code,d.payload.warehouseCode);this.version(d,version);
+      this.authorize(d.company_code,d.payload.warehouseCode,d.house_code);this.version(d,version);
+      await assertNotHeld(m,d.company_code,d.handover_ref);
+      if (d.state==='CONFIRMED' && firstSiteHouse() && custodyEnabled()) {
+        const [excess]=await m.query(`SELECT 1 FROM jsonb_array_elements($1::jsonb) s
+          JOIN brd_daily_logs r ON r.id=(s->>'dailyLogId')::bigint
+          WHERE (SELECT sum((part->>'quantity')::bigint) FROM production_physical_handovers h
+            CROSS JOIN LATERAL jsonb_array_elements(h.payload->'sources') part
+            WHERE h.state='CONFIRMED' AND h.scope_id=$2 AND h.production_date=$3
+              AND part->>'dailyLogId'=s->>'dailyLogId' AND part->>'gradeCode'=s->>'gradeCode')
+            > (r.eggs_by_grade->>(s->>'gradeCode'))::bigint LIMIT 1`,
+          [JSON.stringify(d.payload.sources),d.scope_id,before.production_date]);
+        if (excess) throw new ConflictException('超收交接须通过待核退交复核，不可直接废止');
+      }
+      if(d.payload.expectedQuantity && (await m.query(`SELECT 1 FROM production_physical_handovers
+         WHERE payload->>'supplementsId'=$1 AND state<>'CANCELLED' LIMIT 1`,[d.id])).length)
+        throw new ConflictException('已关联补交，不可废止原短收交接');
       const mayCancel=d.state==='DRAFT'?d.created_by===actor&&hasPerm(user?.permissions,'MENU_PROD_INBOUND','C')
         :d.confirmed_by===actor&&hasPerm(user?.permissions,'MENU_PROD_INBOUND','E');
       if(d.state==='CANCELLED'||!mayCancel&&!hasPerm(user?.permissions,'MENU_PROD_INBOUND','A'))throw new ForbiddenException('仅原登记/接收人或独立审核人可废止未过账交接');
@@ -330,6 +465,7 @@ export class ProductionInboundDocumentsService {
   }
   async setPostingPeriod(input: { companyCode:string;houseCode:string;periodMonth:string;state:'OPEN'|'CLOSED';
     expectedVersion:number;evidenceFileId:string;reason:string }) {
+    if (firstSiteHouse()) throw new ForbiddenException('FIRST_SITE_PERIOD_READ_ONLY');
     this.authorize(input.companyCode);const actor=this.actor();const user=this.cls.get('user') as any;
     if(!hasPerm(user?.permissions,'MENU_FIN2_AR_LEDGER','E'))throw new ForbiddenException('生产记账期间须由财务负责人签认');
     if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(input.periodMonth)||!['OPEN','CLOSED'].includes(input.state))throw new BadRequestException('记账期间或状态无效');
@@ -374,13 +510,13 @@ export class ProductionInboundDocumentsService {
     return rows.map((p:any)=>({periodMonth:p.period_month,version:p.version,evidenceChecksum:p.evidence_checksum}));
   }
   async create(input: InboundDraftInput) {
-    const p = this.normalize(input); this.authorize(p.companyCode,p.warehouseCode);
+    const p = this.normalize(input); this.authorize(p.companyCode,p.warehouseCode,p.houseCode);
     const actor = this.actor();
     const creationHash = productionContentHash({ company:p.companyCode,house:p.houseCode,day:p.eggDate,
       handoverRef:p.handoverRef,payload:p.payload });
     const recover = (rows: Document[]) => {
       if (rows.length !== 1) throw new ConflictException('创建意图与交接号指向不同原单');
-      const old = rows[0]; this.authorize(old.company_code,old.payload.warehouseCode);
+      const old = rows[0]; this.authorize(old.company_code,old.payload.warehouseCode,old.house_code);
       if (old.intent_key === p.intentKey && old.creation_hash !== creationHash) throw new ConflictException('同一创建意图的内容发生变化');
       return old;
     };
@@ -397,6 +533,7 @@ export class ProductionInboundDocumentsService {
       const scope = await this.lockDay(m,identity);
       const existing = await findExisting(m); if (existing.length) return recover(existing);
       await assertFlockOpenForHandover(m,p.companyCode,p.houseCode,p.eggDate);
+      if(p.handoverRef)await assertNotHeld(m,p.companyCode,p.handoverRef);
       if(p.handoverRef)await assertHandoverNotClaimedByRaw(m,p.companyCode,p.handoverRef,true);
       const id = randomUUID();
       const [d] = await m.query(`INSERT INTO production_inbound_documents(id,document_no,company_code,house_code,
@@ -440,18 +577,19 @@ export class ProductionInboundDocumentsService {
     const rows = await this.db.query(`SELECT *,production_date::text AS production_date FROM production_inbound_documents WHERE company_code=$1
       AND (($2::text IS NOT NULL AND intent_key=$2) OR ($3::text IS NOT NULL AND handover_ref=$3) OR ($4::text IS NOT NULL AND document_no=$4))
       ORDER BY created_at DESC`, [company,intentKey ?? null,handoverRef ?? null,documentNo ?? null]);
-    return rows.filter((d: Document) => { try { this.authorize(d.company_code,d.payload.warehouseCode); return true; } catch { return false; } });
+    return rows.filter((d: Document) => { try { this.authorize(d.company_code,d.payload.warehouseCode,d.house_code); return true; } catch { return false; } });
   }
   async list(company: string, house: string, day: string) {
+    if (firstSiteHouse()) requireFirstSiteHouse(house);
     this.authorize(company); assertEggDate(day);
     const rows = await this.db.query(`SELECT *,production_date::text AS production_date FROM production_inbound_documents
       WHERE company_code=$1 AND house_code=$2 AND production_date=$3 ORDER BY created_at DESC`, [company,house,day]);
-    return rows.filter((d: Document) => { try { this.authorize(d.company_code,d.payload.warehouseCode); return true; } catch { return false; } });
+    return rows.filter((d: Document) => { try { this.authorize(d.company_code,d.payload.warehouseCode,d.house_code); return true; } catch { return false; } });
   }
   async edit(id: string, version: number, input: InboundDraftInput) {
     const p = this.normalize(input); const before = await this.identity(id);
     return this.db.transaction(async m => {
-      const scope = await this.lockDay(m,before,false);
+      const scope = await this.lockDay(m,before);
       const d = await this.currentDocument(m,id);
       this.version(d,version);
       if (d.state !== 'DRAFT'||d.kind!=='INBOUND') throw new ConflictException('仅入库草稿可编辑；冻结或冲销单请取消并另建新意图');
@@ -471,6 +609,17 @@ export class ProductionInboundDocumentsService {
     const context = await this.master.resolveMasterContext({ companyCode:d.company_code,houseCode:d.house_code,
       warehouseCode:d.payload.warehouseCode,locationCode:d.payload.locationCode },m);
     if (context.companyCode !== d.company_code) throw new ConflictException('鸡舍归属已变化，请核对原交接');
+    if (firstSiteHouse()) {
+      // Recheck the entire hierarchy at freeze and again at posting. Lock through commit.
+      const [active] = await m.query(`SELECT 1 FROM wms_locations l
+        JOIN wms_zones z ON z.warehouse_code=l.warehouse_code AND z.zone_code=l.zone_code
+        JOIN wms_warehouses w ON w.warehouse_code=l.warehouse_code
+        WHERE w.company_code=$1 AND w.warehouse_code=$2 AND l.location_code=$3
+          AND w.status='ACTIVE' AND z.status IN ('ACTIVE','NORMAL') AND l.status IN ('ACTIVE','NORMAL')
+        FOR SHARE OF w,z,l`, [d.company_code, d.payload.warehouseCode, d.payload.locationCode]);
+      if (!active) throw new ConflictException('交库仓、库区或库位已停用或归属不符，请重新核对');
+    }
+    if(d.handover_ref)await assertNotHeld(m,d.company_code,d.handover_ref);
     if(d.handover_ref)await assertHandoverNotClaimedByRaw(m,d.company_code,d.handover_ref,true);
     const mode=await lockProductionEntryMode(m,context.farmCode,d.company_code);
     if (mode !== 'TEMP_PRODUCTION_INBOUND') throw new ConflictException('正式交库须先明确启用临时生产入库模式；包装路径不能重复交库');
@@ -487,6 +636,14 @@ export class ProductionInboundDocumentsService {
     if(!handover||handover.house_code!==d.house_code||handover.production_date!==d.production_date||handover.scope_id!==d.scope_id
       ||handover.payload.warehouseCode!==d.payload.warehouseCode
       ||handover.created_by===handover.confirmed_by)throw new ConflictException('须先由收发双方确认绑定日报、占栏、班次、档位和数量的实物交接');
+    // This validation runs both when freezing and on first posting. A receipt replay never writes.
+    if (firstSiteHouse() && custodyEnabled()) {
+      const permissions=(this.cls.get('user') as {permissions:string[]})?.permissions;
+      if (!hasPerm(permissions,'MENU_PROD_INBOUND','E') || !hasPerm(permissions,'MENU_PROD_INBOUND','A')
+          || [d.created_by,handover.created_by,handover.confirmed_by].includes(this.actor())) {
+        throw new ForbiddenException('首场冻结和过账须由独立复核岗办理');
+      }
+    }
     if (handover.payload.gradeCoverageVerified !== true) {
       await assertNewHandoverGrades(m, reports.filter(report => handover.payload.sources.some((source: FormalSourceAllocation) => source.dailyLogId === Number(report.id))));
     }
@@ -502,7 +659,17 @@ export class ProductionInboundDocumentsService {
         farmCode:context.farmCode,siteCode:context.siteCode,sourceProfileCode:profile.profileCode,
         gradeCode:item.gradeCode,specCode:item.specCode ?? 'LOOSE',usage:'stock' },m);
       assertApprovedEggSku(approval,sku,d.payload.warehouseCode);
-      const domain = approval ? { sourceDomainId:await requireEggProductDomain(m,profile,d.scope_id,
+      // An older profile still has to belong to this exact house/warehouse/product.
+      // Pre-manifest scopes have no opening claim. Linked domains always need the
+      // original receipt, including when the profile predates commercial approvals.
+      const [member] = await m.query(`SELECT d.inventory_domain_id, s.evidence->>'manifestId' AS manifest_id
+        FROM production_inventory_domains d JOIN production_cutover_scopes s ON s.id=d.scope_id
+        WHERE d.scope_id=$1 AND d.company_code=$2 AND d.warehouse_code=$3 AND d.product_code=$4
+          AND s.warehouse_code=d.warehouse_code AND s.state='ACTIVE' FOR SHARE OF d,s`,
+        [d.scope_id,d.company_code,d.payload.warehouseCode,sku.productCode]);
+      if (!member || (firstSiteHouse() && !member.inventory_domain_id)) throw new ConflictException({code:'EGG_SOURCE_PRODUCT_DOMAIN_REQUIRED',
+        message:'该舍、仓库尚未开通本品目，请先核对正式库存范围'});
+      const domain = firstSiteHouse() || approval || member.inventory_domain_id || member.manifest_id ? { sourceDomainId:await requireEggProductDomain(m,profile,d.scope_id,
         d.payload.warehouseCode,sku.productCode) } : {};
       const sources: FormalSourceAllocation[] = []; let remaining = item.quantity;
       for (const r of reports) {
@@ -751,7 +918,7 @@ export class ProductionInboundDocumentsService {
       await this.lockCreation(m,original.company_code,input.intentKey);
       await this.lockDay(m,original);
       const prior = await m.query('SELECT * FROM production_inbound_documents WHERE company_code=$1 AND intent_key=$2', [original.company_code,input.intentKey]);
-      if (prior.length) { this.authorize(prior[0].company_code,prior[0].payload.warehouseCode);
+      if (prior.length) { this.authorize(prior[0].company_code,prior[0].payload.warehouseCode,prior[0].house_code);
         if (prior[0].creation_hash!==creationHash) throw new ConflictException('同一冲销意图内容不同'); return prior[0]; }
       const current = await this.currentDocument(m,originalId);
       if (current.kind !== 'INBOUND' || current.state !== 'POSTED') throw new ConflictException('只能冲销已过账的正式原入库单');
@@ -1023,7 +1190,7 @@ export class ProductionInboundDocumentsService {
   }
   private async stockScope(company: string, house: string, day: string, warehouse: string): Promise<StockTraceScope> {
     text(company,'公司'); text(house,'鸡舍'); text(warehouse,'仓库'); assertEggDate(day);
-    this.authorize(company,warehouse);
+    this.authorize(company,warehouse,house);
     await this.context(company,house);
     return {company,warehouse,house,day,authority:this.cls.get('dataScope') as DataScopeContext};
   }
@@ -1032,8 +1199,10 @@ export class ProductionInboundDocumentsService {
     const [active] = await m.query(`SELECT 1 FROM production_cutover_scopes s
       JOIN wms_warehouses w ON w.company_code=s.company_code AND w.warehouse_code=$4
       WHERE s.company_code=$1 AND s.house_code=$2 AND s.state IN ('ACTIVE','SUSPENDED')
-        AND s.first_production_date<=$3::date LIMIT 1`,
-      [scope.company,scope.house,scope.day,scope.warehouse]);
+        AND s.first_production_date<=$3::date
+        AND (NOT $5::boolean OR EXISTS (SELECT 1 FROM production_inventory_domains d
+          WHERE d.scope_id=s.id AND d.company_code=s.company_code AND d.warehouse_code=w.warehouse_code)) LIMIT 1`,
+      [scope.company,scope.house,scope.day,scope.warehouse,Boolean(firstSiteHouse())]);
     if (!active) throw new ConflictException('测试期记录已归档或该范围尚未启用');
   }
 
@@ -1078,6 +1247,7 @@ export class ProductionInboundDocumentsService {
     const stockScope = await this.stockScope(company,house,day,warehouse);
     return this.db.transaction(async m => {
       const identity = { company_code:company,house_code:house,production_date:day,payload:{ warehouseCode:warehouse } };
+      if (firstSiteHouse()) await this.readStockScope(m,stockScope);
       const scope = await this.lockDay(m,identity,false,false);
       const {reports,sourceReviewRequired,noReport} = await inspectProductionSourceReports(m,{companyCode:company,houseCode:house,productionDate:day},false,diagnostics);
       const usage = await this.usage(m,identity);

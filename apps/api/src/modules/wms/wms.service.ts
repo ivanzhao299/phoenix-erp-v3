@@ -1,3 +1,4 @@
+import { outboundOwnership, stockAdministrator } from './outbound-ownership';
 import { acceptedTransferCost, readTransferCost, transferCostAmount } from './transfer-cost';
 import { createHash, randomUUID } from 'node:crypto';
 import { quantityTicks } from './stock-quantity';
@@ -47,6 +48,37 @@ import { resolveInventoryClass,allowedInventoryClassesForSales } from './invento
  */
 @Injectable()
 export class WmsService {
+  // Isolated pilot database. All quantity effects share the caller's locked document transaction.
+  static async postPilotLeg(db: EntityManager, row: {
+    lot: string; location: string; doc: string; version: number; leg: number; actor: string;
+    inventory: string; policy: object; intent: string; qty: number; status: string; reversal?: string;
+  }) {
+    if (!db.queryRunner?.isTransactionActive || !Number.isSafeInteger(row.qty) || !row.qty)
+      throw new Error('Invalid inventory transaction');
+    const [eligible] = await db.query(`SELECT l.id FROM r1_lots l JOIN r1_documents d ON d.id=$2
+      AND d.anchor=l.warehouse AND d.company=l.company AND d.version=$6
+      AND ((d.kind IN ('opening','handover') AND d.stage='POSTED' AND d.id=l.doc)
+        OR (d.kind='inspection' AND d.stage='APPLIED' AND d.data->>'lot'=l.id::text)
+        OR (d.kind IN ('t.receipt','t.issue','t.restore','t.pack','t.reserve','t.ship','t.return','t.purchaseBack','t.back','t.cancel','t.transferOut','t.transferIn','t.loss','t.recall','t.restockOut','t.restockIn','t.ticket','t.retail','t.retailBack','t.voidTicket','t.rework')
+          AND d.stage='POSTED' AND (d.data->'moves'->($7::int-1)) =
+          jsonb_build_object('lot',l.id,'location',$3::uuid,'status',$4::text,'qty',$8::int))
+        OR (d.kind='reversal' AND d.stage='APPLIED' AND d.data->>'ref'=l.doc::text))
+      JOIN r0_records p ON p.id=$3 AND p.kind='location' AND p.company=l.company::text
+      JOIN r0_records z ON z.id::text=p.data->>'zone' AND z.data->>'warehouse'=l.warehouse::text
+      JOIN r0_records s ON s.kind='dict' AND s.state='ACTIVE' AND s.data->>'group'='INV_STOCK_STATUS'
+        AND s.data->>'value'=$4
+      WHERE l.id=$1 AND NOT EXISTS(SELECT 1 FROM r1_documents c WHERE c.anchor=l.warehouse
+        AND c.kind='close' AND c.stage='SEALED' AND c.data->>'day'>=$5)
+      AND NOT EXISTS(SELECT 1 FROM r1_documents pcount WHERE pcount.kind='t.count' AND pcount.stage='PENDING' AND pcount.data->>'location'=$3::uuid::text)
+      FOR UPDATE OF d`, [row.lot,row.doc,row.location,row.status,row.inventory,row.version,row.leg,row.qty]);
+    if (!eligible) throw new Error('Invalid inventory source or sealed day');
+    await db.query(`INSERT INTO inv_ledger(lot,location,doc,version,leg,actor,inventory,policy,intent,qty,status,reversal)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [row.lot,row.location,row.doc,row.version,row.leg,row.actor,row.inventory,row.policy,row.intent,row.qty,row.status,row.reversal ?? null]);
+    const [negative] = await db.query('SELECT 1 FROM inv_batches WHERE lot=$1 AND qty<0', [row.lot]);
+    if (negative) throw new Error('Negative inventory segment');
+  }
+
   private static readonly PURCHASE_RECEIPT_WAREHOUSE_TYPES = new Set([
     'FEED', 'MEDICINE', 'PURCHASE_RECV', 'RAW_MATERIAL',
   ]);
@@ -61,6 +93,20 @@ export class WmsService {
     @Optional() @Inject(TEMP_REVERSAL_APPROVAL_VERIFIER)
     private readonly tempCorrectionAuthority?: TempReversalApprovalVerifier,
   ) {}
+
+  outboundOwner(no: string, cmd?: Parameters<typeof outboundOwnership>[3]) {
+    const actor = stockAdministrator(this.cls.get('user'), this.cls.get('dataScope')?.isGlobal === true);
+    return outboundOwnership(this.em, no, actor, cmd);
+  }
+
+  private receiptCost(value: unknown): string | null {
+    if (value == null) return null;
+    // The contract is an exact decimal string per base unit, in the company's accounting currency.
+    if (typeof value !== 'string' || !/^(0|[1-9]\d{0,11})(\.\d{1,4})?$/.test(value)) {
+      throw new BadRequestException('采购成本须为非负十进制字符串，最多十二位整数、四位小数');
+    }
+    return value;
+  }
 
   /** Internal approved opening entry. Never accepts stock values, source flags or actor identity from an HTTP body. */
   async postApprovedOpening(manager:EntityManager,manifestId:string):Promise<Record<string,unknown>> {
@@ -697,7 +743,7 @@ export class WmsService {
             WHERE table_schema = current_schema()
               AND table_name = 'wms_inbound_items'
               AND column_name = ANY($1::text[])`,
-          [identityColumns],
+          [identityColumns.concat('unit_cost')],
         );
       } catch {
         // Legacy test doubles and pre-migration adapters may not model metadata
@@ -705,7 +751,8 @@ export class WmsService {
         identityColumnRows = [];
       }
       const supportsCanonicalIdentity = Array.isArray(identityColumnRows)
-        && new Set(identityColumnRows.map((row: any) => row.column_name)).size === identityColumns.length;
+        && identityColumns.every(key => identityColumnRows.some(row => row.column_name === key));
+      const hasCost = identityColumnRows.some(row => row.column_name === 'unit_cost');
       const optionalHeaderFields = ['item_name', 'item_type', 'material_type', 'material_code', 'sku_code', 'unit', 'remark'];
       const headerColumns = await manager.query(
         `SELECT column_name FROM information_schema.columns
@@ -720,15 +767,43 @@ export class WmsService {
         if (!items.length) throw new BadRequestException(`入库单 ${taskNo} 明细不能为空`);
         const warehouseCode = this.nonEmptyString(doc?.warehouse_code);
         await this.assertWritableWarehouse(warehouseCode, `入库单 ${taskNo}`);
+        const costs = items.map((item: any) => {
+          if (item?.unitCost != null) throw new BadRequestException('请使用 unit_cost');
+          const cost = this.receiptCost(item?.unit_cost);
+          if (cost !== null) {
+            stockAdministrator(this.cls.get('user'), this.cls.get('dataScope')?.isGlobal === true);
+            if (!hasCost) throw new ConflictException('采购成本列未升级');
+            if (String(doc.type).toUpperCase() !== 'PURCHASE' || item.cost_basis !== 'BASE') {
+              throw new BadRequestException('仅采购收货可录入基本单位成本');
+            }
+          }
+          return cost;
+        });
         const existing = await manager.query('SELECT task_no,status FROM wms_inbound WHERE task_no=$1 FOR UPDATE', [taskNo]);
         if (existing.length) {
           if (String(existing[0].status).toUpperCase() !== 'PENDING') {
             throw new BadRequestException(`入库单 ${taskNo} 已存在且状态不可幂等创建`);
           }
-          const existingItems = await manager.query('SELECT COUNT(*)::int AS count FROM wms_inbound_items WHERE task_no=$1', [taskNo]);
-          if (Number(existingItems[0]?.count || 0) !== items.length) {
-            throw new BadRequestException(`入库单 ${taskNo} 幂等键冲突，明细不一致`);
-          }
+          const [header] = await manager.query(`SELECT warehouse_code,company_code,type,date::text AS date
+            FROM wms_inbound WHERE task_no=$1`,[taskNo]);
+          const saved = await manager.query(`SELECT i.batch_no,i.product_code,i.qty,i.quantity_snapshot,
+            to_jsonb(i)->>'material_code' AS material_code,to_jsonb(i)->>'sku_code' AS sku_code,
+            to_jsonb(i)->>'item_type' AS item_type,to_jsonb(i)->>'unit_cost' AS unit_cost
+            FROM wms_inbound_items i WHERE task_no=$1 ORDER BY id FOR SHARE`,[taskNo]);
+          const match = header?.warehouse_code === warehouseCode && header.type === String(doc.type || 'GENERIC').toUpperCase()
+            && (!doc.company_code || header.company_code === doc.company_code) && header.date === (doc.date || null)
+            && saved.length === items.length && saved.every((row: any, line: number) => {
+              const item = items[line];
+              const code = this.nonEmptyString(item.sku_code || item.material_code || item.product_code || item.item);
+              const basis = row.quantity_snapshot?.basis;
+              const requested = item.quantityBasis;
+              const fixed = (cost: string | null) => cost == null ? null : cost.split('.')[0] + '.' + (cost.split('.')[1] || '').padEnd(4, '0');
+              return code && (row.sku_code || row.material_code || row.product_code) === code
+                && (!row.item_type || !item.item_type || row.item_type === item.item_type)
+                && row.batch_no === this.nonEmptyString(item.batch_no) && Number(row.qty) === Number(item.qty ?? item.expected_qty)
+                && (!basis || basis === (requested || 'BASE')) && fixed(row.unit_cost) === fixed(costs[line]);
+            });
+          if (!match) throw new ConflictException('入库单幂等键冲突，单据、明细或成本不一致');
           created.push({ task_no: taskNo, status: 'PENDING', idempotent: true });
           continue;
         }
@@ -768,27 +843,29 @@ export class WmsService {
            VALUES (${fields.map((_, i) => '$' + (i + 1)).join(',')},now(),now())`,
           fields.map(([, value]) => value),
         );
-        for (const { input: item, identity, qty, quantitySnapshot } of resolvedItems) {
+        for (const [line, { input: item, identity, qty, quantitySnapshot }] of resolvedItems.entries()) {
+          const costColumn = hasCost ? ',unit_cost' : '';
+          const costArgs = hasCost ? [costs[line]] : [];
           if (supportsCanonicalIdentity) {
             await manager.query(
               `INSERT INTO wms_inbound_items (
                  task_no,batch_no,product_code,item_type,material_code,sku_code,material_type,unit,
-                 qty,actual_qty,broken_qty,quantity_snapshot,identity_snapshot
+                 qty,actual_qty,broken_qty,quantity_snapshot,identity_snapshot${costColumn}
                )
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::numeric,0,0,$10::jsonb,$11::jsonb)`,
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::numeric,0,0,$10::jsonb,$11::jsonb${hasCost ? ',$12::numeric' : ''})`,
               [
                 taskNo, this.nonEmptyString(item?.batch_no), identity.productCode,
                 identity.itemType, identity.materialCode, identity.skuCode, identity.materialType, identity.unit,
                 qty, quantitySnapshot == null ? null : JSON.stringify(quantitySnapshot),
-                JSON.stringify({ itemType: identity.itemType, materialCode: identity.materialCode, skuCode: identity.skuCode, productCode: identity.productCode, materialType: identity.materialType, unit: identity.unit }),
+                JSON.stringify({ itemType: identity.itemType, materialCode: identity.materialCode, skuCode: identity.skuCode, productCode: identity.productCode, materialType: identity.materialType, unit: identity.unit }), ...costArgs,
               ],
             );
           } else {
             await manager.query(
-              `INSERT INTO wms_inbound_items (task_no,batch_no,product_code,qty,actual_qty,broken_qty,quantity_snapshot)
-               VALUES ($1,$2,$3,$4::numeric,0,0,$5::jsonb)`,
+              `INSERT INTO wms_inbound_items (task_no,batch_no,product_code,qty,actual_qty,broken_qty,quantity_snapshot${costColumn})
+               VALUES ($1,$2,$3,$4::numeric,0,0,$5::jsonb${hasCost ? ',$6::numeric' : ''})`,
               [taskNo, this.nonEmptyString(item?.batch_no), identity.productCode || identity.skuCode || identity.materialCode,
-                qty, quantitySnapshot == null ? null : JSON.stringify(quantitySnapshot)],
+                qty, quantitySnapshot == null ? null : JSON.stringify(quantitySnapshot), ...costArgs],
             );
           }
         }
@@ -1176,12 +1253,9 @@ export class WmsService {
         // 正常入库：actual_qty → AVAILABLE batch
         if (actualQty > 0) {
           const inventoryClass = resolveInventoryClass(gradeCode);
-          // INV-401：采购入库计价——PURCHASE 从 wms_inbound_items.unit_cost
-          // （基线建表列 DECIMAL(18,4) DEFAULT 0）取收货单价；其余入库类型按 0
-          // （与列默认一致，语义不变）。to_jsonb 投影缺列/NULL 环境安全回退 0。
+          // Confirmation reads the persisted base-unit cost only. Zero in inv_batches remains pending.
           const purchaseUnitCost = String(task.type ?? '').toUpperCase() === 'PURCHASE'
-            ? Math.max(0, Number(savedLine?.unit_cost) || 0)
-            : 0;
+            ? this.receiptCost(savedLine?.unit_cost) ?? 0 : 0;
           const posted = await manager.query(
           `INSERT INTO inv_batches (
              batch_no, product_code, sku_code, material_code, item_type, material_type,
@@ -1218,6 +1292,7 @@ export class WmsService {
                 AND inv_batches.product_code IS NOT DISTINCT FROM EXCLUDED.product_code
                 AND inv_batches.item_type IS NOT DISTINCT FROM EXCLUDED.item_type
                 AND inv_batches.unit IS NOT DISTINCT FROM EXCLUDED.unit
+                ${String(task.type ?? '').toUpperCase() === 'PURCHASE' ? 'AND inv_batches.unit_cost IS NOT DISTINCT FROM EXCLUDED.unit_cost' : ''}
               RETURNING batch_no`,
             [baseBatchNo, productCode, skuCode, materialCode, itemType, materialType, unit, actualQty, warehouseCode, locationCode, storeCode, companyCode, task.date || null, snapshot?.gradeCode ?? gradeCode ?? null, snapshot?.specCode ?? null, snapshot ? 1 : null, varietyCode, inventoryClass, purchaseUnitCost],
           );

@@ -1,9 +1,22 @@
 import type { NextConfig } from "next";
 import path from "path";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+// Same version in the browser and HEAD route, even for local builds without a Git SHA.
+const financeRevision = createHash('sha256');
+financeRevision.update(process.env.NEXT_PUBLIC_BUILD_SHA || process.env.GITHUB_SHA || '');
+for (const file of [
+  'src/app/(admin)/finance2/page.tsx', 'src/app/(admin)/finance2/expenses/page.tsx',
+  'src/app/(mobile)/mobile/expenses/page.tsx', 'src/app/(admin)/finance2/client-revision/route.ts',
+  'src/lib/finance-upgrade.tsx', 'src/lib/expense-reimbursements.ts', 'public/sw.js',
+]) financeRevision.update(readFileSync(path.resolve(__dirname, file)));
 
 const monorepoRoot = path.resolve(__dirname, "../..");
 
 const nextConfig: NextConfig = {
+  env: { NEXT_PUBLIC_FINANCE_REVISION: financeRevision.digest('hex').slice(0, 40) },
+  ...(process.env.NEXT_PUBLIC_FIRST_SITE_TRIAL === '1' ? { devIndicators: false as const } : {}),
   // Turbopack root = monorepo 根目录（防止误判到 /Users/mac/package-lock.json）
   turbopack: { root: monorepoRoot },
 
@@ -57,16 +70,22 @@ const nextConfig: NextConfig = {
 
   // ── 生产构建安全头 ───────────────────────────────────────────────
   async headers() {
+    const pilot = process.env.NEXT_PUBLIC_FIRST_SITE ?? '0';
+    if (!['0', '1'].includes(pilot)) throw new Error('FIRST_SITE_BUILD_INVALID');
     return [
       {
         source: "/(.*)",
         headers: [
+          { key: "X-Phoenix-Web-First-Site", value: pilot },
           { key: "X-Content-Type-Options",    value: "nosniff" },
           { key: "X-Frame-Options",           value: "SAMEORIGIN" },
           { key: "X-XSS-Protection",          value: "1; mode=block" },
           { key: "Referrer-Policy",           value: "strict-origin-when-cross-origin" },
         ],
       },
+      ...['/finance2', '/finance2/expenses', '/mobile/expenses', '/sw.js', '/sw-init.js'].map(source => ({
+        source, headers: [{ key: 'Cache-Control', value: 'private, no-store, max-age=0' }],
+      })),
       // 静态资源缓存：仅生产环境设长缓存，开发环境不干预（让 Turbopack 自行管理）
       ...(process.env.NODE_ENV === "production" ? [{
         source: "/_next/static/(.*)",

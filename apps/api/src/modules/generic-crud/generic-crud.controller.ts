@@ -1,3 +1,4 @@
+import { presentSaleOwners } from '../wms/outbound-ownership';
 import { InjectEntityManager } from '@nestjs/typeorm';
 import { EntityManager } from 'typeorm';
 import { removeEggSourceManagedRole } from '../../auth/egg-source-organization-grants';
@@ -576,6 +577,17 @@ export class GenericCrudController {
 
     if (isInventoryFactTable(table)) {
       const allowedWarehouseCodes = isGlobal ? null : (tableScope?.allowedWarehouseCodes ?? []);
+      if (table === 'inv_ledger') {
+        const { withTotal, ...filters } = query;
+        if (withTotal === 'true') {
+          const page = await this.crudService.findInventoryLedgerPage(filters, allowedWarehouseCodes);
+          if (this.entityManager && tableScope) await presentSaleOwners(this.entityManager, page.data, tableScope, true);
+          return { code: 200, ...page };
+        }
+        const data = await this.crudService.findAllInventoryScoped(table, filters, allowedWarehouseCodes);
+        if (this.entityManager && tableScope) await presentSaleOwners(this.entityManager, data, tableScope, true);
+        return { code: 200, data };
+      }
       const data = await this.crudService.findAllInventoryScoped(table, query, allowedWarehouseCodes);
       return { code: 200, data };
     }
@@ -602,6 +614,9 @@ export class GenericCrudController {
     const effectiveQuery = this.applyWarehouseScope(table, baseQuery, tableScope);
 
     const data = await this.crudService.findAll(table, effectiveQuery);
+    if (table === 'wms_outbound' && this.entityManager && tableScope) {
+      await presentSaleOwners(this.entityManager, data, tableScope, false);
+    }
     return { code: 200, data };
   }
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { approvalRoute } from '@/lib/first-site';
 import { useEffect, useRef, useState } from 'react';
 import PageHeader from '@/components/PageHeader';
 import { DataTableV3, DrawerV2, StatusBadge } from '@/components/design-system';
@@ -68,7 +69,7 @@ function TaskDetail({task,canEdit,onSigned,pending,remember,stateLabel}:{task:Ta
       }
       assertBoundSession(session);
       remember(signature);
-      const route=rev?'production-inbound-documents':'production-cutovers';
+      const route=rev?'production-inbound-documents':approvalRoute;
       const action=rev?'financial-clearance':'sign';
       const receipt=await request<{id:string}>(`/v2/inventory/${route}/${task.id}/${action}`,{
         method:'POST',bindSession:session,retry:false,body:JSON.stringify(signature.body),

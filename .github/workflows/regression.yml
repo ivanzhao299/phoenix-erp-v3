@@ -30,6 +30,9 @@ env:
   #   main.ts 仅在 NODE_ENV=production 时禁止本变量（fail-closed），CI(NODE_ENV=test)安全。
   ENABLE_DEV_LOGIN: "true"
 
+permissions:
+  contents: read
+
 jobs:
   regression:
     runs-on: ubuntu-latest
@@ -62,7 +65,7 @@ jobs:
           --health-interval 10s --health-timeout 5s --health-retries 10
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Install psql client + jq
         run: |
@@ -73,12 +76,12 @@ jobs:
           sudo ln -sf $(which psql) /Applications/Postgres.app/Contents/Versions/18/bin/psql
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 9
 
       - name: Setup Node 20
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: "20"
           cache: pnpm
@@ -299,50 +302,37 @@ jobs:
           ADMIN_PASS: admin123
         run: bash scripts/g5c-rbac-audit.sh "$API_BASE"
 
-      - name: Dump API log on failure
+      - name: Record a failure without exporting the API log
         if: failure()
-        run: |
-          echo "=== API log (last 200 lines) ==="
-          tail -200 "$RUNNER_TEMP/api.log" || true
-
-      # ── 失败告警 ──────────────────────────────────────────────────
-      # 在 repo Settings → Secrets 配置：
-      #   ALERT_WEBHOOK_URL   — 飞书/钉钉/Slack incoming webhook
-      #   ALERT_WEBHOOK_TYPE  — feishu / dingtalk / slack（默认 slack）
-      # 若都未配置，本步骤静默跳过
-      - name: Send failure alert to webhook
-        if: failure() && env.ALERT_WEBHOOK_URL != ''
-        env:
-          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
-          ALERT_WEBHOOK_TYPE: ${{ secrets.ALERT_WEBHOOK_TYPE || 'slack' }}
-          GH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          GH_BRANCH: ${{ github.ref_name }}
-          GH_SHA: ${{ github.sha }}
-          GH_ACTOR: ${{ github.actor }}
-        run: |
-          TITLE="🚨 Phoenix ERP V3 CI Regression FAILED"
-          MSG="branch=\`$GH_BRANCH\` sha=\`${GH_SHA:0:8}\` actor=\`$GH_ACTOR\`\n查看：$GH_RUN_URL"
-
-          case "$ALERT_WEBHOOK_TYPE" in
-            feishu)
-              curl -sS -X POST "$ALERT_WEBHOOK_URL" \
-                -H 'Content-Type: application/json' \
-                -d "{\"msg_type\":\"text\",\"content\":{\"text\":\"$TITLE\n$MSG\"}}" || true
-              ;;
-            dingtalk)
-              curl -sS -X POST "$ALERT_WEBHOOK_URL" \
-                -H 'Content-Type: application/json' \
-                -d "{\"msgtype\":\"text\",\"text\":{\"content\":\"$TITLE\n$MSG\"}}" || true
-              ;;
-            slack|*)
-              curl -sS -X POST "$ALERT_WEBHOOK_URL" \
-                -H 'Content-Type: application/json' \
-                -d "{\"text\":\"*$TITLE*\n$MSG\"}" || true
-              ;;
-          esac
+        run: echo 'Regression failed. Inspect the failed step and reproduce with the isolated fixture.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Close owned background API fixture
         if: always()
         env:
           BACKGROUND_FIXTURE_POSTGRES_ID: ${{ job.services.postgres.id }}
         run: bash scripts/ci/background-control-api-fixture.sh cleanup
+
+  notify:
+    needs: regression
+    if: failure() && needs.regression.result == 'failure' && github.event_name == 'push' && github.ref_protected && vars.PHOENIX_CI_ALERTS == 'enabled'
+    environment: ci-notifications
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Send only the failed run link from the protected notification environment
+        env:
+          WEBHOOK: ${{ secrets.ALERT_WEBHOOK_URL }}
+          CHANNEL: ${{ secrets.ALERT_WEBHOOK_TYPE || 'slack' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$WEBHOOK" == https://* ]]
+          text="Phoenix regression failed $RUN_URL"
+          case "$CHANNEL" in
+            feishu) data=$(jq -cn --arg t "$text" '{msg_type:"text",content:{text:$t}}') ;;
+            dingtalk) data=$(jq -cn --arg t "$text" '{msgtype:"text",text:{content:$t}}') ;;
+            slack) data=$(jq -cn --arg t "$text" '{text:$t}') ;;
+            *) exit 1 ;;
+          esac
+          curl --fail --silent --max-time 15 --output /dev/null -H 'Content-Type: application/json' --data "$data" "$WEBHOOK"

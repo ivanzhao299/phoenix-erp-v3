@@ -1,5 +1,6 @@
 'use client';
 
+import { firstSite, retiredFirstSitePath } from '@/lib/first-site';
 import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
@@ -291,6 +292,7 @@ export default function MobileHomePage() {
   const [todoCount, setTodoCount] = useState(0);
   const [notifCount, setNotifCount] = useState(0);
   useEffect(() => {
+    if (firstSite) return;
     let active = true;
     Promise.allSettled([approvalApi.getTaskCount(), notificationApi.unreadCount()]).then(([todoRes, notifRes]) => {
       if (!active) return;
@@ -341,7 +343,7 @@ export default function MobileHomePage() {
   // 按权限过滤：有 pageKey 的卡片做统一门控（JWT 动态权限 + 多角色矩阵 + 别名），
   // 无 pageKey 的始终显示。多角色：用 roles[] 全集而非单一主角色，杜绝"主角色未覆盖→白屏"。
   const mobileSubject = { role: user?.role, roles: user?.roles, permissions: user?.permissions };
-  const visibleCards = NAV_CARDS.filter(card => !card.pageKey || canAccessMobile(card.pageKey, mobileSubject));
+  const visibleCards = NAV_CARDS.filter(card => !retiredFirstSitePath(card.href ?? '') && (!card.pageKey || canAccessMobile(card.pageKey, mobileSubject)));
   // 功能卡（带 pageKey 且通过权限）数量——为 0 说明该账号未分配任何手机端功能
   const functionalCardCount = visibleCards.filter(c => c.pageKey).length;
   const badgeCounts: Record<string, number> = {

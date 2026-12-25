@@ -16,7 +16,8 @@ import { diskStorage } from 'multer';
 import { extname, join } from 'path';
 import { mkdirSync, readFileSync, unlinkSync } from 'fs';
 import { PDFDocument } from 'pdf-lib';
-import sharp = require('sharp');
+// Sharp's CommonJS runtime exports the callable directly.
+const sharp: typeof import('sharp').default = require('sharp');
 import { Repository } from 'typeorm';
 import { FileMetadataEntity } from '../file/entities/file-metadata.entity';
 import { MenuGuard, RequireAnyMenu } from '../../common/guards/menu.guard';

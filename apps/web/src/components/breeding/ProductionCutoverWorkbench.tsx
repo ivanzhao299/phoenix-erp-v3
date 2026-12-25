@@ -1,5 +1,6 @@
 'use client';
 
+import { firstSite, approvalRoute } from '@/lib/first-site';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import CutoverExecutionReceipt from './CutoverExecutionReceipt';
 import ProductionCutoverStatePanel from './ProductionCutoverStatePanel';
@@ -16,7 +17,7 @@ import { useDictOptions } from '@/hooks/useDictOptions';
 import request from '@/lib/api-client';
 import s from './ProductionInboundWorkbench.module.css';
 
-const endpoint='/v2/inventory/production-cutovers';
+const endpoint='/v2/inventory/'+approvalRoute;
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Singapore'}).format(new Date());
 type Fact=Record<string,unknown>;
 interface Decision {batchNo:string;disposition:string;evidenceFileId:string;reason:string}
@@ -73,7 +74,7 @@ function ActorCutoverWorkbench(){
   const evidenceRequest=useRef(0),evidenceBoundary=JSON.stringify({companyCode:form.companyCode,warehouseCode:form.warehouseCode,houses:form.houses,productCodes:form.products.map(product=>product.productCode)});
   const confirmedPreview=freezePreview?.id===selected?.id&&freezePreview?.version===selected?.version?freezePreview:null;
   const evidence=confirmedPreview??(evidenceState?.boundaryKey===evidenceBoundary?evidenceState:null);
-  const actor=String(p.user.userId??p.user.id??''),storageKey=`production-cutover:v1:${actor}`;
+  const actor=String(p.user.userId??p.user.id??''),storageKey=firstSite?`production-admission:v1:${actor}`:`production-cutover:v1:${actor}`;
   const editable=restored===storageKey&&!busy&&(!selected&&p.canCreate||selected?.state==='DRAFT'&&p.canEdit&&selected.created_by===actor),queryBoundary=!busy&&!selected,ownership={moduleCode:'PRODUCTION_CUTOVER',ownerType:'WAREHOUSE',ownerId:form.warehouseCode,companyCode:form.companyCode};
   const patch=(next:Partial<Form>)=>{setFreezePreview(null);setForm(old=>({...old,...next}));};
   const updateQuery=(change:Partial<typeof query>)=>{
@@ -187,7 +188,7 @@ function ActorCutoverWorkbench(){
   const sourceBatches=evidence?.snapshot.batches??selected?.snapshot?.batches??[];
   const transferProofs=evidence?.snapshot.crossCompanyProofs??selected?.snapshot?.crossCompanyProofs??[];
   return <main className={`${s.page} ${s.cutover}`} data-i18n-skip="true">
-    <PageHeader title={t('productionCutover.title','正式库存切换盘点')} subtitle={t('productionCutover.subtitle','按真实现场盘点准备交接，保留原始证据。')}/>
+    <PageHeader title={firstSite?'交库开通与扩品目':t('productionCutover.title','正式库存切换盘点')} subtitle={firstSite?'按舍核对期初，原批次沿用原账。业务、财务独立签认后另行批准启用。':t('productionCutover.subtitle','按真实现场盘点准备交接，保留原始证据。')}/>
     <p className={s.notice}>{t('productionCutover.off','当前仅开放盘点准备和签认。签认不启用业务，也不代表发布批准。请按实际盘点填写；没有现场依据时保留草稿。')}</p>
     {error&&<p role="alert" className={`${s.notice} ${s.error}`}>{error}</p>}
     {restoreFailed&&<button disabled={busy} onClick={()=>{setError('');setRestoreAttempt(n=>n+1);}}>{t('common.retry')}</button>}
@@ -257,7 +258,7 @@ function ActorCutoverWorkbench(){
         <label className={s.field}>{t('productionCutover.firstDay','首个正式产蛋日')}<input type="date" value={h.firstProductionDate} disabled={!editable||extend||!!form.extension} onChange={e=>patch({houses:form.houses.map((v,index)=>index===i?{...v,firstProductionDate:e.target.value}:v)})}/></label>
         {editable&&<button type="button" onClick={()=>patch({houses:form.houses.filter((_,index)=>i!==index)})}>{t('productionCutover.remove','移除')}</button>}
       </div>)}
-      {editable&&<HouseSelector value="" onChange={()=>{}} ariaLabel={t('productionCutover.addHouse','添加相关鸡舍')} onPick={option=>{const raw=option?.raw as Fact|undefined;if(!raw)return;const houseCode=String(raw.houseCode??raw.house_code??'');
+      {editable&&(!firstSite||!form.houses.length)&&<HouseSelector value="" onChange={()=>{}} ariaLabel={t('productionCutover.addHouse','添加相关鸡舍')} onPick={option=>{const raw=option?.raw as Fact|undefined;if(!raw)return;const houseCode=String(raw.houseCode??raw.house_code??'');
         if(raw.companyCode!==form.companyCode&&raw.company_code!==form.companyCode){setError(t('productionCutover.houseCompany','鸡舍与所选公司不匹配。'));return;}
         if(houseCode&&!form.houses.some(h=>h.houseCode===houseCode))patch({extension:undefined,houses:[...form.houses,{houseCode,firstProductionDate:''}]});}}/>}
       <h2>{t('productionCutover.totals','实盘产品总数（枚）')}</h2>
@@ -289,16 +290,16 @@ function ActorCutoverWorkbench(){
       <h2>{t('productionCutover.oldStocks','原批次及来源后代')}</h2>
       {sourceBatches.map(b=>{const no=String(b.batch_no),d=form.decisions.find(d=>d.batchNo===no);return <div className={s.card} key={no}>
         <p>{no} · {String(b.warehouse_code??'')} · {String(b.sku_code??'')} · {String(b.qty??'')} {t('productionCutover.eggs','枚')}</p>
-        <DictSelect dictType="PRODUCTION_CUTOVER_DISPOSITION" value={d?.disposition??''} disabled={!editable} onChange={disposition=>changeDecision(no,{disposition})}/>
+        <DictSelect dictType="PRODUCTION_CUTOVER_DISPOSITION" allowedValues={firstSite?['CARRY_FORWARD']:undefined} value={d?.disposition??''} disabled={!editable} onChange={disposition=>changeDecision(no,{disposition})}/>
         <label className={s.field}>{t('productionCutover.reason','实际处置依据')}<textarea value={d?.reason??''} disabled={!editable} onChange={e=>changeDecision(no,{reason:e.target.value,evidenceFileId:form.evidenceFileIds[0]??''})}/></label>
       </div>;})}
       {(evidence?.references??selected?.references??[]).map(r=>{const d=form.referenceDecisions.find(d=>d.table===r.table&&d.rowSha256===r.rowSha256);return <div className={s.card} key={`${r.table}:${r.rowSha256}`}>
         <p>{t('productionCutover.reference','关联事实')} · {String(r.fact.order_no??r.fact.transfer_no??r.fact.return_no??r.fact.id??r.rowSha256.slice(0,12))} · {String(r.fact.status??r.fact.state??'')}</p>
-        <DictSelect dictType="PRODUCTION_CUTOVER_REFERENCE" value={d?.classification??''} allowedValues={['production_raw_receipts','production_conversion_documents'].includes(r.table)?['RESOLVED']:undefined} disabled={!editable} onChange={classification=>changeReference(r.table,r.rowSha256,{classification})}/>
+        <DictSelect dictType="PRODUCTION_CUTOVER_REFERENCE" value={d?.classification??''} allowedValues={firstSite||['production_raw_receipts','production_conversion_documents'].includes(r.table)?['RESOLVED']:undefined} disabled={!editable} onChange={classification=>changeReference(r.table,r.rowSha256,{classification})}/>
         <label className={s.field}>{t('productionCutover.reason','实际处置依据')}<textarea disabled={!editable} value={d?.reason??''} onChange={e=>changeReference(r.table,r.rowSha256,{reason:e.target.value,evidenceFileId:form.evidenceFileIds[0]??''})}/></label>
       </div>;})}
     </section>
-    <section className={s.card}><h2>{t('productionCutover.opening','独立实物期初明细')}</h2><p>{t('productionCutover.openingHelp','只录入尚无合法来源接续的实物；期初不计日产量、不占日报额度。未知日期留空，未知成本须明确选择。')}</p>
+    <section className={s.card}>{!firstSite&&<><h2>{t('productionCutover.opening','独立实物期初明细')}</h2><p>{t('productionCutover.openingHelp','只录入尚无合法来源接续的实物；期初不计日产量、不占日报额度。未知日期留空，未知成本须明确选择。')}</p>
       {form.openingLines.map((l,i)=><div className={s.card} key={i}><div className={s.grid}>
         <label className={s.field}>{t('productionCutover.sku','实物 SKU')}<SkuSelector ariaLabel={t('productionCutover.sku','实物 SKU')} value={l.skuCode} companyCode={form.companyCode} usage="stock" disabled={!editable} onChange={()=>{}} onPick={option=>{const raw=option?.raw as Fact|undefined;if(raw)updateLine(i,{skuCode:String(raw.sku_code??''),productCode:String(raw.product_code??''),gradeCode:String(raw.grade_code??''),specCode:String(raw.spec_code??'')});}}/></label>
         <label className={s.field}>{t('productionCutover.location','仓位')}<LocationSelector ariaLabel={t('productionCutover.location','仓位')} lookupEndpoint={`${endpoint}/locations?${new URLSearchParams({companyCode:form.companyCode,warehouseCode:form.warehouseCode})}`} warehouseCode={form.warehouseCode} value={l.locationCode} disabled={!editable} onChange={locationCode=>updateLine(i,{locationCode})}/></label>
@@ -310,7 +311,7 @@ function ActorCutoverWorkbench(){
         <label className={s.field}>{t('productionCutover.unitCost','财务核定单位成本')}<input inputMode="decimal" value={l.unitCost} disabled={!editable||l.costStatus!=='CONFIRMED'} onChange={e=>updateLine(i,{unitCost:e.target.value})}/></label>
         <label><input type="checkbox" checked={l.qualityConfirmed} disabled={!editable} onChange={e=>updateLine(i,{qualityConfirmed:e.target.checked})}/>{t('productionCutover.quality','已按实物质检确认')}</label>
       </div>{editable&&<button onClick={()=>patch({openingLines:form.openingLines.filter((_,index)=>index!==i)})}>{t('productionCutover.remove','移除')}</button>}</div>)}
-      {editable&&<button onClick={()=>patch({openingLines:[...form.openingLines,emptyLine()]})}>{t('productionCutover.addLine','添加实物明细')}</button>}
+      {editable&&<button onClick={()=>patch({openingLines:[...form.openingLines,emptyLine()]})}>{t('productionCutover.addLine','添加实物明细')}</button>}</>}
       <div className={s.actions}>
         <button disabled={busy||!editable||(!selected&&!p.canCreate)||(!!selected&&!p.canEdit)} onClick={()=>run(async()=>{const data=payload();const d=await request<Document>(selected?`${endpoint}/${selected.id}`:endpoint,
           {method:selected?'PATCH':'POST',body:JSON.stringify(selected?{...data,version:selected.version}:data)});await load(d.id,{refreshList:true});})}>{t('productionCutover.save','保存盘点草稿')}</button>

@@ -27,7 +27,7 @@ function createService() {
     if (sql.includes('SELECT COUNT(*)::text AS c')) return [{ c: '0' }];
     return [];
   });
-  return { service: new InventoryAnalyticsService({ query } as any), query };
+  return { service: new InventoryAnalyticsService({ transaction: (_level: string, run: (db: unknown) => unknown) => run({ query }) } as any), query };
 }
 
 describe('InventoryAnalyticsService', () => {
@@ -42,7 +42,7 @@ describe('InventoryAnalyticsService', () => {
       salesOutToAvailable30Day: 30 / 60,
       salesOutToAvailableByUnit: [{ unit: '枚', sold30Day: 30, available: 60, rate: 0.5 }],
     });
-    expect(query).toHaveBeenCalledTimes(9);
+    expect(query).toHaveBeenCalledTimes(10);
     for (const [, params] of query.mock.calls) expect(params).toEqual([['COMP-A'], ['WH-A'], null, null, null]);
     const actualSalesQuery = query.mock.calls.find(([sql]) => sql.includes("change_type IN ('FIFO_OUT','SALE_OUTBOUND')"))?.[0];
     expect(actualSalesQuery).toContain('GROUP BY COALESCE(NULLIF(btrim(b.unit)');

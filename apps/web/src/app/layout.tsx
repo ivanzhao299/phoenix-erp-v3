@@ -1,3 +1,4 @@
+import { firstSiteTrial } from '@/lib/first-site';
 import type { Metadata, Viewport } from "next";
 import { Providers } from "@/providers/providers";
 import "./inter.css";
@@ -42,6 +43,9 @@ export default function RootLayout({
         <link rel="stylesheet" href="/runtime-design-system.css" />
       </head>
       <body>
+        {firstSiteTrial && <div style={{background:'#fff1c2',color:'#603711',fontSize:13,height:32,lineHeight:'20px',boxSizing:'border-box',padding:'6px 8px',textAlign:'center',fontWeight:600}}>
+          {process.env.NEXT_PUBLIC_TRIAL_LANE==='business'?'业务试用':'岗位演练'} · 仅限合成数据和样例附件
+        </div>}
         <Providers>{children}</Providers>
       </body>
     </html>

@@ -5,6 +5,8 @@ import u from "@/styles/uix-utils.module.css";
 import { Receipt, Plus, RefreshCw, Send, ChevronRight, AlertTriangle, DollarSign, Calendar, Building2 } from 'lucide-react';
 import PageHeader from '@/components/PageHeader';
 import { StatusBadge, LoadingSkeleton } from '@/components/design-system';
+import { expenseFetch, FinanceUpgrade } from '@/lib/finance-upgrade';
+import { linkedReimbursements } from '@/lib/expense-reimbursements';
 import { usePermission } from '@/hooks/usePermission'; // G23-A 子 menu 分流
 import { DictSelect } from '@/components/shared-selectors/DictSelect';
 import { CompanySelector } from '@/components/shared-selectors/MasterDataSelectors';
@@ -72,7 +74,10 @@ interface Summary {
   approved: number;
   reimbursed: number;
   totalAmountOriginal: number;
+}
+interface ReimbursementCounts {
   pendingReimb: number;
+  approvedReimb: number;
   paidToday: number;
 }
 
@@ -83,7 +88,7 @@ function getToken() {
   return sessionStorage.getItem('phoenix_token') || localStorage.getItem('phoenix_token') || '';
 }
 async function apiFetch<T>(url: string, opts?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await expenseFetch(url, {
     ...opts,
     headers: {
       'Content-Type': 'application/json',
@@ -251,6 +256,7 @@ function ExpenseDrawer({
   onRefresh: () => void;
 }) {
   const { t } = useLanguage();
+  const { canView: canReadReimbursements } = usePermission('MENU_FIN2_REIMBURSE');
   const [data, setData] = useState<ExpenseRequest | null>(null);
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
@@ -259,17 +265,24 @@ function ExpenseDrawer({
   const [pickLoading, setPickLoading] = useState(false);
   const [approvers, setApprovers] = useState<ApprovalCandidate[]>([]);
   const [pickedApproverId, setPickedApproverId] = useState('');
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const d = await apiFetch<ExpenseRequest>(`/api/v2/finance/expenses/${id}`);
-      setData(d);
-    } finally {
-      setLoading(false);
-    }
-  }, [id]);
+  const load = useCallback(async (signal?: AbortSignal) => {
+    return apiFetch<ExpenseRequest>(`/api/v2/finance/expenses/${id}`, { signal }).then(async d => {
+      const linked = await linkedReimbursements<Reimbursement>(apiFetch, d, canReadReimbursements, signal)
+        .catch(() => {
+          if (!signal?.aborted) setError(t('fin2.expenses.reimb_load_failed', '关联报销暂不可用'));
+          return [];
+        });
+      if (!signal?.aborted) setData({ ...d, reimbursements: linked });
+    }).catch((e: unknown) => {
+      if (!signal?.aborted) setError(e instanceof Error ? e.message : t('fin2.common.load_failed','加载失败'));
+    }).finally(() => {
+      if (!signal?.aborted) setLoading(false);
+    });
+  }, [id, t, canReadReimbursements]);
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
   const action = async (url: string, body: Record<string, unknown> = {}) => {
     setActing(true);
@@ -316,7 +329,7 @@ function ExpenseDrawer({
     await action(`/api/v2/finance/expenses/${id}/submit`, { pickedApproverId });
   };
   return <DrawerV2 open title={loading || !data ? t('fin2.expenses.detail_title','费用详情') : data.expense_no} onClose={onClose} width={540}>
-      {loading || !data ? <div className="text-text-muted" style={{ padding: 28 }}>{t('fin2.expenses.loading_dots','加载中...')}</div> : <>
+      {!data && error ? <div role="alert">{error}</div> : loading || !data ? <div className="text-text-muted" style={{ padding: 28 }}>{t('fin2.expenses.loading_dots','加载中...')}</div> : <>
       <div style={{ marginBottom: 20 }}>
         <StatusBadge status={data.status} />
       </div>
@@ -496,7 +509,7 @@ function ExpenseDrawer({
         </div>}
 
       {/* 关联报销 */}
-      {data.reimbursements && data.reimbursements.length > 0 && <div>
+      {canReadReimbursements && data.reimbursements && data.reimbursements.length > 0 && <div>
           <div className="text-text-muted" style={{
         fontSize: 13,
         fontWeight: 700,
@@ -528,6 +541,8 @@ function ExpenseDrawer({
 
 export default function ExpensesPage() {
   // 对齐后端守卫:fin-expense.controller 写操作守卫父码 MENU_FIN2_EXPENSE:E,子码 _MASTER 后端不校验。
+  const { canView: canReadReimbursements } = usePermission('MENU_FIN2_REIMBURSE');
+  const [reimbursements, setReimbursements] = useState<ReimbursementCounts | null>(null);
   const { canCreate: canCreateExpense } = usePermission('MENU_FIN2_EXPENSE');
   const { t } = useLanguage();
   const [items, setItems] = useState<ExpenseRequest[]>([]);
@@ -541,40 +556,49 @@ export default function ExpensesPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [error, setError] = useState('');
   const pageSize = 20;
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const params = new URLSearchParams({
-        page: String(page),
-        pageSize: String(pageSize)
-      });
-      if (statusFilter) params.set('status', statusFilter);
-      if (typeFilter) params.set('expenseType', typeFilter);
-      const [list, sum] = await Promise.allSettled([apiFetch<{
-        data: ExpenseRequest[];
-        total: number;
-      }>(`/api/v2/finance/expenses?${params}`), apiFetch<Summary>('/api/v2/finance/expenses/summary')]);
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const params = new URLSearchParams({
+      page: String(page),
+      pageSize: String(pageSize)
+    });
+    if (statusFilter) params.set('status', statusFilter);
+    if (typeFilter) params.set('expenseType', typeFilter);
+    return Promise.allSettled([apiFetch<{
+      data: ExpenseRequest[];
+      total: number;
+    }>(`/api/v2/finance/expenses?${params}`, { signal }), apiFetch<Summary>('/api/v2/finance/expenses/summary', { signal }),
+      canReadReimbursements ? apiFetch<ReimbursementCounts>('/api/v2/finance/expenses/reimbursements/summary', { signal }) : null,
+    ]).then(([list, sum, reimb]) => {
+      if (signal?.aborted) return;
+      setError('');
+      setReimbursements(reimb.status === 'fulfilled' ? reimb.value : null);
       if (list.status === 'fulfilled') {
         setItems(list.value.data);
         setTotal(list.value.total);
+      } else {
+        setItems([]);
+        setTotal(0);
+        setError(t('fin2.common.load_failed', '加载失败'));
       }
-      if (sum.status === 'fulfilled') setSummary(sum.value);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : t('fin2.common.load_failed','加载失败'));
-    } finally {
-      setLoading(false);
-    }
-  }, [page, statusFilter, typeFilter]);
+      setSummary(sum.status === 'fulfilled' ? sum.value : null);
+    }).catch((e: unknown) => {
+      if (!signal?.aborted) setError(e instanceof Error ? e.message : t('fin2.common.load_failed','加载失败'));
+    }).finally(() => {
+      if (!signal?.aborted) setLoading(false);
+    });
+  }, [page, statusFilter, typeFilter, canReadReimbursements, t]);
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
   return <div>
+      <FinanceUpgrade busy={showCreate || selectedId !== null} />
       <PageHeader title={t('fin2.expenses.page_title','费用申请')} subtitle={t('fin2.expenses.page_subtitle','费用申请 · 审批流程 · 自动生成报销')} breadcrumb={[t('fin2.common.finance_mgmt','财务管理'), t('fin2.expenses.page_title','费用申请')]} actions={<div style={{
       display: 'flex',
       gap: 8
     }}>
-            <button onClick={() => void load()} disabled={loading} style={secondaryActionButton}>
+            <button onClick={() => { setLoading(true); void load(); }} disabled={loading} style={secondaryActionButton}>
               <RefreshCw size={13} style={{ animation: loading ? 'spin 1s linear infinite' : 'none' }} /> {t('fin2.common.refresh','刷新')}
             </button>
             {canCreateExpense && (
@@ -596,8 +620,10 @@ export default function ExpensesPage() {
           { label: t('fin2.expenses.kpi_pending','审批中'),    value: String(summary.pendingApproval),       tone: 'warning' as const },
           { label: t('fin2.common.approved','已审批'),    value: String(summary.approved),              tone: 'success' as const },
           { label: t('fin2.expenses.kpi_reimbursed','已报销'),    value: String(summary.reimbursed),            tone: 'brand'   as const },
-          { label: t('fin2.expenses.kpi_pending_reimb','待报销'),    value: String(summary.pendingReimb),          tone: 'warning' as const },
-          { label: t('fin2.expenses.kpi_paid_today','今日已付款'), value: String(summary.paidToday) + ' ' + t('fin2.common.count_unit','笔'),    tone: 'success' as const },
+          ...(canReadReimbursements && reimbursements ? [
+            { label: t('fin2.expenses.kpi_pending_reimb','待报销'), value: String(reimbursements.pendingReimb + reimbursements.approvedReimb), tone: 'warning' as const },
+            { label: t('fin2.expenses.kpi_paid_today','今日已付款'), value: String(reimbursements.paidToday) + ' ' + t('fin2.common.count_unit','笔'), tone: 'success' as const },
+          ] : []),
         ]).map(c => (
           <div key={c.label} style={kpiCardCompact(c.tone)}>
             <div style={kpiCardCompactLabel}>{c.label}</div>
@@ -609,6 +635,7 @@ export default function ExpensesPage() {
       {/* 筛选 工具栏 */}
       <div style={searchToolbar}>
         <select value={statusFilter} onChange={e => {
+        setLoading(true);
         setStatusFilter(e.target.value);
         setPage(1);
       }} style={{ ...inputField, width: 'auto', padding: '6px 12px', fontSize: 13 }}>
@@ -621,6 +648,7 @@ export default function ExpensesPage() {
           <option value="REIMBURSED">{t('fin2.expenses.kpi_reimbursed','已报销')}</option>
         </select>
         <select value={typeFilter} onChange={e => {
+        setLoading(true);
         setTypeFilter(e.target.value);
         setPage(1);
       }} style={{ ...inputField, width: 'auto', padding: '6px 12px', fontSize: 13 }}>
@@ -720,14 +748,14 @@ export default function ExpensesPage() {
       marginTop: 16,
       alignItems: 'center'
     }}>
-          {page > 1 && <button onClick={() => setPage(p => p - 1)} className="p-1.5 rounded-lg border border-border bg-bg-page text-text-muted hover:bg-bg-muted disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-sm px-3 py-1.5">
+          {page > 1 && <button onClick={() => { setLoading(true); setPage(p => p - 1); }} className="p-1.5 rounded-lg border border-border bg-bg-page text-text-muted hover:bg-bg-muted disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-sm px-3 py-1.5">
               {t('fin2.expenses.prev_page','上一页')}
             </button>}
           <span className="text-text-muted" style={{
         fontSize: 13,
         padding: '6px 14px'
       }}>{t('fin2.expenses.page_label','第')} {page} {t('fin2.expenses.page_unit','页')} / {t('fin2.common.total','共')} {Math.ceil(total / pageSize)} {t('fin2.expenses.page_unit','页')}</span>
-          {page * pageSize < total && <button onClick={() => setPage(p => p + 1)} className="p-1.5 rounded-lg border border-border bg-bg-page text-text-muted hover:bg-bg-muted disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-sm px-3 py-1.5">
+          {page * pageSize < total && <button onClick={() => { setLoading(true); setPage(p => p + 1); }} className="p-1.5 rounded-lg border border-border bg-bg-page text-text-muted hover:bg-bg-muted disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-sm px-3 py-1.5">
               {t('fin2.expenses.next_page','下一页')}
             </button>}
         </div>}

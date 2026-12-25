@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo, type CSSProperties, type ReactNode } from 'react';
+import { useState, useEffect, useMemo, type CSSProperties, type ReactNode } from 'react';
 import { currencySymbol } from '@/lib/currency';  // G61 多币种符号
 import { financeAlignmentSummary, financeSourceLabel, financeStatusLabel } from '@/lib/finance-report-logic';
 import u from "@/styles/uix-utils.module.css";
@@ -29,15 +29,44 @@ function getToken() {
   if (typeof window === 'undefined') return '';
   return sessionStorage.getItem('phoenix_token') || localStorage.getItem('phoenix_token') || '';
 }
-async function apiFetch<T>(url: string): Promise<T> {
-  const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${getToken()}`
+function useReport<T>(path: string) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<number | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      try {
+        const response = await fetch(`/api/v2/finance/reports/${path}`, {
+          headers: { Authorization: `Bearer ${getToken()}` },
+          signal,
+        });
+        if (!response.ok) {
+          if (!signal.aborted) setError(response.status);
+          return;
+        }
+        const result: T = await response.json();
+        if (!signal.aborted) {
+          if (result == null) setError(0);
+          else setData(result);
+        }
+      } catch {
+        if (!signal.aborted) setError(0);
+      }
     }
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+    void load();
+    return () => controller.abort();
+  }, [path]);
+  return { data, loading: data === null && error === null, error };
 }
+
+function ReportError({ status }: { status: number }) {
+  const { t } = useLanguage();
+  return <div role="alert"><Empty text={status === 403
+    ? t('fin2.reports.access_denied', '无权查看此报表')
+    : t('fin2.common.load_failed', '加载失败')} /></div>;
+}
+
 function fmt(n: number | string | null | undefined, dec = 2): string {
   return Number(n ?? 0).toLocaleString('zh-CN', {
     minimumFractionDigits: dec,
@@ -392,11 +421,7 @@ function FinanceAlignmentPanel({ data }: { data: OverviewData }) {
 function OverviewTab() {
   const { t, lang } = useLanguage();
   const companyNames = useMasterNames('company');
-  const [data, setData] = useState<OverviewData | null>(null);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    apiFetch<OverviewData>('/api/v2/finance/reports/overview').then(setData).finally(() => setLoading(false));
-  }, []);
+  const { data, loading, error: dataError } = useReport<OverviewData>('overview');
   // ⚠️ React #310 修复:hooks 必须在所有 early return 之前调用,顺序固定。
   //    之前 useMemo 在 if (loading) return 之后 → 第一次 render(loading=true)只 3 个 hooks,
   //    第二次(loading=false)5 个 hooks → 数量不一致崩页。
@@ -418,6 +443,7 @@ function OverviewTab() {
   }, [cashRows, cnyAdj]);
 
   if (loading) return <Spinner />;
+  if (dataError !== null) return <ReportError status={dataError} />;
   if (!data) return <Empty text={t('fin2.common.load_failed','加载失败')} />;
   const netColor = data.netOperatingPosition >= 0 ? TOKENS.css.statusSuccess : TOKENS.css.statusDanger;
   return <div>
@@ -556,14 +582,8 @@ interface ApTopRow {
 function ApTab() {
   const { t, lang } = useLanguage();
   const companyNames = useMasterNames('company');
-  const [aging, setAging] = useState<ApAgingData | null>(null);
-  const [topSup, setTopSup] = useState<ApTopRow[] | null>(null);
-  const [loadAging, setLoadAging] = useState(true);
-  const [loadTop, setLoadTop] = useState(true);
-  useEffect(() => {
-    apiFetch<ApAgingData>('/api/v2/finance/reports/ap-aging').then(setAging).finally(() => setLoadAging(false));
-    apiFetch<ApTopRow[]>('/api/v2/finance/reports/ap-top-suppliers').then(setTopSup).finally(() => setLoadTop(false));
-  }, []);
+  const { data: aging, loading: loadAging, error: agingError } = useReport<ApAgingData>('ap-aging');
+  const { data: topSup, loading: loadTop, error: topSupError } = useReport<ApTopRow[]>('ap-top-suppliers');
   const s = aging?.summary;
   return <div>
       {/* 账龄汇总条 */}
@@ -582,7 +602,7 @@ function ApTab() {
         </div>}
 
       <SectionTitle>{t('fin2.reports.ap_aging_detail','应付账龄明细（按供应商）')}</SectionTitle>
-      {loadAging ? <Spinner /> : !aging?.rows.length ? <Empty /> : <TableWrapper>
+      {loadAging ? <Spinner /> : agingError !== null ? <ReportError status={agingError} /> : !aging?.rows.length ? <Empty /> : <TableWrapper>
           <thead>
             <tr>
               <Th>{t('fin2.common.supplier','供应商')}</Th><Th>{t('fin2.common.company','公司')}</Th><Th>{t('fin2.common.currency','币种')}</Th>
@@ -612,7 +632,7 @@ function ApTab() {
         </TableWrapper>}
 
       <SectionTitle>{t('fin2.reports.top20_suppliers','TOP 20 供应商')}</SectionTitle>
-      {loadTop ? <Spinner /> : !topSup?.length ? <Empty /> : <TableWrapper>
+      {loadTop ? <Spinner /> : topSupError !== null ? <ReportError status={topSupError} /> : !topSup?.length ? <Empty /> : <TableWrapper>
           <thead>
             <tr><Th>#</Th><Th>{t('fin2.common.supplier','供应商')}</Th><Th right>{t('fin2.reports.invoice_count','发票笔数')}</Th><Th right>{t('fin2.reports.cumulative_amount','累计金额')}</Th><Th right>{t('fin2.reports.payable_balance','待付余额')}</Th></tr>
           </thead>
@@ -663,14 +683,8 @@ interface ArTopRow {
 function ArTab() {
   const { t, lang } = useLanguage();
   const companyNames = useMasterNames('company');
-  const [aging, setAging] = useState<ArAgingData | null>(null);
-  const [topCust, setTopCust] = useState<ArTopRow[] | null>(null);
-  const [loadAg, setLoadAg] = useState(true);
-  const [loadTop, setLoadTop] = useState(true);
-  useEffect(() => {
-    apiFetch<ArAgingData>('/api/v2/finance/reports/ar-aging').then(setAging).finally(() => setLoadAg(false));
-    apiFetch<ArTopRow[]>('/api/v2/finance/reports/ar-top-customers').then(setTopCust).finally(() => setLoadTop(false));
-  }, []);
+  const { data: aging, loading: loadAg, error: agingError } = useReport<ArAgingData>('ar-aging');
+  const { data: topCust, loading: loadTop, error: topCustError } = useReport<ArTopRow[]>('ar-top-customers');
   const s = aging?.summary;
   return <div>
       {s && <div style={{
@@ -688,7 +702,7 @@ function ArTab() {
         </div>}
 
       <SectionTitle>{t('fin2.reports.ar_aging_detail','应收账龄明细（按客户）')}</SectionTitle>
-      {loadAg ? <Spinner /> : !aging?.rows.length ? <Empty /> : <TableWrapper>
+      {loadAg ? <Spinner /> : agingError !== null ? <ReportError status={agingError} /> : !aging?.rows.length ? <Empty /> : <TableWrapper>
           <thead>
             <tr>
               <Th>{t('fin2.common.customer','客户')}</Th><Th>{t('fin2.common.company','公司')}</Th><Th>{t('fin2.common.currency','币种')}</Th>
@@ -718,7 +732,7 @@ function ArTab() {
         </TableWrapper>}
 
       <SectionTitle>{t('fin2.reports.top20_customers','TOP 20 客户')}</SectionTitle>
-      {loadTop ? <Spinner /> : !topCust?.length ? <Empty /> : <TableWrapper>
+      {loadTop ? <Spinner /> : topCustError !== null ? <ReportError status={topCustError} /> : !topCust?.length ? <Empty /> : <TableWrapper>
           <thead>
             <tr><Th>#</Th><Th>{t('fin2.common.customer','客户')}</Th><Th right>{t('fin2.reports.invoice_count','发票笔数')}</Th><Th right>{t('fin2.reports.cumulative_amount','累计金额')}</Th><Th right>{t('fin2.reports.receivable_balance','待收余额')}</Th></tr>
           </thead>
@@ -773,16 +787,10 @@ interface DailyFlowData {
 function CashTab() {
   const { t, lang } = useLanguage();
   const companyNames = useMasterNames('company');
-  const [overview, setOverview] = useState<CashOverviewData | null>(null);
-  const [dailyFlow, setDailyFlow] = useState<DailyFlowData | null>(null);
-  const [loadOv, setLoadOv] = useState(true);
-  const [loadDf, setLoadDf] = useState(true);
-  useEffect(() => {
-    apiFetch<CashOverviewData>('/api/v2/finance/reports/cash-overview').then(setOverview).finally(() => setLoadOv(false));
-    apiFetch<DailyFlowData>('/api/v2/finance/reports/cash-daily-flow').then(setDailyFlow).finally(() => setLoadDf(false));
-  }, []);
+  const { data: overview, loading: loadOv, error: overviewError } = useReport<CashOverviewData>('cash-overview');
+  const { data: dailyFlow, loading: loadDf, error: dailyFlowError } = useReport<DailyFlowData>('cash-daily-flow');
   return <div>
-      {loadOv ? <Spinner /> : !overview ? null : <>
+      {loadOv ? <Spinner /> : overviewError !== null ? <ReportError status={overviewError} /> : !overview ? null : <>
           <div style={{
         display: 'grid',
         gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
@@ -823,7 +831,7 @@ function CashTab() {
         </>}
 
       <SectionTitle>{t('fin2.reports.daily_cash_flow','资金日度流水（近 30 天）')}</SectionTitle>
-      {loadDf ? <Spinner /> : !dailyFlow?.rows.length ? <Empty text={t('fin2.reports.no_flow_30d','近 30 天无流水记录')} /> : <>
+      {loadDf ? <Spinner /> : dailyFlowError !== null ? <ReportError status={dailyFlowError} /> : !dailyFlow?.rows.length ? <Empty text={t('fin2.reports.no_flow_30d','近 30 天无流水记录')} /> : <>
           {/* 简单条形可视化 */}
           {(() => {
         const maxVal = Math.max(...dailyFlow.rows.map(r => Math.max(r.inflow, r.outflow)));
@@ -982,17 +990,11 @@ const STATUS_COLOR: Record<string, string> = {
 function ExpenseTab() {
   const { t, lang } = useLanguage();
   const companyNames = useMasterNames('company');
-  const [expData, setExpData] = useState<ExpenseSummaryData | null>(null);
-  const [reimbData, setReimbData] = useState<ReimbSummaryData | null>(null);
-  const [loadExp, setLoadExp] = useState(true);
-  const [loadRe, setLoadRe] = useState(true);
-  useEffect(() => {
-    apiFetch<ExpenseSummaryData>('/api/v2/finance/reports/expense-summary').then(setExpData).finally(() => setLoadExp(false));
-    apiFetch<ReimbSummaryData>('/api/v2/finance/reports/reimbursement-summary').then(setReimbData).finally(() => setLoadRe(false));
-  }, []);
+  const { data: expData, loading: loadExp, error: expDataError } = useReport<ExpenseSummaryData>('expense-summary');
+  const { data: reimbData, loading: loadRe, error: reimbDataError } = useReport<ReimbSummaryData>('reimbursement-summary');
   return <div>
       <SectionTitle>{t('fin2.reports.expense_by_status','费用申请 — 各状态')}</SectionTitle>
-      {loadExp ? <Spinner /> : !expData ? <Empty /> : <>
+      {loadExp ? <Spinner /> : expDataError !== null ? <ReportError status={expDataError} /> : !expData ? <Empty /> : <>
           <div style={{
         display: 'flex',
         gap: 10,
@@ -1052,7 +1054,7 @@ function ExpenseTab() {
         </>}
 
       <SectionTitle>{t('fin2.reports.reimb_by_status','报销 — 各状态')}</SectionTitle>
-      {loadRe ? <Spinner /> : !reimbData ? <Empty /> : <>
+      {loadRe ? <Spinner /> : reimbDataError !== null ? <ReportError status={reimbDataError} /> : !reimbData ? <Empty /> : <>
           <div style={{
         display: 'flex',
         gap: 10,
@@ -1102,16 +1104,13 @@ interface ShSummaryData {
 function ShareholderTab() {
   const { t, lang } = useLanguage();
   const companyNames = useMasterNames('company');
-  const [data, setData] = useState<ShSummaryData | null>(null);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    apiFetch<ShSummaryData>('/api/v2/finance/reports/shareholder-summary').then(setData).finally(() => setLoading(false));
-  }, []);
+  const { data, loading, error: dataError } = useReport<ShSummaryData>('shareholder-summary');
   // React #310 修复:useMemo 必须在 early return 之前(同 OverviewTab)
   const totalBal = useMemo(() => (data?.byShareholder ?? []).reduce((s, r) => s + r.balanceAmount, 0), [data?.byShareholder]);
   const totalIn = useMemo(() => (data?.byShareholder ?? []).reduce((s, r) => s + r.totalAmount, 0), [data?.byShareholder]);
   const totalSt = useMemo(() => (data?.byShareholder ?? []).reduce((s, r) => s + r.settledAmount, 0), [data?.byShareholder]);
   if (loading) return <Spinner />;
+  if (dataError !== null) return <ReportError status={dataError} />;
   if (!data) return <Empty text={t('fin2.common.load_failed','加载失败')} />;
   return <div>
       <div style={{
@@ -1197,14 +1196,11 @@ interface ProjectRow {
 function ProjectTab() {
   const { t, lang } = useLanguage();
   const companyNames = useMasterNames('company');
-  const [data, setData] = useState<ProjectRow[] | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { data, loading, error: dataError } = useReport<ProjectRow[]>('project-finance');
   const [filter, setFilter] = useState('');
-  useEffect(() => {
-    apiFetch<ProjectRow[]>('/api/v2/finance/reports/project-finance').then(setData).finally(() => setLoading(false));
-  }, []);
   const rows = useMemo(() => data?.filter(r => !filter || r.projectCode.toLowerCase().includes(filter.toLowerCase())) ?? [], [data, filter]);
   if (loading) return <Spinner />;
+  if (dataError !== null) return <ReportError status={dataError} />;
   return <div>
       <div style={{
       marginBottom: 14,
@@ -1268,14 +1264,11 @@ interface CompanyRow {
 function CompanyTab() {
   const { t, lang } = useLanguage();
   const companyNames = useMasterNames('company');
-  const [data, setData] = useState<CompanyRow[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    apiFetch<CompanyRow[]>('/api/v2/finance/reports/company-finance').then(setData).finally(() => setLoading(false));
-  }, []);
+  const { data, loading, error: dataError } = useReport<CompanyRow[]>('company-finance');
   const totalCashBalance = useMemo(() => data?.reduce((s, r) => s + r.cashBalance, 0) ?? 0, [data]);
   const totalNetPosition = useMemo(() => data?.reduce((s, r) => s + r.netOperatingPosition, 0) ?? 0, [data]);
   if (loading) return <Spinner />;
+  if (dataError !== null) return <ReportError status={dataError} />;
   if (!data?.length) return <Empty text={t('fin2.reports.no_company_finance','暂无公司财务数据')} />;
   return <div>
       <div style={{

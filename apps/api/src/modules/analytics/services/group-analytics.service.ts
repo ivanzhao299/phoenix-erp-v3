@@ -1,4 +1,5 @@
-import { officialInventoryPredicate, officialInventoryCostAggregate, officialInventoryCostKnownPredicate } from '../../wms/official-inventory';
+import { financialCompanies } from './financial-scope';
+import { inventoryPriceEvidence, officialInventoryPredicate, officialInventoryCostAggregate, inventoryCurrency, inventoryValueKnown, activeCurrency } from '../../wms/official-inventory';
 import { savedQuantity } from '../../product-master/services/quantity-contract';
 import { DataScopeContext } from '../../org/services/data-scope.service';
 import { ForbiddenException, BadRequestException, Injectable } from '@nestjs/common';
@@ -11,6 +12,8 @@ export interface GroupKpis {
   netProfit:         number|null;  // 订单估算毛利减已确认费用，非财务结账结果
   cashBalance:       number|null;  // 现金余额（所有资金账户合计）
   inventoryValue:    number|null;
+  inventoryCurrency: string|null;
+  inventoryValuationKey: string|null;
   inventoryCostPendingBatches:number|null;
   inventoryCostPendingQuantity:number|null;  // 库存金额
   receivable:        number|null;  // 应收余额
@@ -60,7 +63,7 @@ export class GroupAnalyticsService {
     try{return await this.em.transaction('REPEATABLE READ',async m=>{
       await m.query('SET TRANSACTION READ ONLY');
       const items=await m.query(`SELECT i.id,i.qty,i.quantity_snapshot,i.amount,i.allocated_batch_no,i.allocated_qty,
-          so.company_code,NULLIF(btrim(so.currency_code),'') AS currency_code FROM sal_order_items i JOIN sal_sales_orders so ON so.id=i.sales_order_id
+          so.company_code,CASE WHEN ${activeCurrency('so.currency_code')} THEN so.currency_code END AS currency_code FROM sal_order_items i JOIN sal_sales_orders so ON so.id=i.sales_order_id
         WHERE ($1::text[] IS NULL OR so.company_code=ANY($1::text[]))
           AND ($2::text IS NULL OR to_jsonb(so)->>'project_code'=$2)
           AND ($3::timestamptz IS NULL OR so.created_at >= $3::timestamptz)
@@ -88,22 +91,11 @@ export class GroupAnalyticsService {
             COALESCE(SUM(l.quantity*b.unit_cost),0) AS cost,
             COUNT(*) FILTER(WHERE l.id IS NOT NULL AND (l.quantity<0 OR l.quantity>0 AND (b.batch_no IS NULL OR b.company_code IS DISTINCT FROM r.company_code
               OR ($2::text[] IS NOT NULL AND (b.warehouse_code=ANY($2::text[])) IS NOT TRUE)
-              OR NOT (${officialInventoryPredicate('b')}) OR NOT (${officialInventoryCostKnownPredicate('b')})
-              OR b.unit_cost<>0 AND purchase.currency_code IS DISTINCT FROM r.currency_code
+              OR NOT (${officialInventoryPredicate('b')}) OR NOT (${inventoryValueKnown('b')})
+              OR b.unit_cost<>0 AND (${inventoryCurrency('b')}) IS DISTINCT FROM r.currency_code
               OR r.expected_unit IS NOT NULL AND b.unit IS DISTINCT FROM r.expected_unit))) AS invalid
           FROM requested r LEFT JOIN links l ON l.id=r.id LEFT JOIN inv_batches b ON b.batch_no=l.batch_no
-          LEFT JOIN LATERAL(
-            SELECT CASE WHEN COUNT(DISTINCT NULLIF(po.currency_code,''))=1 THEN MIN(NULLIF(po.currency_code,'')) END AS currency_code
-              FROM prc2_receipts receipt JOIN prc2_receipt_items ri ON ri.receipt_id=receipt.id
-              JOIN prc2_order_items pi ON pi.id=ri.po_item_id AND pi.po_id=receipt.po_id
-              JOIN prc2_purchase_orders po ON po.id=receipt.po_id
-              WHERE b.source_type='PURCHASE' AND receipt.receipt_no=b.source_no AND receipt.status='CONFIRMED'
-                AND receipt.company_code=b.company_code AND po.company_code=b.company_code
-                AND receipt.warehouse_code=b.warehouse_code AND ri.item_code=b.sku_code AND ri.unit=b.unit
-                AND ri.actual_qty>0 AND pi.unit_price=b.unit_cost
-                AND EXISTS(SELECT 1 FROM inv_ledger proof WHERE proof.batch_no=b.batch_no AND proof.ref_no=receipt.receipt_no
-                  AND proof.change_type='PURCHASE_INBOUND' AND proof.qty_change=ri.actual_qty)
-          ) purchase ON TRUE
+          ${inventoryPriceEvidence('b')}
           GROUP BY r.id,r.required_quantity,r.valid,r.amount,r.currency_code
         ), checked AS(SELECT *,valid AND covered=required_quantity AND invalid=0 AS complete FROM costs)
         SELECT CASE WHEN COUNT(*) FILTER(WHERE NOT complete)>0 OR COUNT(DISTINCT currency_code)>1 OR COUNT(*) FILTER(WHERE currency_code IS NULL)>0
@@ -123,8 +115,7 @@ export class GroupAnalyticsService {
     if(!scope)throw new ForbiddenException('缺少集团分析的实际公司数据范围');
     for(const value of [q.companyCode,q.projectCode,q.dateFrom,q.dateTo])if(value!==undefined&&(typeof value!=='string'||!value.trim()||value.length>128))throw new BadRequestException('分析筛选条件无效');
     for(const value of [q.dateFrom,q.dateTo])if(value&&!Number.isFinite(Date.parse(value)))throw new BadRequestException('分析日期无效');
-    if(!scope.isGlobal&&(!scope.allowedCompanyCodes.length||q.companyCode&&!scope.allowedCompanyCodes.includes(q.companyCode)))throw new ForbiddenException('无权查看该公司的经营分析');
-    const companies=q.companyCode?[q.companyCode]:scope.isGlobal?null:[...new Set(scope.allowedCompanyCodes)];
+    const companies = financialCompanies(scope, q.companyCode);
     const quote=(value:string)=>`'${value.replace(/'/g,"''")}'`;
     const companyFilter=companies?`AND company_code IN (${companies.map(quote).join(',')})`:'';
     const warehouses=scope.isGlobal?null:scope.allowedWarehouseCodes;
@@ -151,9 +142,9 @@ export class GroupAnalyticsService {
     );
     const cashBalance = metric(cashRows);
 
-    const invRows = await this.safe<{ value:string|null;cost_pending_batches:number;cost_pending_quantity:string }>(
+    const invRows = await this.safe<{ value:string|null;valuation_key:string|null;cost_pending_batches:number;cost_pending_quantity:string }>(
       `SELECT ${officialInventoryCostAggregate('inv_batches')}
-         FROM inv_batches WHERE ${officialInventoryPredicate('inv_batches')} AND COALESCE(status,'AVAILABLE') IN ('AVAILABLE','RESERVED','QUARANTINE') ${companyFilter} ${warehouseFilter}`,
+         FROM inv_batches ${inventoryPriceEvidence('inv_batches')} WHERE ${officialInventoryPredicate('inv_batches')} AND COALESCE(status,'AVAILABLE') IN ('AVAILABLE','RESERVED','QUARANTINE') ${companyFilter} ${warehouseFilter}`,
     );
     const inventoryValue=!invRows.length||invRows[0].value===null?null:Number(invRows[0].value);
 
@@ -203,6 +194,8 @@ export class GroupAnalyticsService {
 
     return {
       revenue, grossProfit, netProfit, cashBalance, inventoryValue,
+      inventoryCurrency: inventoryValue !== null && invRows[0]?.valuation_key ? JSON.parse(invRows[0].valuation_key)[1] : null,
+      inventoryValuationKey: inventoryValue === null ? null : invRows[0]?.valuation_key ?? null,
       inventoryCostPendingBatches:invRows[0]?.cost_pending_batches??null,inventoryCostPendingQuantity:invRows.length?Number(invRows[0].cost_pending_quantity):null,
       grossProfitCostPendingLines:profit.pendingLines,grossProfitCurrency:profit.currency,grossProfitStatus:profit.status,grossProfitBasis:'ORDER_ESTIMATE',
       receivable, payable, shareholderInput, projectRevenue,

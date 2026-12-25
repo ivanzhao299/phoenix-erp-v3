@@ -27,7 +27,7 @@ const stepIndex = (name) => steps.findIndex((step) => step.name === name);
 test('manual preflight binds runner inventory and keeps production SHA independent', () => {
   assert.match(preflight, /ref: \$\{\{ github\.sha \}\}/);
   assert.match(preflight, /git rev-parse HEAD.*EXPECTED_SHA/s);
-  const ssh = preflight.split('uses: appleboy\/ssh-action@v1')[1] ?? '';
+  const ssh = preflight.split('uses: appleboy\/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2')[1] ?? '';
   assert.doesNotMatch(ssh, /test \"\$\(git rev-parse HEAD\)\" = \"\$EXPECTED_SHA\"/);
   assert.match(ssh, /--inventory \"\$INVENTORY_FILE\"/);
   assert.match(preflight, /LEDGER_INVENTORY_B64/);
@@ -42,9 +42,9 @@ test('runner provisions the exact Node and pnpm toolchain before inventory build
   const production = stepIndex('Run production ledger preflight over read-only SSH');
   assert.ok(checkout >= 0 && pnpmSetup > checkout && nodeSetup > pnpmSetup);
   assert.ok(validate > nodeSetup && inventory > validate && production > inventory);
-  assert.match(steps[pnpmSetup].body, /uses: pnpm\/action-setup@v4/);
+  assert.match(steps[pnpmSetup].body, /uses: pnpm\/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1/);
   assert.match(steps[pnpmSetup].body, /version: 9/);
-  assert.match(steps[nodeSetup].body, /uses: actions\/setup-node@v5/);
+  assert.match(steps[nodeSetup].body, /uses: actions\/setup-node@a0853c24544627f65ddf259abe73b1d18a591444/);
   assert.match(steps[nodeSetup].body, /node-version: ['"]?20['"]?/);
   assert.match(steps[nodeSetup].body, /cache: pnpm/);
   assert.match(steps[validate].body, /pnpm --version/);
@@ -55,7 +55,7 @@ test('runner provisions the exact Node and pnpm toolchain before inventory build
 });
 
 test('production transport preserves ESM and JSON file extensions', () => {
-  const ssh = preflight.split('uses: appleboy/ssh-action@v1')[1] ?? '';
+  const ssh = preflight.split('uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2')[1] ?? '';
   assert.match(ssh, /TMP_DIR=.*mktemp -d \/tmp\/phoenix-ledger-preflight/);
   assert.match(ssh, /INVENTORY_FILE="\$TMP_DIR\/inventory\.json"/);
   assert.match(ssh, /SCRIPT_FILE="\$TMP_DIR\/ledger-preflight\.mjs"/);

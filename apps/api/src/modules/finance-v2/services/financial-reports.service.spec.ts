@@ -97,3 +97,41 @@ describe('FinancialReportsService Chanjet daily authority', () => {
     expect(subject.ds.query).not.toHaveBeenCalled();
   });
 });
+
+
+describe.each(['getApAging', 'getArAging'] as const)('%s company drill-down', method => {
+  const fixture = () => {
+    const query = jest.fn().mockResolvedValue([]);
+    const service = new FinancialReportsService({ query } as unknown as ConstructorParameters<typeof FinancialReportsService>[0],
+      {} as ConstructorParameters<typeof FinancialReportsService>[1]);
+    return { query, run: service[method].bind(service) };
+  };
+  const reader = { dataScope: { scopeAll: false, companyCodes: ['A', 'B'] } };
+
+  it('retains the report scope without a filter and narrows it on request', async () => {
+    const { query, run } = fixture();
+    await run(reader); await run(reader, 'B');
+    expect(query).toHaveBeenNthCalledWith(1, expect.stringContaining('company_code = ANY($1)'), [['A', 'B']]);
+    expect(query).toHaveBeenNthCalledWith(2, expect.stringContaining('company_code = ANY($1)'), [['B']]);
+  });
+
+  it('rejects absent grants and foreign companies before running the query', async () => {
+    const { query, run } = fixture();
+    for (const u of [reader, {}, { dataScope: { companyCodes: [] } }]) {
+      await expect(run(u, 'C')).rejects.toMatchObject({ status: 403 });
+    }
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('does not broaden a malformed filter, including for global readers', async () => {
+    const { query, run } = fixture();
+    const global = { dataScope: { scopeAll: true } };
+    for (const value of ['', ' A', ' ', ['A','B'], null]) {
+      await expect(run(global, value as string)).rejects.toMatchObject({ status: 400 });
+    }
+    expect(query).not.toHaveBeenCalled();
+    await run(global); await run(global, 'C');
+    expect(query).toHaveBeenNthCalledWith(1, expect.not.stringContaining('company_code = ANY'), []);
+    expect(query).toHaveBeenNthCalledWith(2, expect.stringContaining('company_code = ANY($1)'), [['C']]);
+  });
+});

@@ -1,8 +1,17 @@
 import 'reflect-metadata';
 import { createInterface } from 'readline';
-import { DataSource } from 'typeorm';
+import { DataSource, QueryRunner } from 'typeorm';
 import { CUTOVER_OPERATOR_ENTITIES } from '../modules/wms/production-cutover-operator';
-import { executeBoundCutover, HostPermit, recoverCutoverOutcome } from '../modules/wms/production-cutover-session';
+import { executeBoundCutover, executeBoundProductionAdmission, HostPermit, recoverCutoverOutcome } from '../modules/wms/production-cutover-session';
+
+export function executeWorkerFrame(q:QueryRunner,permit:HostPermit,fence:()=>Promise<void>,operation:string,house?:string){
+  if(operation==='admit' && typeof house==='string' && /^[A-Za-z0-9_.-]{1,64}$/.test(house)){
+    return executeBoundProductionAdmission(q,permit,fence,house);
+  }
+  if(operation==='execute' && house===undefined)return executeBoundCutover(q,permit,fence);
+  if(operation==='recover' && house===undefined)return recoverCutoverOutcome(q,permit);
+  throw Error('HOST_OPERATION_REQUIRED');
+}
 
 // Fixed private stdio protocol. The host runs the immutable API image as the enrolled peer-auth UID.
 // The independent issuer sees the idle backend (both session locks held) before delivering its admission.
@@ -15,15 +24,15 @@ async function worker() {
     return JSON.parse(value);
   };
   const send=(value:unknown)=>process.stdout.write(JSON.stringify(value)+'\n');
-  const {operation,database,role,permit}=await read() as {operation:string;database:string;role:string;permit:HostPermit};
-  if(!['execute','recover'].includes(operation)||![database,role].every(v=>typeof v==='string'&&/^[a-z_][a-z0-9_]{0,62}$/.test(v)))throw Error('IDENTITY_REQUIRED');
+  const {operation,database,role,permit,house}=await read() as {operation:string;house?:string;database:string;role:string;permit:HostPermit};
+  if(!['execute','admit','recover'].includes(operation)||![database,role].every(v=>typeof v==='string'&&/^[a-z_][a-z0-9_]{0,62}$/.test(v)))throw Error('IDENTITY_REQUIRED');
   const db=await new DataSource({type:'postgres',host:'/run/phoenix-cutover-postgres',port:5432,database,username:role,
     entities:CUTOVER_OPERATOR_ENTITIES,synchronize:false,migrationsRun:false,installExtensions:false,
     extra:{max:1,connectionTimeoutMillis:5000,options:'-c search_path=public -c statement_timeout=30000 -c lock_timeout=3000 -c idle_in_transaction_session_timeout=45000'}}).initialize();
   const q=db.createQueryRunner();
   try{
     await q.connect();
-    if(operation==='execute'){
+    if(operation!=='recover'){
       for(const key of [1,2])if(!(await q.query('SELECT pg_try_advisory_lock(17455,$1) AS ok',[key]))[0].ok)throw Error('FENCE_BUSY');
     }
     const [backend]=await q.query(`SELECT pid,datid::text AS database_oid,
@@ -33,7 +42,7 @@ async function worker() {
     if(!backend)throw Error('PRIMARY_REQUIRED');
     send({step:'BACKEND',backend});
     if((await read()).step!=='CONTINUE')throw Error('HOST_HOLD');
-    if(operation==='execute'){
+    if(operation!=='recover'){
       // This is an idle, unconsumed original permit. Only the separately registered issuer can create it.
       const deadline=Date.now()+90000;
       while(!(await q.query('SELECT 1 FROM production_cutover_apply_admissions WHERE id=$1',[permit.admissionId])).length){
@@ -45,7 +54,7 @@ async function worker() {
       send({step:'RECHECK'});
       if((await read()).step!=='VERIFIED')throw Error('HOST_HOLD');
     };
-    const outcome=operation==='recover'?await recoverCutoverOutcome(q,permit):await executeBoundCutover(q,permit,fence);
+    const outcome=await executeWorkerFrame(q,permit,fence,operation,house);
     send({step:'OUTCOME',outcome});
   }finally{
     // This process owns the pool. Do not return an indeterminate session to anyone else.

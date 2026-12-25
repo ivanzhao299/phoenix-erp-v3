@@ -1,3 +1,4 @@
+import { firstSiteHouse } from '../../wms/first-site-policy';
 import { createHash } from 'node:crypto';
 import { BadRequestException, Controller, Get, NotFoundException, Param, Query, Res, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
@@ -35,11 +36,11 @@ export class ProductionFinanceReviewController {
         EXISTS(SELECT 1 FROM production_financial_clearances c WHERE c.document_id=d.id AND c.content_hash=d.content_hash) AS finance_signed,
         EXISTS(SELECT 1 FROM production_financial_clearances c WHERE ${currentReversalClearanceSql()}
           AND (d.state<>'APPROVED' OR c.id::text=d.approval_evidence->>'clearanceId')) AS current_signature
-      FROM production_inbound_documents d WHERE d.kind='REVERSAL' AND d.content_hash IS NOT NULL
+      FROM production_inbound_documents d WHERE d.kind='REVERSAL' AND d.content_hash IS NOT NULL AND ($11::text IS NULL OR d.house_code=$11)
       UNION ALL SELECT d.id,'cutover',d.document_no,d.state,d.company_code,d.warehouse_code,d.created_at,d.payload->>'postingDate',
         EXISTS(SELECT 1 FROM production_cutover_signatures s WHERE s.manifest_id=d.id AND s.content_hash=d.content_hash AND s.signature_role='FINANCE'),
         EXISTS(SELECT 1 FROM production_cutover_signatures s WHERE s.manifest_id=d.id AND s.content_hash=d.content_hash AND s.signature_role='FINANCE')
-      FROM production_cutover_manifests d WHERE d.content_hash IS NOT NULL AND ${visibleCutoverSql()}
+      FROM production_cutover_manifests d WHERE d.content_hash IS NOT NULL AND ($11::text IS NULL OR d.payload->>'admissionHouse'=$11) AND ${visibleCutoverSql()}
     ) tasks WHERE state IN ('READY','APPROVED','APPLIED','POSTED','CANCELLED')
       AND ($1 OR (company_code=ANY($2::text[]) AND warehouse_code=ANY($3::text[])))
       AND ($4='history' OR (state='READY' AND NOT current_signature) OR (state='APPROVED' AND kind='reversal' AND NOT current_signature))
@@ -48,7 +49,7 @@ export class ProductionFinanceReviewController {
       AND ($10::text IS NULL OR posting_day=$10)
       ORDER BY created_at DESC,id DESC LIMIT 51 OFFSET $5`,
     [scope.isGlobal,scope.allowedCompanyCodes,scope.allowedWarehouseCodes,view,Number(offset),
-      kind||null,documentNo?.trim()||null,company||null,warehouse||null,postingDay||null]);
+      kind||null,documentNo?.trim()||null,company||null,warehouse||null,postingDay||null,firstSiteHouse()??null]);
     return { rows:rows.slice(0,50), hasMore:rows.length>50 };
   }
 

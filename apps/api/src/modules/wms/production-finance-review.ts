@@ -1,3 +1,4 @@
+import { firstSiteHouse, requireFirstSiteHouse } from './first-site-policy';
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { productionContentHash } from '../sales-v2/services/production-source-facts';
 import { EntityManager } from 'typeorm';
@@ -102,6 +103,7 @@ export async function loadReviewTask(m: EntityManager, kind: string, id: string,
   if (!task) throw new NotFoundException('核签任务不存在');
   if (!scope.isGlobal && (!scope.allowedCompanyCodes.includes(task.company_code)
     || !scope.allowedWarehouseCodes.includes(task.warehouse_code))) throw new ForbiddenException('该任务超出财务公司或仓库范围');
+  if (firstSiteHouse()) requireFirstSiteHouse(kind==='cutover' ? task.payload?.admissionHouse : task.house_code);
   if(kind==='cutover')assertCutoverEvidenceScope(task.snapshot,scope);
   return task;
 }

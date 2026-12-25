@@ -1,3 +1,4 @@
+import { executeWorkerFrame } from '../../scripts/production-cutover-worker';
 import 'reflect-metadata';
 import { execFileSync,spawn,spawnSync } from 'child_process';
 import { randomUUID } from 'crypto';
@@ -26,7 +27,7 @@ import { resolvePermissions } from '../../auth/permissions-resolver';
 import { SkuPolicy } from '../product-master/services/sku-policy';
 import { SkuAvailabilityService } from '../product-master/services/sku-availability.service';
 import { readProductionCutoverEvidence } from './production-cutover-evidence';
-import { executeBoundCutover,HostPermit,recoverCutoverOutcome } from './production-cutover-session';
+import { executeBoundProductionAdmission,executeBoundCutover,HostPermit,recoverCutoverOutcome } from './production-cutover-session';
 import { applyApprovedProductionCutover } from './production-cutover-executor';
 
 const url=process.env.OFFICIAL_INVENTORY_PG_URL;
@@ -34,6 +35,11 @@ const url=process.env.OFFICIAL_INVENTORY_PG_URL;
   let db:DataSource,apiDb:DataSource,issuerDb:DataSource,executorDb:DataSource;const connections:DataSource[]=[],createdRoles:string[]=[];
   const schema=`cutover_admission_${process.pid}`,prefix=`cutover_${process.pid}_`;
   const roles={owner:prefix+'owner',api:prefix+'api',issuer:prefix+'issuer',executor:prefix+'executor'};
+  const passwords=new Map<string,string>();
+  function rolePassword(role:string){
+    if(!passwords.has(role)) passwords.set(role,randomUUID());
+    return passwords.get(role)!;
+  }
   const migration=new ProductionCutoverExecutionAdmissions1795029621917();
   const extensionMigration=new ApprovedEggProductDomainExtension1795565000000();
   const identifier=(name:string)=>{if(!/^[a-z_][a-z_0-9]*$/.test(name))throw Error('Owned role/schema identifier required');return '"'+name+'"';};
@@ -111,13 +117,13 @@ const url=process.env.OFFICIAL_INVENTORY_PG_URL;
     await db.query('DELETE FROM production_cutover_scopes WHERE id=$1',[id]);
   });
   async function connect(role:string){
-    const parsed=new URL(url!);parsed.username=role;parsed.password='';
+    const parsed=new URL(url!);parsed.username=role;parsed.password=rolePassword(role);
     const connection=await new DataSource({type:'postgres',url:parsed.toString(),entities:CUTOVER_OPERATOR_ENTITIES,synchronize:false,migrationsRun:false,installExtensions:false,
       extra:{options:`-c search_path=${schema}`,max:3}}).initialize();connections.push(connection);return connection;
   }
   async function bootstrap(){
     for(const [kind,role] of Object.entries(roles)){
-      await db.query(`CREATE ROLE ${identifier(role)} ${kind==='owner'?'NOLOGIN':'LOGIN'} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);createdRoles.push(role);
+      await db.query(`CREATE ROLE ${identifier(role)} ${kind==='owner'?'NOLOGIN':"LOGIN PASSWORD '"+rolePassword(role)+"'"} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);createdRoles.push(role);
     }
     await db.query(`GRANT USAGE,CREATE ON SCHEMA ${identifier(schema)} TO ${identifier(roles.owner)};
       GRANT USAGE ON SCHEMA ${identifier(schema)} TO ${identifier(roles.api)},${identifier(roles.issuer)},${identifier(roles.executor)};
@@ -198,14 +204,16 @@ const url=process.env.OFFICIAL_INVENTORY_PG_URL;
       INSERT INTO file_metadata(file_id,status,visibility,mime_type,module_code,owner_type,owner_id,company_code,uploaded_by,checksum)
       VALUES($1,'ACTIVE','PROTECTED','application/pdf','PRODUCTION_CUTOVER','WAREHOUSE',$3,$4,$2,repeat('b',64)) ON CONFLICT DO NOTHING`,[file,name,warehouse,company]);
     actor={...actor,userId:3,username:'receiver'};
-    const cutovers=new ProductionCutoverService(apiDb,cls as never,undefined,{resolve:async()=>scope} as unknown as DataScopeService);
+    const cutovers=new ProductionCutoverService(apiDb,cls as never,undefined,{resolve:async()=>scope} as unknown as DataScopeService,
+      process.env.PHOENIX_FIRST_SITE_HOUSE ? {key:randomUUID(),keyId:'owned-preview'} : undefined);
     const tomorrow=new Date(singaporeBusinessDate()+'T00:00:00Z');tomorrow.setUTCDate(tomorrow.getUTCDate()+1);
     const boundary={companyCode:company,warehouseCode:warehouse,productCodes:options.products??['PRD-EGG-RAW'],houses:(options.houses??[house]).map(houseCode=>({houseCode,firstProductionDate:options.firstProductionDate??tomorrow.toISOString().slice(0,10)}))};
     const inspected=await cutovers.inspect(boundary,!!options.extension);expect(inspected.snapshot.missingTables).toEqual([]);expect(inspected.snapshot.warnings).toEqual([]);
     const draft=await cutovers.create({boundary,extension:options.extension,intentKey:randomUUID(),postingDate:singaporeBusinessDate(),evidenceFileIds:[proof.count],
       physicalTotals:boundary.productCodes.map(productCode=>({productCode,quantity:lines.filter(line=>line.productCode===productCode).reduce((sum,line)=>sum+line.quantity,0)+(options.carry?inspected.snapshot.batches.filter(batch=>batch.warehouse_code===warehouse&&batch.product_code===productCode).reduce((sum,batch)=>sum+Number(batch.qty),0):0)})),openingLines:lines,rawCounts:[],decisions:inspected.snapshot.batches.map(batch=>({
         batchNo:String(batch.batch_no),disposition:options.carry?'CARRY_FORWARD' as const:'ARCHIVED_TEST' as const,evidenceFileId:proof.count,reason:options.carry?'Owned actual qualified purchase/opening stock':'Owned synthetic historical test row, no real counted stock'})),referenceDecisions:[]});
-    const frozen=await cutovers.freeze(draft.id,0);
+    const preview=process.env.PHOENIX_FIRST_SITE_HOUSE ? await cutovers.freezePreview(draft.id) : undefined;
+    const frozen=await cutovers.freeze(draft.id,0,preview?.previewToken);
     actor={...actor,userId:1,username:'maker'};await cutovers.sign(draft.id,{role:'BUSINESS',contentHash:frozen.content_hash,snapshotSha256:frozen.snapshot_sha256,evidenceFileId:proof.business,reason:'Owned synthetic physical count'});
     actor={...actor,userId:2,username:'reviewer'};await cutovers.sign(draft.id,{role:'FINANCE',contentHash:frozen.content_hash,snapshotSha256:frozen.snapshot_sha256,evidenceFileId:proof.finance,reason:'Owned synthetic independent finance count'});
     actor={...actor,userId:1,username:'maker'};return {document:await cutovers.get(draft.id),cutovers};
@@ -283,7 +291,7 @@ const url=process.env.OFFICIAL_INVENTORY_PG_URL;
     }finally{await releaseExecutor(q);}
   });
   it('rejects an unregistered LOGIN that can SET ROLE to the dedicated executor',async()=>{
-    const helper=prefix+'external_login';await db.query(`CREATE ROLE ${identifier(helper)} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE`);createdRoles.push(helper);
+    const helper=prefix+'external_login';await db.query(`CREATE ROLE ${identifier(helper)} LOGIN PASSWORD '${rolePassword(helper)}' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE`);createdRoles.push(helper);
     await db.query(`GRANT ${identifier(roles.executor)} TO ${identifier(helper)} WITH INHERIT FALSE`);
     const connection=await connect(helper),foreign=connection.createQueryRunner();await foreign.connect();
     const {document}=await approvedCount(),q=await holdExecutor();
@@ -633,12 +641,12 @@ const url=process.env.OFFICIAL_INVENTORY_PG_URL;
       await q.query('SELECT consume_production_cutover_admission($1,$2)',[first.id,first.admission_digest]);
       await withCutoverOperator(q.manager,first.id,async()=>{
         const child=spawnSync(process.execPath,['--input-type=module','-e',childProgram,parsed.toString(),schema,'cutover-first'],
-          {encoding:'utf8',env:{PATH:process.env.PATH},timeout:10000,maxBuffer:65536});
+          {encoding:'utf8',env:{PATH:process.env.PATH,PGPASSWORD:rolePassword(roles.api)},timeout:10000,maxBuffer:65536});
         expect(child.status).toBe(0);expect(child.stderr).toBe('');
         expect(JSON.parse(child.stdout.trim())).toEqual({code:'55P03',begin:'BEGIN ISOLATION LEVEL READ COMMITTED'});
       });await q.rollbackTransaction();
       const second=await issue(q,document);
-      const child=spawn(process.execPath,['--input-type=module','-e',childProgram,parsed.toString(),schema,'sku-first'],{env:{PATH:process.env.PATH},stdio:['pipe','pipe','pipe']});
+      const child=spawn(process.execPath,['--input-type=module','-e',childProgram,parsed.toString(),schema,'sku-first'],{env:{PATH:process.env.PATH,PGPASSWORD:rolePassword(roles.api)},stdio:['pipe','pipe','pipe']});
       let output='',errors='';child.stdout.on('data',bytes=>{output+=bytes.toString();});child.stderr.on('data',bytes=>{errors+=bytes.toString();});
       const finished=new Promise<number|null>(resolve=>child.once('close',resolve));
       try{
@@ -940,8 +948,100 @@ const url=process.env.OFFICIAL_INVENTORY_PG_URL;
       AND manifest->'extension'->>'kind'='INIT_EXISTING_SCOPE_ZERO'`)).toHaveLength(1);
   });
 
+  it('first site opens a single TEMP house and expands its product with native permits and no stock movement',async()=>{
+    const house='HOUSE-PILOT',warehouse='WH-PILOT';
+    await apiDb.query(`INSERT INTO wms_warehouses(warehouse_code,company_code,site_code,status,type,domain)
+        VALUES('WH-PILOT','COMP-A','SITE-A','ACTIVE','EGG_FARM','OPERATIONAL');
+      INSERT INTO brd_houses(house_code,farm_code,status,house_type) VALUES('HOUSE-PILOT','FARM-A','ACTIVE','LAYER');
+      INSERT INTO brd_flocks(flock_no,house_code,farm_code,breed_code,status,placement_date,start_date,company_code,site_code)
+        VALUES('FLOCK-PILOT','HOUSE-PILOT','FARM-A','TEST_RED','LAYING','2026-01-01','2026-01-01','COMP-A','SITE-A');
+      INSERT INTO md_egg_source_profiles(profile_code,company_code,farm_code,site_code,house_code,product_mode,variety_code,effective_date)
+        VALUES('PROFILE-PILOT','COMP-A','FARM-A','SITE-A','HOUSE-PILOT','VARIANT','EGG_RED','2026-01-01')`);
+    const prior=await approvedCount(house,{warehouse,carry:true});
+    process.env.PHOENIX_FIRST_SITE_HOUSE=house;
+    const q=await holdExecutor();
+    try {
+      const {document,cutovers}=await approvedCount(house,{warehouse,carry:true});
+      delete process.env.PHOENIX_FIRST_SITE_HOUSE;
+      const stale=binding(prior.document,await issue(q,prior.document,'INIT','3'),'INIT');
+      await expect(executeWorkerFrame(q,stale,async()=>{},'execute')).rejects.toThrow('FIRST_SITE_LEGACY_CLOSED');
+      process.env.PHOENIX_FIRST_SITE_HOUSE=house;
+      const admission=await issue(q,document,'INIT','3'), permit=binding(document,admission,'INIT');
+      await expect(executeBoundCutover(q,permit,async()=>{})).rejects.toThrow('FIRST_SITE_LEGACY_CLOSED');
+      await expect(executeBoundProductionAdmission(q,permit,async()=>{},house)).rejects.toThrow('FIRST_SITE_TEMP_REQUIRED');
+      await apiDb.query("INSERT INTO inv_source_mode VALUES('SITE','FARM-A','TEMP_PRODUCTION_INBOUND')");
+      // The private worker receives its house through the approved host frame,
+      // independently of the web application's environment.
+      delete process.env.PHOENIX_FIRST_SITE_HOUSE;
+      await expect(executeWorkerFrame(q,permit,async()=>{},'admit','OTHER')).rejects.toThrow('FIRST_SITE_APPROVAL_REQUIRED');
+      const opened=await executeWorkerFrame(q,permit,async()=>{},'admit',house);
+      expect((await cutovers.get(document.id)).state).toBe('APPLIED');
+      await expect(cutovers.cancel(document.id,0)).rejects.toThrow('FIRST_SITE_HOUSE_REQUIRED');
+      process.env.PHOENIX_FIRST_SITE_HOUSE=house;
+      expect(opened).toMatchObject({status:'COMMITTED',receipt:{totalOpening:0,batches:[]}});
+      expect(await recoverFresh(permit)).toEqual(opened);
+      await expect(executeBoundProductionAdmission(q,permit,async()=>{},house)).rejects.toThrow('UNUSED_PERMIT_REQUIRED');
+      const {extension,boundary}=await cutovers.inspectExtension({companyCode:'COMP-A',warehouseCode:warehouse,houseCode:house,
+        productCode:'PRD-PINK-EXT',targetClass:'PINK',effectiveDate:document.boundary.houses[0].firstProductionDate,requirements:[{gradeCode:'GRADE_1',specCode:'LOOSE'}]});
+      const expanded=await approvedCount(house,{warehouse,carry:true,products:boundary.productCodes,extension,firstProductionDate:boundary.houses[0].firstProductionDate});
+      const next=binding(expanded.document,await issue(q,expanded.document,'INIT','3'),'INIT');
+      expect(await executeBoundProductionAdmission(q,next,async()=>{},house)).toMatchObject({status:'COMMITTED',receipt:{totalOpening:0,batches:[]}});
+      const view=await cutovers.statePreview(document.id,house);
+      expect(view.members).toHaveLength(2);
+      const pause={houseCode:house,state:'SUSPENDED' as const,boundaryHash:view.boundaryHash,intentKey:randomUUID(),
+        reason:'Recheck two approved products',evidenceFileId:'ADMIT-BUSINESS-WH-PILOT'};
+      await expect(cutovers.changeState(document.id,pause)).rejects.toThrow('CUTOVER_CONTROL_BUSY');
+      await releaseExecutor(q);
+      const receipt=await cutovers.changeState(document.id,pause);
+      expect(await cutovers.stateReceipt(document.id,pause.intentKey)).toEqual(receipt);
+      const held=await cutovers.statePreview(document.id,house);
+      expect(held.members.every(row=>row.scope_state==='SUSPENDED')).toBe(true);
+      await apiDb.query("INSERT INTO file_metadata(file_id,status,visibility,mime_type,module_code,owner_type,owner_id,company_code,uploaded_by,checksum) VALUES('PILOT-REPAIR','ACTIVE','PROTECTED','application/pdf','PRODUCTION_CUTOVER','WAREHOUSE','WH-PILOT','COMP-A','maker',repeat('e',64))");
+      await cutovers.changeState(document.id,{...pause,state:'ACTIVE',boundaryHash:held.boundaryHash,
+        intentKey:randomUUID(),pauseIntentKey:pause.intentKey,evidenceFileId:'PILOT-REPAIR'});
+      expect((await cutovers.statePreview(document.id,house)).members.every(row=>row.scope_state==='ACTIVE')).toBe(true);
+      const background={assertActiveLocalTask:()=>undefined} as unknown as import('../background-control/background-task.service').BackgroundTaskService;
+      const service=new ProductionCutoverService(apiDb,cls as never,undefined,{resolve:async()=>scope} as unknown as DataScopeService,undefined,background);
+      const id=document.id;
+      const pilotView=await service.statePreview(id,house);
+      const busyIntent=randomUUID(),pauseIntent=randomUUID();
+      const shared=executorDb.createQueryRunner(),houseLock=executorDb.createQueryRunner();
+      await shared.connect();await houseLock.connect();
+      try{
+        await shared.query('SELECT pg_advisory_lock_shared(17455,2)');
+        await houseLock.query("SELECT pg_advisory_lock(hashtext('phoenix:daily-house'),hashtext($1))",[house]);
+        await expect(service.changePilotHouseState(id,{houseCode:house,state:'SUSPENDED',boundaryHash:pilotView.boundaryHash,
+          intentKey:busyIntent,evidenceFileId:'ADMIT-BUSINESS-WH-PILOT',reason:'Synthetic house lock contention'})).rejects.toThrow('CUTOVER_HOUSE_BUSY');
+        expect((await apiDb.query('SELECT 1 FROM production_cutover_state_receipts WHERE manifest_id=$1 AND intent_key=$2',[id,busyIntent]))).toHaveLength(0);
+        expect((await service.statePreview(id,house)).members.every(row=>row.scope_state==='ACTIVE')).toBe(true);
+        await houseLock.query("SELECT pg_advisory_unlock(hashtext('phoenix:daily-house'),hashtext($1))",[house]);
+
+        const pause={houseCode:house,state:'SUSPENDED' as const,boundaryHash:pilotView.boundaryHash,intentKey:pauseIntent,
+          evidenceFileId:'ADMIT-BUSINESS-WH-PILOT',reason:'Synthetic pilot pause under shared execution gate'};
+        const receipt=await service.changePilotHouseState(id,pause);
+        expect(receipt).toMatchObject({state:'SUSPENDED',houseCode:house,intentKey:pauseIntent});
+        expect(await service.stateReceipt(id,pauseIntent)).toEqual(receipt);
+        expect((await service.statePreview(id,house)).members.every(row=>row.scope_state==='SUSPENDED')).toBe(true);
+
+        const held=await service.statePreview(id,house);
+        const restored=await service.changePilotHouseState(id,{...pause,state:'ACTIVE',boundaryHash:held.boundaryHash,
+          intentKey:randomUUID(),pauseIntentKey:pauseIntent,evidenceFileId:'PILOT-REPAIR'});
+        expect(restored).toMatchObject({state:'ACTIVE',houseCode:house,pauseIntentKey:pauseIntent});
+        expect((await service.statePreview(id,house)).members.every(row=>row.scope_state==='ACTIVE')).toBe(true);
+      }finally{
+        try{await houseLock.query("SELECT pg_advisory_unlock(hashtext('phoenix:daily-house'),hashtext($1))",[house]);}catch{}
+        try{await shared.query('SELECT pg_advisory_unlock_shared(17455,2)');}catch{}
+        await houseLock.release();await shared.release();
+      }
+      expect(await apiDb.query("SELECT 1 FROM inv_ledger WHERE warehouse_code='WH-PILOT'")).toHaveLength(0);
+      expect(await apiDb.query("SELECT 1 FROM inv_batches WHERE warehouse_code='WH-PILOT'")).toHaveLength(0);
+    } finally {
+      delete process.env.PHOENIX_FIRST_SITE_HOUSE;
+      if (!q.isReleased) await releaseExecutor(q);
+    }
+  });
   it('keeps a retired executor from falling through to ordinary writes after a new environment generation',async()=>{
-    const replacement=prefix+'replacement';await db.query(`CREATE ROLE ${identifier(replacement)} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);createdRoles.push(replacement);
+    const replacement=prefix+'replacement';await db.query(`CREATE ROLE ${identifier(replacement)} LOGIN PASSWORD '${rolePassword(replacement)}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);createdRoles.push(replacement);
     await db.query(`GRANT USAGE ON SCHEMA ${identifier(schema)} TO ${identifier(replacement)}`);
     await db.query(`GRANT SELECT ON production_cutover_control_environments,mst_products TO ${identifier(replacement)};
       GRANT UPDATE ON mst_products TO ${identifier(replacement)}`);

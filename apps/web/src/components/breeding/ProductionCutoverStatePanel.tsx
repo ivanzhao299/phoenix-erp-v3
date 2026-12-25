@@ -1,5 +1,6 @@
 'use client';
 
+import { firstSite, approvalRoute } from '@/lib/first-site';
 import { useEffect, useRef, useState } from 'react';
 import request, { type ApiError } from '@/lib/api-client';
 import { useLanguage } from '@/contexts/LanguageContext';
@@ -11,8 +12,8 @@ interface Member {house_code:string;scope_state:string;product_code:string;domai
 interface Boundary {canManage:boolean;boundaryHash:string;members:Member[]}
 interface Receipt {intentKey:string;state:string;houses:string[]}
 export default function ProductionCutoverStatePanel({id,actor,company,warehouse,houses}:Props){
-  const {t}=useLanguage(),base='/v2/inventory/production-cutovers/'+encodeURIComponent(id);
-  const [house,setHouse]=useState(''),[epoch,refresh]=useState(0);
+  const {t}=useLanguage(),base='/v2/inventory/'+approvalRoute+'/'+encodeURIComponent(id);
+  const [house,setHouse]=useState(firstSite?houses[0]:''),[epoch,refresh]=useState(0);
   const [view,setView]=useState<{key:string;data:Boundary}|null>(null),[reason,setReason]=useState(''),[files,setFiles]=useState<string[]>([]);
   const [error,setError]=useState(''),[receipt,setReceipt]=useState<Receipt|null>(null),[busy,setBusy]=useState(false);
   const inFlight=useRef(false),selector=id+':'+house+':'+epoch,storage='cutover-state:'+actor+':'+id;
@@ -69,7 +70,7 @@ export default function ProductionCutoverStatePanel({id,actor,company,warehouse,
     <h2>{t('pilotState.title','试点运行控制')}</h2>
     <label className={s.field}>{t('pilotState.extent','影响范围')}
       <select value={house} disabled={busy} onChange={e=>{setHouse(e.target.value);setError('');setReceipt(null);setReason('');setFiles([]);}}>
-        <option value="">{t('pilotState.shared','共享实物域及所有关联鸡舍')}</option>
+        {!firstSite&&<option value="">{t('pilotState.shared','共享实物域及所有关联鸡舍')}</option>}
         {houses.map(h=><option key={h} value={h}>{t('pilotState.house','仅此鸡舍')} · {h}</option>)}
       </select>
     </label>

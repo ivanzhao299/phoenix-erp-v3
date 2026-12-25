@@ -5,15 +5,14 @@
 //    - install: skipWaiting, precache /offline 与基础静态
 //    - activate: 清理旧缓存，立即接管
 //    - fetch:
-//        GET /api/*       → network-first，失败时回退 cached JSON（如有）
+//        GET /api/*       → network-only，失败返回 503
 //        GET 同源静态     → stale-while-revalidate
-//        GET 导航请求     → network-first，失败时回 /offline
+//        GET 导航请求     → 不缓存页面，失败仅回 /offline
 //        非 GET / 跨源    → 透传，不缓存
 //  设计原则：永不缓存敏感 GET（带 Authorization 头的 API 不写缓存）
 // ═══════════════════════════════════════════════════════════════
-const VERSION = 'phoenix-v3-sw-v5';
+const VERSION = 'phoenix-v3-sw-v6';
 const STATIC_CACHE = `${VERSION}-static`;
-const RUNTIME_CACHE = `${VERSION}-runtime`;
 const OFFLINE_URL = '/offline.html';
 
 const PRECACHE_URLS = [
@@ -33,7 +32,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((k) => !k.startsWith(VERSION))
+          .filter((k) => /^phoenix-v3-sw-[\w-]+-(static|runtime)$/.test(k) && k !== STATIC_CACHE)
           .map((k) => caches.delete(k))
       )
     ).then(() => self.clients.claim())
@@ -44,7 +43,8 @@ self.addEventListener('activate', (event) => {
 function isSameOriginStatic(url) {
   if (url.origin !== self.location.origin) return false;
   // 排除 API 与 Server Actions / RSC payload
-  if (url.pathname.startsWith('/api/')) return false;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/uploads/')
+      || url.pathname === '/runtime-design-system.css') return false;
   // 完全排除 /_next/ 路径（Turbopack dev 下 chunk hash 每次重启都变，缓存会导致模块加载崩溃）
   if (url.pathname.startsWith('/_next/')) return false;
   // 静态资源后缀白名单（仅缓存 public/ 下的真正静态资源）
@@ -62,7 +62,7 @@ self.addEventListener('fetch', (event) => {
   // ── 1) /api/*: network-first，**不写缓存**（含敏感数据 / 鉴权头）──
   if (url.origin === self.location.origin && url.pathname.startsWith('/api/')) {
     event.respondWith(
-      fetch(req).catch(() =>
+      fetch(req, {cache: 'no-store'}).catch(() =>
         new Response(
           JSON.stringify({ code: 0, offline: true, msg: 'offline — no cached response' }),
           { status: 503, headers: { 'Content-Type': 'application/json; charset=utf-8' } }
@@ -75,15 +75,8 @@ self.addEventListener('fetch', (event) => {
   // ── 2) 导航请求 (HTML): network-first → 失败回 /offline.html ──
   if (req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html')) {
     event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(RUNTIME_CACHE).then((c) => c.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() => caches.match(req).then((cached) => cached || caches.match(OFFLINE_URL)))
+      fetch(req, {cache: 'no-store'}).catch(async () =>
+        (await caches.open(STATIC_CACHE)).match(OFFLINE_URL).then(page => page || Response.error()))
     );
     return;
   }

@@ -61,7 +61,7 @@ jobs:
           test -n "$DEPLOY_PROXY_KEY"
 
       - name: Run production identity diagnostic over read-only SSH
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           EXPECTED_SHA: ${{ github.sha }}
           DEPLOY_PATH: /data/phoenix-erp

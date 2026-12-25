@@ -25,16 +25,17 @@ on:
         type: string
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: cicd-refs/heads/main
   cancel-in-progress: false
 jobs:
   deploy-complete:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && github.repository == 'ivanzhao299/phoenix-erp-v3' && inputs.approved_config_floor_sha == github.sha && (inputs.target_sha == '' || inputs.target_sha == github.sha)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.target_sha || inputs.approved_config_floor_sha }}
           fetch-depth: 1
@@ -49,12 +50,12 @@ jobs:
           node scripts/ops/verify-deploy-run-complete.mjs
 
   audit:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && github.repository == 'ivanzhao299/phoenix-erp-v3' && inputs.approved_config_floor_sha == github.sha && (inputs.target_sha == '' || inputs.target_sha == github.sha)
     needs: deploy-complete
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.target_sha || inputs.approved_config_floor_sha }}
           fetch-depth: 0
@@ -70,13 +71,13 @@ jobs:
           echo "AUDIT_BOUND=TARGET:$TARGET_SHA;DEPLOY_RUN:$DEPLOY_RUN_ID;FLOOR:$APPROVED_FLOOR_SHA"
 
   first-sync:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && github.repository == 'ivanzhao299/phoenix-erp-v3' && inputs.approved_config_floor_sha == github.sha && (inputs.target_sha == '' || inputs.target_sha == github.sha)
     needs: [deploy-complete, audit]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.target_sha || inputs.approved_config_floor_sha }}
           fetch-depth: 1
@@ -99,7 +100,7 @@ jobs:
           echo "APPROVED_EXECUTION_MANIFEST_SHA256=$(sha256sum "$RUNNER_TEMP/approval-manifest.json" | cut -d' ' -f1)" >> "$GITHUB_ENV"
 
       - name: Controlled first-sync chain (audit -> prepare -> handover -> first sync)
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           APPROVED_EXECUTION_MANIFEST_B64: ${{ inputs.approved_execution_manifest_b64 }}
           APPROVED_EXECUTION_MANIFEST_SHA256: ${{ env.APPROVED_EXECUTION_MANIFEST_SHA256 }}
