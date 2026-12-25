@@ -7,7 +7,7 @@ const workflow = load(readFileSync('.github/workflows/deploy.yml', 'utf8'), { sc
 const secretNames = ['CHANJET_APP_KEY', 'CHANJET_APP_SECRET', 'CHANJET_ORG_ID', 'CHANJET_CERT', 'CHANJET_MSG_SECRET'];
 
 test('formal deployment transports managed credentials only through the SSH env channel', () => {
-  const steps = workflow.jobs.deploy.steps.filter(step => step.uses === 'appleboy/ssh-action@v1');
+  const steps = workflow.jobs.deploy.steps.filter(step => step.uses === 'appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2');
   assert.equal(steps.length, 1);
   const step = steps[0];
   const envs = step.with.envs.split(',');

@@ -59,7 +59,9 @@ export function findRunnerAncestor(pid = process.pid, read = processStat) {
     const p = read(pid);
     // Hosted diagnostic run 39057912017 established this versioned cached layout.
     // Keep the absolute directory, numeric version and Worker binary exact.
-    if (/^\/home\/runner\/runners\/[^/]+\/bin\/Runner\.Worker$/.test(p.exe)
+    // Observed on the hosted Linux worker in job 159968990938. Keep this path exact.
+    if (p.exe === '/home/runner/actions-runner/extracted/bin/Runner.Worker'
+      || /^\/home\/runner\/runners\/[^/]+\/bin\/Runner\.Worker$/.test(p.exe)
       || /^\/home\/runner\/actions-runner\/cached\/\d+\.\d+\.\d+\/bin\/Runner\.Worker$/.test(p.exe)) return { pid: p.pid, start: p.start, exe: p.exe };
     pid = p.ppid;
   }

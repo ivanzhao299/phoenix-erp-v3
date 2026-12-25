@@ -38,13 +38,13 @@ async function check() {
     const trace = new TraceabilityService(db);
     for (const {grade,qty} of gradeTotals) {
       const batch = 'ASSURANCE-'+grade;
-      const historical = await trace.traceByBatch(batch,['FIXTURE-C']);
+      const historical = await trace.traceByBatch(batch,['FIXTURE-C'],scope);
       assert.equal(historical.found,true);
       assert.equal(historical.production.provenanceStatus,'UNVERIFIED_LEGACY');
       assert.equal(historical.inventory.grade,grade);
       assert.equal(Number(historical.inventory.qty),qty);
       assert.deepEqual(historical.inventory.ledger.map(row=>[row.ref_no,Number(row.qty_change)]),[[batch,qty]]);
-      assert.equal((await trace.traceByBatch(batch,['OTHER-C'])).found,false);
+      assert.equal((await trace.traceByBatch(batch,['OTHER-C'],scope)).found,false);
     }
     const [stock] = await db.query(`SELECT
       (SELECT count(*)::int FROM production_cutover_scopes WHERE state<>'DRAFT') AS scopes,
@@ -52,9 +52,14 @@ async function check() {
       (SELECT count(*)::int FROM production_batch_qualifications) AS qualifications,
       (SELECT sum(qty_change)::int FROM inv_ledger WHERE batch_no IN ('ASSURANCE-GRADE_4','ASSURANCE-GRADE_5')) AS ledger`);
     assert.deepEqual(stock, {scopes:0, allocations:0, qualifications:0, ledger:60});
-    // Hash every pre-existing row column to detect mutations hidden by equal totals.
+    // The expansion adds one nullable column. Reject populated historical values and
+    // compare every other column including nulls, without hiding future schema changes.
+    const [extension] = await db.query(`SELECT count(*)::int AS invalid FROM inv_batches b
+      WHERE batch_no IN ('ASSURANCE-GRADE_4','ASSURANCE-GRADE_5')
+        AND to_jsonb(b)->>'transfer_cost_currency' IS NOT NULL`);
+    assert.equal(extension.invalid, 0);
     const [history] = await db.query(`SELECT
-      (SELECT jsonb_agg(to_jsonb(b) ORDER BY batch_no)::text FROM inv_batches b WHERE batch_no IN ('ASSURANCE-GRADE_4','ASSURANCE-GRADE_5')) AS batches,
+      (SELECT jsonb_agg(to_jsonb(b) - 'transfer_cost_currency' ORDER BY batch_no)::text FROM inv_batches b WHERE batch_no IN ('ASSURANCE-GRADE_4','ASSURANCE-GRADE_5')) AS batches,
       (SELECT jsonb_agg(to_jsonb(l) ORDER BY batch_no,id)::text FROM inv_ledger l WHERE batch_no IN ('ASSURANCE-GRADE_4','ASSURANCE-GRADE_5')) AS movements`);
     console.log(JSON.stringify({gradeTotals, stock, traceableLegacyBatches:gradeTotals.length, historySha256:createHash('sha256').update(JSON.stringify(history)).digest('hex')}));
   } finally {

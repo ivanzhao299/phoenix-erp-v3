@@ -3,7 +3,7 @@ const {chromium,expect}=createRequire(resolve('apps/web/package.json'))('@playwr
 const base=process.env.INSTALLMENT_WEB_URL||'http://127.0.0.1:3088',api=process.env.INSTALLMENT_HTTP_URL||'http://127.0.0.1:3188';
 if(![base,api].every(x=>new URL(x).hostname==='127.0.0.1'))throw Error('Owned loopback browser fixture required');
 const out=resolve('artifacts/production-inbound-installments-20261118/browser');mkdirSync(out,{recursive:true});
-(async()=>{const browser=await chromium.launch({headless:true});const checks=[];let active;
+(async()=>{const dates=await require('./installment-fixture-days.cjs')(api);const browser=await chromium.launch({headless:true});const checks=[];let active;
 try{
  async function actor(username,mobile=false){const r=await fetch(api+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password:'owned-fixture'})});
   const auth=await r.json();if(!auth.token)throw Error('Owned fixture login failed');const context=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:1000},isMobile:mobile,hasTouch:mobile});
@@ -12,7 +12,7 @@ try{
   const page=await context.newPage();active=page;page.setDefaultTimeout(30000);await page.goto(base+(mobile?'/mobile/production-inbound':'/breeding/production-inbound'),{waitUntil:'domcontentloaded',timeout:90000});
   await page.getByRole('heading',{name:'正式分次生产入库',exact:true,level:1}).waitFor();return {context,page,auth};
  }
- async function choose(page){active=page;await page.getByLabel('鸡舍',{exact:true}).selectOption('HOUSE-A');await page.getByLabel('生产日期',{exact:true}).fill('2026-11-18');
+ async function choose(page){active=page;await page.getByLabel('鸡舍',{exact:true}).selectOption('HOUSE-A');await page.getByLabel('生产日期',{exact:true}).fill(dates.day);
   await page.getByLabel('交库仓库',{exact:true}).selectOption('WH-A');await page.getByLabel('库位',{exact:true}).selectOption('LOC-A');}
  async function fill(page,ref,qty){await page.getByLabel('实物交接编号',{exact:true}).fill(ref);await page.getByRole('button',{name:'增加档位或规格',exact:true}).click();
   await page.getByLabel('档位',{exact:true}).selectOption('GRADE_1');await page.getByLabel('规格',{exact:true}).selectOption('LOOSE');await page.getByLabel('本次枚数',{exact:true}).fill(String(qty));await page.getByLabel('实际日报来源',{exact:true}).selectOption({index:1});

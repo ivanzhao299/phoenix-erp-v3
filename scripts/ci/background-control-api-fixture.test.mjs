@@ -291,3 +291,12 @@ finally:
     if(owner.exitCode===null&&owner.signalCode===null){owner.stdin.end('REAP\n');await exited;}
   }
 });
+
+test('only the exact extracted hosted Worker in the caller ancestry qualifies', () => {
+  const worker = '/home/runner/actions-runner/extracted/bin/Runner.Worker';
+  const read = exe => pid => pid === 4 ? { pid, ppid: 2, exe: '/usr/bin/node' } : { pid, ppid: 1, start: '12', exe };
+  assert.deepEqual(findRunnerAncestor(4, read(worker)), { pid: 2, start: '12', exe: worker });
+  for (const exe of [worker + ' (deleted)', worker.replace('extracted', 'other'), worker + '.bak',
+    '/tmp/extracted/bin/Runner.Worker', worker.replace('extracted', 'extracted/extra')])
+    assert.throws(() => findRunnerAncestor(4, read(exe)), /REAL_HOSTED_RUNNER_REQUIRED/);
+});

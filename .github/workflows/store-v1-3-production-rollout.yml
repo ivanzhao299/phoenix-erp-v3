@@ -8,7 +8,7 @@ on:
         required: true
         default: preflight
         type: choice
-        options: [preflight, site, store_baseline, warehouse_audit, warehouse, access, ready_verify]
+        options: [preflight]
       approve_production:
         description: Type APPROVE-STORE-V1-3-20260827
         required: true
@@ -23,25 +23,30 @@ concurrency:
 
 jobs:
   execute:
-    if: inputs.approve_production == 'APPROVE-STORE-V1-3-20260827'
+    # The archived V1 rollout has no authority to write the new farm.
+    if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected == true &&
+      vars.PHOENIX_LEGACY_STORE_SHA == github.sha &&
+      inputs.phase == 'preflight' &&
+      inputs.approve_production == 'APPROVE-STORE-V1-3-20260827'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: production
+    environment: production-readonly
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Production rollout phase
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '~/phoenix-erp' }}
           TARGET_SHA: ${{ github.sha }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          key: ${{ secrets.LEGACY_STORE_READONLY_KEY }}
           port: ${{ secrets.DEPLOY_PORT || 22 }}
           proxy_host: ${{ secrets.DEPLOY_PROXY_HOST }}
           proxy_username: ${{ secrets.DEPLOY_PROXY_USER || secrets.DEPLOY_USER }}
-          proxy_key: ${{ secrets.DEPLOY_PROXY_SSH_KEY || secrets.DEPLOY_SSH_KEY }}
+          proxy_key: ${{ secrets.LEGACY_STORE_PROXY_KEY }}
           proxy_port: 22
           envs: DEPLOY_PATH,TARGET_SHA
           script: |
@@ -51,55 +56,6 @@ jobs:
             git cat-file -e "$TARGET_SHA^{commit}"
             echo "AUDIT_SOURCE_SHA=$TARGET_SHA"
             echo "DEPLOY_CHECKOUT_SHA=$(git rev-parse HEAD)"
-            if [[ "${{ inputs.phase }}" != access && "${{ inputs.phase }}" != ready_verify ]]; then
-              git show "$TARGET_SHA:scripts/store-v1-3-production-preflight.sql" \
+            git show "$TARGET_SHA:scripts/store-v1-3-production-preflight.sql" \
                 | docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on' db \
                     sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-            fi
-            if [[ "${{ inputs.phase }}" == site ]]; then
-              git show "$TARGET_SHA:scripts/store-v1-3-production-site.sql" \
-                | docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-              git show "$TARGET_SHA:scripts/store-v1-3-production-site-verify.sql" \
-                | docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on' db \
-                    sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-            fi
-            if [[ "${{ inputs.phase }}" == store_baseline ]]; then
-              git show "$TARGET_SHA:scripts/store-v1-3-production-store-baseline-preflight.sql" \
-                | docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on' db \
-                    sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-              git show "$TARGET_SHA:scripts/store-v1-3-production-store-baseline.sql" \
-                | docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-              git show "$TARGET_SHA:scripts/store-v1-3-production-store-baseline-verify.sql" \
-                | docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on' db \
-                    sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-            fi
-            if [[ "${{ inputs.phase }}" == warehouse ]]; then
-              git show "$TARGET_SHA:scripts/store-v1-3-production-warehouse-preflight.sql" \
-                | docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on' db \
-                    sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-              git show "$TARGET_SHA:scripts/store-v1-3-production-warehouse.sql" \
-                | docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-              git show "$TARGET_SHA:scripts/store-v1-3-production-warehouse-verify.sql" \
-                | docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on' db \
-                    sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-            fi
-            if [[ "${{ inputs.phase }}" == warehouse_audit ]]; then
-              git show "$TARGET_SHA:scripts/store-v1-3-production-warehouse-preflight.sql" \
-                | docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on' db \
-                    sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-            fi
-            if [[ "${{ inputs.phase }}" == access ]]; then
-              git show "$TARGET_SHA:scripts/store-v1-3-production-access-preflight.sql" \
-                | docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on' db \
-                    sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-              git show "$TARGET_SHA:scripts/store-v1-3-production-access.sql" \
-                | docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-              git show "$TARGET_SHA:scripts/store-v1-3-production-access-verify.sql" \
-                | docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on' db \
-                    sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-            fi
-            if [[ "${{ inputs.phase }}" == ready_verify ]]; then
-              git show "$TARGET_SHA:scripts/store-v1-3-production-ready-verify.sql" \
-                | docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on' db \
-                    sh -c 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-            fi

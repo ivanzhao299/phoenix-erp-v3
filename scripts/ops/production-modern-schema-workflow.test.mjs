@@ -473,8 +473,9 @@ test('resume cannot enter application builds, push image tags, or use ordinary d
   const deploy=yaml.slice(yaml.indexOf('\n  deploy:'),yaml.indexOf('\n    steps:',yaml.indexOf('\n  deploy:')));
   assert.match(build,/success\(\) &&\s+!inputs\.modern_schema_resume_owner &&/);
   assert.match(deploy,/needs\.detect-changes\.result == 'success'/);
-  assert.match(deploy,/!inputs\.modern_schema_resume_owner && needs\.build-push\.result == 'success'/);
-  assert.match(deploy,/inputs\.modern_schema_release == true && inputs\.modern_schema_resume_owner && needs\.build-push\.result == 'skipped'/);
+  assert.match(deploy,/!inputs\.modern_schema_resume_owner &&\s+inputs\.modern_schema_release != true &&/);
+  assert.match(deploy,/needs\.build-push\.result == 'success'/);
+  assert.doesNotMatch(deploy,/skipped/);
   assert.match(deploy,/environment: production/);
   assert.match(yaml,/name: Deploy via SSH\n\s+if: inputs\.modern_schema_release != true/);
   assert.match(yaml,/name: Send deploy notification\n\s+if: always\(\) && !inputs\.modern_schema_resume_owner/);

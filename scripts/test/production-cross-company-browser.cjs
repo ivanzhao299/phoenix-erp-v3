@@ -6,7 +6,7 @@ const {chromium}=createRequire(resolve('apps/web/package.json'))('@playwright/te
 const web=process.env.INSTALLMENT_WEB_URL||'http://127.0.0.1:3088',api=process.env.INSTALLMENT_HTTP_URL||'http://127.0.0.1:3188';
 if(![web,api].every(x=>new URL(x).hostname==='127.0.0.1'))throw Error('Owned loopback fixture required');
 const output=resolve('artifacts/production-inbound-installments-20261118/browser-cross-company');mkdirSync(output,{recursive:true});
-(async()=>{
+(async()=>{const dates=await require('./installment-fixture-days.cjs')(api);
   const browser=await chromium.launch({headless:true}),checks=[];let page;
   try{
     for(const [lang,username,mobile] of [['zh','foreign',false],['en','company_b_reviewer',true],['lo','foreign',true]]){
@@ -19,7 +19,7 @@ const output=resolve('artifacts/production-inbound-installments-20261118/browser
       assert.deepEqual(d.payload.physicalTotals,[{productCode:'PRD-EGG-RAW',quantity:20}]);
       const [proof]=d.snapshot.crossCompanyProofs;assert.match(proof.batchNo,/^XFR-[a-f0-9]{32}$/);assert.equal(proof.quantity,20);
       const serialized=JSON.stringify(d);for(const privateToken of ['HOUSE-A','source_snapshot','evidence_sha256','COMP-A'])assert.ok(!serialized.includes(privateToken),'Foreign source data exposed: '+privateToken);
-      const forbidden=await fetch(endpoint+'/inspect',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({companyCode:'COMP-A',warehouseCode:'WH-A',productCodes:['PRD-EGG-RAW'],houses:[{houseCode:'HOUSE-A',firstProductionDate:'2026-11-19'}]})});assert.equal(forbidden.status,403);
+      const forbidden=await fetch(endpoint+'/inspect',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({companyCode:'COMP-A',warehouseCode:'WH-A',productCodes:['PRD-EGG-RAW'],houses:[{houseCode:'HOUSE-A',firstProductionDate:dates.firstDay}]})});assert.equal(forbidden.status,403);
       const context=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:1000},isMobile:mobile,hasTouch:mobile});
       await context.addCookies([{name:'phoenix_access_token',value:auth.token,url:web}]);
       await context.addInitScript(({user,token,lang})=>{sessionStorage.setItem('phoenix_session_version','v6');for(const s of [sessionStorage,localStorage]){s.setItem('phoenix_token',token);s.setItem('phoenix_user',JSON.stringify(user));}localStorage.setItem('phoenix_lang',lang);},{user:auth.user_info,token:auth.token,lang});

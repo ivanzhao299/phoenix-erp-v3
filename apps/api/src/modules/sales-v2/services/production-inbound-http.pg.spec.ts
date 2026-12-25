@@ -93,7 +93,13 @@ const secret='owned-installment-http-fixture-only';
 const endpoint='/api/v2/inventory/production-inbound-documents';
 suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and PostgreSQL 18',()=>{
   let db:DataSource,app:INestApplication,scopes:DataScopeService;let releaseBrowser:(()=>void)|undefined;const schema=`inbound_http_${process.pid}`;
-  const day='2026-11-18';const token=(id:number)=>sign({sub:id},secret,{expiresIn:'2h'});
+
+  // FIFO and expiry are evaluated against the actual posting day. Anchor the
+  // flock, baseline, receipts and cutover together, preserving day boundaries.
+  const anchor=Date.now();
+  const ago=(n:number)=>singaporeBusinessDate(new Date(anchor-n*86400000));
+  const day=ago(2),baseline=ago(3),firstDay=ago(1),beforeBaseline=ago(4);
+  const token=(id:number)=>sign({sub:id},secret,{expiresIn:'2h'});
   const api=(id:number,method:'get'|'post'|'patch',path:string)=>request(app.getHttpServer())[method](endpoint+path).auth(token(id),{type:'bearer'});
   const upload=(id:number,house='HOUSE-A',company='COMP-A',site='SITE-A')=>request(app.getHttpServer()).post('/api/upload/contract').auth(token(id),{type:'bearer'})
     .field('moduleCode','PRODUCTION_INBOUND').field('ownerType','HOUSE').field('ownerId',house).field('companyCode',company).field('storeCode',site)
@@ -193,6 +199,9 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
         permissions:(await db.query('SELECT permission FROM fixture_permissions WHERE role_code=$1',[u.role_code])).map((r:any)=>r.permission)};}
     class FixtureJwt extends PassportStrategy(Strategy){constructor(){super({jwtFromRequest:ExtractJwt.fromAuthHeaderAsBearerToken(),secretOrKey:secret});}
       async validate(p:{sub:number}){return userInfo(p.sub);}}
+    @Controller('api/system') class FixtureCalendar {
+      @Get('fixture-days') days(){return {synthetic:true,day,firstDay};}
+    }
     @Controller('api/auth') class FixtureLogin {
       @Post('fixture-finish')finish(@Body() body:{password:string}){if(body.password!=='owned-fixture')return {code:403};releaseBrowser?.();return {code:200};}
       @Post('login')async login(@Body() b:{username:string;password:string}){if(b.password!=='owned-fixture')return {code:401};
@@ -217,7 +226,7 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
       @Get('sys_dict')async dict(@Query('dict_type') type:string){return db.query("SELECT * FROM sys_dict WHERE dict_type=$1 AND status='ACTIVE'",[type]);}
     }
     const module=await Test.createTestingModule({imports:[PassportModule,ClsModule.forRoot({global:true,middleware:{mount:true}})],
-      controllers:[FlockLifecycleController,ChanjetCallbackController,MenuAdminController,ProductionFinanceReviewController,SalesReturnsController,OfficialInventoryConversionController,OfficialRawCollectionController,AnalyticsController,ProductionCutoverController,FarmController,InventorySourceController,ProductionInboundDocumentsController,UploadController,FixtureLogin,FixtureLookups,FixtureDictionary,FixtureSkus],providers:[
+      controllers:[FixtureCalendar,FlockLifecycleController,ChanjetCallbackController,MenuAdminController,ProductionFinanceReviewController,SalesReturnsController,OfficialInventoryConversionController,OfficialRawCollectionController,AnalyticsController,ProductionCutoverController,FarmController,InventorySourceController,ProductionInboundDocumentsController,UploadController,FixtureLogin,FixtureLookups,FixtureDictionary,FixtureSkus],providers:[
         EggSourceAccessService,FlockLifecycleService,...Reflect.getMetadata('design:paramtypes',ChanjetCallbackController).slice(0,8).map((provide:Function)=>({provide,useValue:{}})),OfficialInventoryConversionService,OfficialRawCollectionService,FixtureJwt,
         FinanceCreditNoteAdapter,SalesOrderLifecycleService,
         {provide:ReturnOrdersService,inject:[ClsService,FinanceCreditNoteAdapter,EggInventoryService,SalesOrderLifecycleService],
@@ -257,21 +266,21 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
       ALTER TABLE production_inbound_reissues ENABLE TRIGGER trg_reissue_truncate;
       ALTER TABLE production_finance_review_files ENABLE TRIGGER USER;
       INSERT INTO brd_flock_documents(id,source_key,content_hash,kind,company_code,farm_code,site_code,house_code,flock_no,business_date,payload,status,created_by)
-        VALUES('HTTP-BASELINE','HTTP-SYNTHETIC-COUNT',repeat('b',64),'BASELINE','COMP-A','FARM-A','SITE-A','HOUSE-A','FLOCK-A','2026-11-17','{}','POSTED','fixture');
+        VALUES('HTTP-BASELINE','HTTP-SYNTHETIC-COUNT',repeat('b',64),'BASELINE','COMP-A','FARM-A','SITE-A','HOUSE-A','FLOCK-A','${baseline}','{}','POSTED','fixture');
       INSERT INTO brd_flock_occupancies(id,flock_no,house_code,company_code,farm_code,site_code,began_on,capacity_snapshot,opened_document_id)
-        VALUES('HTTP-OCC','FLOCK-A','HOUSE-A','COMP-A','FARM-A','SITE-A','2026-11-17',5000,'HTTP-BASELINE');
+        VALUES('HTTP-OCC','FLOCK-A','HOUSE-A','COMP-A','FARM-A','SITE-A','${baseline}',5000,'HTTP-BASELINE');
       INSERT INTO brd_flock_events(id,document_id,line_no,flock_no,occupancy_id,company_code,farm_code,site_code,house_code,business_date,kind,quantity_delta,actor,approved_by)
-        VALUES('HTTP-BASELINE-EVENT','HTTP-BASELINE',1,'FLOCK-A','HTTP-OCC','COMP-A','FARM-A','SITE-A','HOUSE-A','2026-11-17','BASELINE',1000,'fixture','fixture-reviewer');
+        VALUES('HTTP-BASELINE-EVENT','HTTP-BASELINE',1,'FLOCK-A','HTTP-OCC','COMP-A','FARM-A','SITE-A','HOUSE-A','${baseline}','BASELINE',1000,'fixture','fixture-reviewer');
       INSERT INTO brd_flock_balances(flock_no,company_code,farm_code,site_code,house_code,quantity,baseline_on,last_business_date)
-        VALUES('FLOCK-A','COMP-A','FARM-A','SITE-A','HOUSE-A',1000,'2026-11-17','2026-11-17');
-      INSERT INTO brd_flock_daily_balances VALUES('FLOCK-A','2026-11-17',0,1000,0,0);
-      INSERT INTO brd_flock_house_states(house_code,state,document_id,last_occupied_on) VALUES('HOUSE-A','OCCUPIED','HTTP-BASELINE','2026-11-17');
+        VALUES('FLOCK-A','COMP-A','FARM-A','SITE-A','HOUSE-A',1000,'${baseline}','${baseline}');
+      INSERT INTO brd_flock_daily_balances VALUES('FLOCK-A','${baseline}',0,1000,0,0);
+      INSERT INTO brd_flock_house_states(house_code,state,document_id,last_occupied_on) VALUES('HOUSE-A','OCCUPIED','HTTP-BASELINE','${baseline}');
       INSERT INTO production_cutover_scopes(id,company_code,house_code,version,first_production_date,state,warehouse_code,flock_id,source_profile_code,manifest_sha256,evidence,confirmed_by)
-        VALUES('30000000-0000-0000-0000-000000000001','COMP-A','HOUSE-A',1,'2026-11-17','DRAFT','WH-A','FLOCK-A','PROFILE-A',repeat('c',64),'{"synthetic":true}','fixture');
+        VALUES('30000000-0000-0000-0000-000000000001','COMP-A','HOUSE-A',1,'${baseline}','DRAFT','WH-A','FLOCK-A','PROFILE-A',repeat('c',64),'{"synthetic":true}','fixture');
       INSERT INTO production_inventory_domains VALUES('30000000-0000-0000-0000-000000000001','COMP-A','WH-A','PRD-EGG-RAW');
       UPDATE production_cutover_scopes SET state='FENCED';UPDATE production_cutover_scopes SET state='ACTIVE',activated_at=now();
       ${emptyReports?'':`INSERT INTO brd_daily_logs(house_code,flock_no,log_date,shift,eggs_by_grade,occupancy_id,company_code,farm_code,site_code)
-        VALUES('HOUSE-A','FLOCK-A','2026-11-18','DAILY','{"GRADE_0":0,"GRADE_1":1000,"GRADE_2":100,"GRADE_3":0,"GRADE_4":0,"GRADE_5":0,"DIRTY":0,"BROKEN":0}','HTTP-OCC','COMP-A','FARM-A','SITE-A');`}
+        VALUES('HOUSE-A','FLOCK-A','${day}','DAILY','{"GRADE_0":0,"GRADE_1":1000,"GRADE_2":100,"GRADE_3":0,"GRADE_4":0,"GRADE_5":0,"DIRTY":0,"BROKEN":0}','HTTP-OCC','COMP-A','FARM-A','SITE-A');`}
 
       UPDATE product_skus SET status='ACTIVE';UPDATE file_metadata SET status='ACTIVE';UPDATE sys_user SET status=1;`);
     await db.query(`UPDATE md_egg_source_profiles SET product_mode='VARIANT',variety_code='EGG_RED' WHERE profile_code='PROFILE-A';
@@ -383,7 +392,7 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
   const cutoverUpload=(id:number,warehouse='WH-A',company='COMP-A')=>request(app.getHttpServer()).post('/api/upload/contract').auth(token(id),{type:'bearer'})
     .field('moduleCode','PRODUCTION_CUTOVER').field('ownerType','WAREHOUSE').field('ownerId',warehouse).field('companyCode',company)
     .attach('file',Buffer.from('%PDF-1.4\nSynthetic isolated counted inventory evidence\n%%EOF'),{filename:'synthetic-count.pdf',contentType:'application/pdf'});
-  const cutoverBoundary=()=>({companyCode:'COMP-A',warehouseCode:'WH-A',productCodes:['PRD-EGG-RAW'],houses:[{houseCode:'HOUSE-A',firstProductionDate:'2026-11-19'}]});
+  const cutoverBoundary=()=>({companyCode:'COMP-A',warehouseCode:'WH-A',productCodes:['PRD-EGG-RAW'],houses:[{houseCode:'HOUSE-A',firstProductionDate:firstDay}]});
   const emptyCount=(fileId:string)=>({boundary:cutoverBoundary(),intentKey:randomUUID(),postingDate:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Singapore'}).format(new Date()),
     evidenceFileIds:[fileId],physicalTotals:[{productCode:'PRD-EGG-RAW',quantity:0}],openingLines:[],decisions:[],referenceDecisions:[]});
   it('resolves temporary inbound availability for the scoped operator and enforces the cutover on both days', async () => {
@@ -410,9 +419,9 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     })]));
     await get('/production-inbound/availability?houseCode=HOUSE-A').expect(200, {
       companyCode:'COMP-A',siteCode:'SITE-A',farmCode:'FARM-A',houseCode:'HOUSE-A',mode:'TEMP_PRODUCTION_INBOUND',modeScope:{level:'GROUP',code:'ALL'},
-      state:'ACTIVE',firstProductionDate:'2026-11-17',
+      state:'ACTIVE',firstProductionDate:baseline,
     });
-    for (const eggDate of ['2026-11-16','2026-11-17']) {
+    for (const eggDate of [beforeBaseline,baseline]) {
       await maker.post(stock+'/production-inbound').auth(token(8),{type:'bearer'}).send({
         eggDate,houseCode:'HOUSE-A',companyCode:'COMP-A',siteCode:'SITE-A',warehouseCode:'WH-A',locationCode:'LOC-A',
         items:[{grade:'GRADE_1',qty:1}],
@@ -520,7 +529,7 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     const compatible=(await cutoverApi(1).send(requestFor(2.5)).expect(201)).body;
     expect(compatible.payload.openingLines[0].unitCost).toBe(2.5);
   });
-  const companyBBoundary=()=>({...cutoverBoundary(),companyCode:'COMP-B',warehouseCode:'WH-B',houses:[{houseCode:'HOUSE-B',firstProductionDate:'2026-11-19'}]});
+  const companyBBoundary=()=>({...cutoverBoundary(),companyCode:'COMP-B',warehouseCode:'WH-B',houses:[{houseCode:'HOUSE-B',firstProductionDate:firstDay}]});
   async function crossCompanyReceipt(){
     const {ready}=await signedDraft(),posted=(await api(1,'post',`/${ready.id}/post`).send({submitKey:ready.submit_key,contentHash:ready.content_hash}).expect(201)).body;
     await asInventoryActor(15,async cls=>new WmsService(db.manager,cls).confirmTransfer({transfer_no:'SYNTHETIC-B-RECEIPT',from_warehouse:'WH-A',to_warehouse:'WH-B',
@@ -541,9 +550,9 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
   async function seedRaw(){
     await db.query(`UPDATE inv_source_mode SET mode='PACKAGING_INBOUND';UPDATE brd_daily_logs SET eggs_by_grade=
       '{"GRADE_0":0,"GRADE_1":1000,"GRADE_2":100,"GRADE_3":0,"GRADE_4":0,"GRADE_5":0,"DIRTY":0,"BROKEN":0}';
-      INSERT INTO pkg_work_shifts VALUES(1,'FARM-A','2026-11-18',false);
+      INSERT INTO pkg_work_shifts VALUES(1,'FARM-A','${day}',false);
       INSERT INTO pkg_source_batches(id,house_code,flock_code,received_qty,production_date,lay_date,is_test,batch_code,source_inbound_no,shift_id,total_qty,batch_status)
-        VALUES(1,'HOUSE-A','FLOCK-A',100,'2026-11-18','2026-11-18',false,'SYNTHETIC-HTTP-RAW','SYNTHETIC-HTTP-RAW',1,100,'RECEIVED');`);
+        VALUES(1,'HOUSE-A','FLOCK-A',100,'${day}','${day}',false,'SYNTHETIC-HTTP-RAW','SYNTHETIC-HTTP-RAW',1,100,'RECEIVED');`);
   }
   async function signedRaw(){
     await seedRaw();
@@ -573,7 +582,7 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
       finalProductionStatus:singaporeBusinessDate()===day?'REPORTED':'CONFIRMED_ZERO'});
     const closeAction=()=>lifecycle(1,'post',`/documents/${close.id}/post`).send({version:close.version});
     await blockers(6).expect(404);
-    const earlier=(await lifecycle(1,'get','/occupancies/HTTP-OCC/close-blockers?businessDate=2026-11-17').expect(200)).body.data;
+    const earlier=(await lifecycle(1,'get','/occupancies/HTTP-OCC/close-blockers?businessDate='+baseline).expect(200)).body.data;
     expect(earlier).toContainEqual({reference:handover.handover_ref,reason:'AFTER_CLOSE_DATE'});
     const outstanding=(await blockers().expect(200)).body.data;
     expect(outstanding).toContainEqual({reference:handover.handover_ref,reason:'AWAITING_POSTING'});
@@ -591,8 +600,8 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     expect((await blockers().expect(200)).body.data).toEqual([]);
     // Previous occupation and today's unsourced legacy document must be distinguished.
     await db.query(`INSERT INTO brd_flock_occupancies(id,flock_no,house_code,company_code,farm_code,site_code,began_on,ended_on,capacity_snapshot,opened_document_id)
-      VALUES('OLD-HTTP-OCC','OTHER-FLOCK','HOUSE-A','COMP-A','FARM-A','SITE-A','2026-11-12','2026-11-17',5000,'HTTP-BASELINE')`);
-    for(const [date,ref] of [['2026-11-16','PRIOR-OCCUPATION'],[day,'REVIEW-MISSING-SOURCE']]){
+      VALUES('OLD-HTTP-OCC','OTHER-FLOCK','HOUSE-A','COMP-A','FARM-A','SITE-A','${ago(8)}','${baseline}',5000,'HTTP-BASELINE')`);
+    for(const [date,ref] of [[beforeBaseline,'PRIOR-OCCUPATION'],[day,'REVIEW-MISSING-SOURCE']]){
       await db.query(`INSERT INTO production_physical_handovers(id,company_code,house_code,production_date,scope_id,handover_ref,content_hash,creation_hash,payload,created_by)
         SELECT $1,company_code,house_code,$2,scope_id,$3,content_hash,creation_hash,'{"warehouseCode":"WH-A"}','fixture' FROM production_physical_handovers WHERE id=$4`,
         [randomUUID(),date,ref,handover.id]);
@@ -677,7 +686,7 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
   }
   async function processingDomain(product='PRD-EGG-RAW',warehouse='WH-A2'){
     const id=randomUUID();await db.query(`INSERT INTO production_cutover_scopes(id,company_code,house_code,version,first_production_date,state,warehouse_code,
-      flock_id,source_profile_code,manifest_sha256,evidence,confirmed_by) VALUES($1,'COMP-A','HOUSE-A2',1,'2026-11-18','DRAFT',$2,'FLOCK-A2','PROFILE-A2',repeat('b',64),'{}','fixture')`,[id,warehouse]);
+      flock_id,source_profile_code,manifest_sha256,evidence,confirmed_by) VALUES($1,'COMP-A','HOUSE-A2',1,'${day}','DRAFT',$2,'FLOCK-A2','PROFILE-A2',repeat('b',64),'{}','fixture')`,[id,warehouse]);
     await db.query("INSERT INTO production_inventory_domains VALUES($1,'COMP-A',$2,$3)",[id,warehouse,product]);
     await db.query("UPDATE production_cutover_scopes SET state='ACTIVE',activated_at=now() WHERE id=$1",[id]);return id;
   }
@@ -694,20 +703,20 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     await db.query(`INSERT INTO brd_flocks(flock_no,house_code,farm_code,breed_code,status,placement_date,start_date,company_code,site_code)
         VALUES('FLOCK-A2','HOUSE-A2','FARM-A','TEST_RED','LAYING','2026-01-01','2026-01-01','COMP-A','SITE-A') ON CONFLICT DO NOTHING;
       INSERT INTO brd_flock_documents(id,source_key,content_hash,kind,company_code,farm_code,site_code,house_code,flock_no,business_date,payload,status,created_by)
-        VALUES('HTTP-BASELINE-A2','HTTP-SYNTHETIC-A2',repeat('b',64),'BASELINE','COMP-A','FARM-A','SITE-A','HOUSE-A2','FLOCK-A2','2026-11-17','{}','POSTED','fixture');
+        VALUES('HTTP-BASELINE-A2','HTTP-SYNTHETIC-A2',repeat('b',64),'BASELINE','COMP-A','FARM-A','SITE-A','HOUSE-A2','FLOCK-A2','${baseline}','{}','POSTED','fixture');
       INSERT INTO brd_flock_occupancies(id,flock_no,house_code,company_code,farm_code,site_code,began_on,capacity_snapshot,opened_document_id)
-        VALUES('HTTP-OCC-A2','FLOCK-A2','HOUSE-A2','COMP-A','FARM-A','SITE-A','2026-11-17',5000,'HTTP-BASELINE-A2');
+        VALUES('HTTP-OCC-A2','FLOCK-A2','HOUSE-A2','COMP-A','FARM-A','SITE-A','${baseline}',5000,'HTTP-BASELINE-A2');
       INSERT INTO brd_flock_events(id,document_id,line_no,flock_no,occupancy_id,company_code,farm_code,site_code,house_code,business_date,kind,quantity_delta,actor,approved_by)
-        VALUES('HTTP-BASELINE-EVENT-A2','HTTP-BASELINE-A2',1,'FLOCK-A2','HTTP-OCC-A2','COMP-A','FARM-A','SITE-A','HOUSE-A2','2026-11-17','BASELINE',1000,'fixture','fixture-reviewer');
+        VALUES('HTTP-BASELINE-EVENT-A2','HTTP-BASELINE-A2',1,'FLOCK-A2','HTTP-OCC-A2','COMP-A','FARM-A','SITE-A','HOUSE-A2','${baseline}','BASELINE',1000,'fixture','fixture-reviewer');
       INSERT INTO brd_flock_balances(flock_no,company_code,farm_code,site_code,house_code,quantity,baseline_on,last_business_date)
-        VALUES('FLOCK-A2','COMP-A','FARM-A','SITE-A','HOUSE-A2',1000,'2026-11-17','2026-11-17');
-      INSERT INTO brd_flock_daily_balances VALUES('FLOCK-A2','2026-11-17',0,1000,0,0);
-      INSERT INTO brd_flock_house_states(house_code,state,document_id,last_occupied_on) VALUES('HOUSE-A2','OCCUPIED','HTTP-BASELINE-A2','2026-11-17');
+        VALUES('FLOCK-A2','COMP-A','FARM-A','SITE-A','HOUSE-A2',1000,'${baseline}','${baseline}');
+      INSERT INTO brd_flock_daily_balances VALUES('FLOCK-A2','${baseline}',0,1000,0,0);
+      INSERT INTO brd_flock_house_states(house_code,state,document_id,last_occupied_on) VALUES('HOUSE-A2','OCCUPIED','HTTP-BASELINE-A2','${baseline}');
       INSERT INTO brd_daily_logs(house_code,flock_no,log_date,shift,eggs_by_grade,occupancy_id,company_code,farm_code,site_code)
-        VALUES('HOUSE-A2','FLOCK-A2','2026-11-18','DAILY','{"GRADE_0":0,"GRADE_1":50,"GRADE_2":0,"GRADE_3":0,"GRADE_4":0,"GRADE_5":0,"DIRTY":0,"BROKEN":0}','HTTP-OCC-A2','COMP-A','FARM-A','SITE-A');
-      INSERT INTO pkg_work_shifts VALUES(2,'FARM-A','2026-11-18',false);
+        VALUES('HOUSE-A2','FLOCK-A2','${day}','DAILY','{"GRADE_0":0,"GRADE_1":50,"GRADE_2":0,"GRADE_3":0,"GRADE_4":0,"GRADE_5":0,"DIRTY":0,"BROKEN":0}','HTTP-OCC-A2','COMP-A','FARM-A','SITE-A');
+      INSERT INTO pkg_work_shifts VALUES(2,'FARM-A','${day}',false);
       INSERT INTO pkg_source_batches(id,house_code,flock_code,received_qty,production_date,lay_date,is_test,batch_code,source_inbound_no,shift_id,total_qty,batch_status)
-        VALUES(2,'HOUSE-A2','FLOCK-A2',50,'2026-11-18','2026-11-18',false,'SYNTHETIC-HTTP-RAW-A2','SYNTHETIC-HTTP-RAW-A2',2,50,'RECEIVED');`);
+        VALUES(2,'HOUSE-A2','FLOCK-A2',50,'${day}','${day}',false,'SYNTHETIC-HTTP-RAW-A2','SYNTHETIC-HTTP-RAW-A2',2,50,'RECEIVED');`);
     const file=(await upload(1,'HOUSE-A2').expect(201)).body.fileId,[report]=await db.query("SELECT id FROM brd_daily_logs WHERE house_code='HOUSE-A2'");
     const handover=(await api(1,'post','/handovers').send({companyCode:'COMP-A',houseCode:'HOUSE-A2',eggDate:day,warehouseCode:'WH-A',handoverRef:randomUUID(),rawCollectionSourceId:'2',
       segments:[{dailyLogId:report.id,gradeCode:'GRADE_1',quantity:50,evidenceFileId:file}]}).expect(201)).body;
@@ -771,9 +780,9 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
   });
   it('omits a receiving-warehouse task when its frozen house scope belongs to another warehouse in the same company',async()=>{
     await db.query(`INSERT INTO production_cutover_scopes(id,company_code,house_code,version,first_production_date,state,warehouse_code,
-      flock_id,source_profile_code,manifest_sha256,evidence,confirmed_by) VALUES($1,'COMP-A','HOUSE-A2',1,'2026-11-18','DRAFT','WH-A2','FLOCK-A2','PROFILE-A2',repeat('b',64),'{}','fixture')`,[randomUUID()]);
+      flock_id,source_profile_code,manifest_sha256,evidence,confirmed_by) VALUES($1,'COMP-A','HOUSE-A2',1,'${day}','DRAFT','WH-A2','FLOCK-A2','PROFILE-A2',repeat('b',64),'{}','fixture')`,[randomUUID()]);
     const file=(await cutoverUpload(1).expect(201)).body.fileId;
-    const payload=emptyCount(file);payload.boundary.houses.push({houseCode:'HOUSE-A2',firstProductionDate:'2026-11-19'});
+    const payload=emptyCount(file);payload.boundary.houses.push({houseCode:'HOUSE-A2',firstProductionDate:firstDay});
     const d=(await cutoverApi(1).send(payload).expect(201)).body;
     const frozen=(await cutoverApi(1,'/'+d.id+'/freeze').send({version:0}).expect(201)).body;
     expect(frozen.snapshot.cutovers.some((x:any)=>x.warehouse_code==='WH-A2')).toBe(true);
@@ -787,7 +796,7 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
   });
   it('cutover keeps unrelated product domain membership outside its frozen signature boundary',async()=>{
     const other=randomUUID();await db.query(`INSERT INTO production_cutover_scopes(id,company_code,house_code,version,first_production_date,state,warehouse_code,
-      flock_id,source_profile_code,manifest_sha256,evidence,confirmed_by) VALUES($1,'COMP-A','HOUSE-A2',1,'2026-11-18','DRAFT','WH-A','FLOCK-A2','PROFILE-A2',repeat('b',64),'{}','fixture')`,[other]);
+      flock_id,source_profile_code,manifest_sha256,evidence,confirmed_by) VALUES($1,'COMP-A','HOUSE-A2',1,'${day}','DRAFT','WH-A','FLOCK-A2','PROFILE-A2',repeat('b',64),'{}','fixture')`,[other]);
     const proof=(await cutoverUpload(1).expect(201)).body.fileId,d=(await cutoverApi(1).send(emptyCount(proof)).expect(201)).body;
     const frozen=(await cutoverApi(1,`/${d.id}/freeze`).send({version:0}).expect(201)).body,file=(await cutoverUpload(2).expect(201)).body.fileId;
     const service=app.get(ProductionCutoverService) as any,original=service.proofs.bind(service);let attempted=false;
@@ -1222,7 +1231,7 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     await cutoverApi(11,'').send(emptyCount(proof)).expect(403);
   });
   it('denies a foreign house before returning its production facts and holds an incomplete required schema',async()=>{
-    await cutoverApi(1,'/inspect').send({...cutoverBoundary(),houses:[{houseCode:'HOUSE-B',firstProductionDate:'2026-11-19'}]}).expect(403);
+    await cutoverApi(1,'/inspect').send({...cutoverBoundary(),houses:[{houseCode:'HOUSE-B',firstProductionDate:firstDay}]}).expect(403);
     const file=(await cutoverUpload(1).expect(201)).body.fileId;
     const d=(await cutoverApi(1,'').send(emptyCount(file)).expect(201)).body;
     await db.query('ALTER TABLE qa_inspections RENAME TO fixture_hidden_qa_inspections');
@@ -1259,7 +1268,7 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     const file=(await cutoverUpload(1,'WH-A2').expect(201)).body.fileId,p=await legacyCountStock(file,5);
     const pending=(await cutoverApi(1,'').send({...emptyCount(file),boundary:p.boundary}).expect(201)).body;
     await db.query(`INSERT INTO production_cutover_scopes(id,company_code,house_code,version,first_production_date,state,warehouse_code,flock_id,source_profile_code,manifest_sha256,evidence,confirmed_by)
-      VALUES('30000000-0000-0000-0000-000000000002','COMP-A','HOUSE-A',2,'2026-11-19','DRAFT','WH-A2','FLOCK-A','PROFILE-A',repeat('c',64),'{}','fixture')`);
+      VALUES('30000000-0000-0000-0000-000000000002','COMP-A','HOUSE-A',2,'${firstDay}','DRAFT','WH-A2','FLOCK-A','PROFILE-A',repeat('c',64),'{}','fixture')`);
     await db.query(`INSERT INTO production_batch_qualifications(batch_no,scope_id,company_code,product_code,sku_code,disposition,origin_kind,origin_ref,source_type,source_no,
         evidence_sha256,created_by,opening_manifest_id,source_warehouse_code,source_quantity,source_unit)
       VALUES('SYNTHETIC-LEGACY-COUNT','30000000-0000-0000-0000-000000000002','COMP-A','PRD-EGG-RAW','SKU-GRADE_1','QUALIFIED','OPENING','SYNTHETIC-PENDING:1',
@@ -1586,7 +1595,7 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     expect(balance.sourceBalances).toEqual(expect.arrayContaining([expect.objectContaining({
       gradeCode:'GRADE_5',confirmedQty:0,ordinaryNet:0,rawUsedQty:0,remaining:0,
     })]));
-    await api(4,'get','/balance?'+query.replace(day,'2026-11-16')).expect(409);
+    await api(4,'get','/balance?'+query.replace(day,beforeBaseline)).expect(409);
     await api(6,'get','/balance?'+query).expect(403);
     const page=(suffix='')=>api(4,'get','/stock-batches?'+query+suffix);
     const first=(await page('&limit=1').expect(200)).body;
@@ -1657,8 +1666,15 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     expect((await farm(10,'get',`/daily-logs/production-sources?date=${reportDay}&houseCode=HOUSE-B`).expect(200)).body).toEqual([]);
     expect((await db.query('SELECT count(*)::int AS n FROM inv_ledger'))[0].n).toBe(0);
   });
-  it('requires independent finance and business signatures and serves their bound protected evidence',async()=>{
+  it.each([false, true])('requires independent finance and business signatures and serves their bound protected evidence (next month %s)',async(nextMonth)=>{
     const {ready}=await signedDraft();await api(1,'post',`/${ready.id}/post`).send({submitKey:ready.submit_key,contentHash:ready.content_hash}).expect(201);
+    // The original period is the actual posting date, not the egg production date.
+    const current = singaporeBusinessDate();
+    const next = new Date(current + 'T00:00:00Z');
+    next.setUTCMonth(next.getUTCMonth() + 1, 1);
+    const clock = jest.spyOn(postingClock, 'singaporeBusinessDate')
+      .mockReturnValue(nextMonth ? next.toISOString().slice(0, 10) : current);
+    try {
     const d=(await api(1,'get',`/${ready.id}`).expect(200)).body;const evidence=(await upload(1).expect(201)).body.fileId;
     const r=(await api(1,'post',`/${d.id}/reversals`).send({intentKey:randomUUID(),reason:'Synthetic physical return correction',segments:[{allocationId:d.lines[0].allocations[0].id,quantity:20}],evidenceFileIds:[evidence]}).expect(201)).body;
     const frozen=(await api(1,'post',`/${r.id}/ready`).send({version:r.version,submitKey:randomUUID()}).expect(201)).body;
@@ -1667,6 +1683,7 @@ suite('formal production inbound — real HTTP/JWT/Menu/DataScope/DTO/upload and
     const {postingDay,original}=(await review(20,path).expect(200)).body;
     const postingMonth=postingDay.slice(0,7);
     const requiredMonths=[...new Set([original.date.slice(0,7),postingMonth])].sort();
+    expect(requiredMonths).toHaveLength(nextMonth ? 2 : 1);
     for(const periodMonth of requiredMonths) {
       await api(2,'post','/posting-period').send({companyCode:'COMP-A',houseCode:'HOUSE-A',periodMonth,
         state:'OPEN',expectedVersion:0,evidenceFileId:financeFile,reason:'Synthetic independent open period'}).expect(201);
@@ -1747,7 +1764,20 @@ await review(17,path+'/evidence/'+financeFile).expect(404);
     const approved=(await api(2,'post',`/${r.id}/approve`).send({version:frozen.version,contentHash:frozen.content_hash,financialClearanceId:c.id}).expect(201)).body;
     const receiptQuery=new URLSearchParams({reviewHash:String(bound.reviewHash),fileId:proof});
     expect((await review(17,path+'/receipt?'+receiptQuery).expect(200)).body).toMatchObject({id:c.id,state:'APPROVED'});
-    await api(1,'post',`/${r.id}/post`).send({submitKey:approved.submit_key,contentHash:approved.content_hash}).expect(201);
-    expect((await db.query('SELECT qty FROM inv_batches'))[0].qty).toBe('80');
+    const post = () => api(1,'post',`/${r.id}/post`).send({submitKey:approved.submit_key,contentHash:approved.content_hash});
+    if (nextMonth) {
+      // The application clock alone has moved. Both months were independently approved,
+      // but the real PostgreSQL posting-day trigger must still reject this future date.
+      const before = await db.query('SELECT qty FROM inv_batches ORDER BY batch_no');
+      const ledger = await db.query('SELECT count(*) FROM inv_ledger');
+      const rejected = await post().expect(409);
+      expect(rejected.body.code).toBe('PRODUCTION_POSTING_DAY_CHANGED');
+      expect(await db.query('SELECT qty FROM inv_batches ORDER BY batch_no')).toEqual(before);
+      expect(await db.query('SELECT count(*) FROM inv_ledger')).toEqual(ledger);
+    } else {
+      await post().expect(201);
+      expect((await db.query('SELECT qty FROM inv_batches'))[0].qty).toBe('80');
+    }
+    } finally { clock.mockRestore(); }
   });
 });

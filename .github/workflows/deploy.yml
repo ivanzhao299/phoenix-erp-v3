@@ -3,7 +3,6 @@ run-name: ${{ (inputs.modern_schema_resume_owner == 'inspect1123' || startsWith(
 
 # ════════════════════════════════════════════════════════════════════════════
 # 分层部署(2026-06-19 起):
-#   mode=fast-css  3-10 s  仅 scp public/runtime-design-system.css(nginx 重载,无重启)
 #   mode=web       2-5 min 只构建 web 镜像,只重启 web 容器,跳 db migration
 #   mode=api       5-12 min 只构建 api 镜像,跑 migration,重启 api+web
 #   mode=full      5-12 min 两镜像都构建,完整流程(部署 nginx 配 + 全测)
@@ -11,10 +10,10 @@ run-name: ${{ (inputs.modern_schema_resume_owner == 'inspect1123' || startsWith(
 # 触发:
 #   - push to main       自动 detect-changes、测试并构建镜像,不直接部署
 #   - workflow_dispatch  管理员显式批准后部署(默认 auto)
-#   - pull_request       只跑 test job(不部署)
+#   - pull_request       运行回归与工程检查，不部署
 #
 # 自动判定规则(detect-changes job):
-#   - 只改 apps/web/public/runtime-design-system.css                          → fast-css
+#   - 只改 apps/web/public/runtime-design-system.css                          → web
 #   - 只改 apps/web/** (无 deps/no api/no docker/no workflow/no nginx)        → web
 #   - 只改 apps/api/** + DB / scripts/db-migrate.sh / TS 迁移                 → api
 #   - 其余(混合 / deps / docker-compose / workflow / Dockerfile / nginx)      → full
@@ -30,7 +29,7 @@ on:
       mode:
         description: "部署模式"
         type: choice
-        options: [auto, fast-css, web, api, full]
+        options: [auto, web, api, full]
         default: auto
       run_migrations:
         description: "迁移策略；auto 仅在自动变更范围判定，手动 full 可显式关闭无迁移文档发布"
@@ -111,7 +110,7 @@ jobs:
   # ════════════════════════════════════════════════════════════════════════
   # Job 0: detect-changes — 决定本次跑哪种 mode
   # 输出:
-  #   mode        最终模式 fast-css / web / api / full
+  #   mode        最终模式 web / api / full
   #   build_web   true/false 是否构建 web
   #   build_api   true/false 是否构建 api
   #   run_test    true/false 是否跑 type-check + 回归测试
@@ -129,7 +128,7 @@ jobs:
       run_mig:     ${{ steps.decide.outputs.run_mig }}
       held_receipt_only: ${{ steps.decide.outputs.held_receipt_only }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 2  # 至少 2 个 commit 才能 diff
 
@@ -163,16 +162,13 @@ jobs:
         # 会触发 `git fetch origin HEAD~1` 非法 refspec(exit 128)。手动触发改用
         # MANUAL_MODE 决策,无需 path diff,故此步在 dispatch 时跳过。
         if: github.event_name != 'workflow_dispatch'
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         with:
           # base 用 HEAD~1(push) 或 PR base
           base: ${{ github.event.before || github.base_ref || 'HEAD~1' }}
           filters: |
-            runtime_css:
-              - 'apps/web/public/runtime-design-system.css'
             web_only:
               - 'apps/web/**'
-              - '!apps/web/public/runtime-design-system.css'
             web_deps:
               - 'apps/web/package.json'
               - 'pnpm-lock.yaml'
@@ -206,7 +202,6 @@ jobs:
           IS_DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
           IS_PUSH:    ${{ github.event_name == 'push' }}
           IS_PR:      ${{ github.event_name == 'pull_request' }}
-          RUNTIME_CSS: ${{ steps.changes.outputs.runtime_css }}
           WEB_ONLY:    ${{ steps.changes.outputs.web_only }}
           WEB_DEPS:    ${{ steps.changes.outputs.web_deps }}
           API_OR_DB:   ${{ steps.changes.outputs.api_or_db }}
@@ -246,7 +241,7 @@ jobs:
             MODE="$MANUAL_MODE"
             echo "::notice::手动模式: $MODE"
           else
-            # 自动判定 — 优先级 fast-css < web < api < full
+            # 自动判定 — 优先级 web < api < full
             # Application/infra signals always win over ops-only. This is the
             # second fail-safe for multi-commit pushes ending in audit docs.
             if [ "$INFRA" = "true" ] || [ "$WEB_DEPS" = "true" ]; then
@@ -257,14 +252,12 @@ jobs:
               MODE="api"
             elif [ "$WEB_ONLY" = "true" ]; then
               MODE="web"
-            elif [ "$RUNTIME_CSS" = "true" ]; then
-              MODE="fast-css"
             elif [ "$OPS_ONLY" = "true" ]; then
               MODE="ops-only"
             else
               MODE="web"  # 默认兜底(docs/scripts 改动) — web 部署最廉价
             fi
-            echo "::notice::自动判定: $MODE  (runtime_css=$RUNTIME_CSS web_only=$WEB_ONLY web_deps=$WEB_DEPS api_or_db=$API_OR_DB infra=$INFRA)"
+            echo "::notice::自动判定: $MODE  (web_only=$WEB_ONLY web_deps=$WEB_DEPS api_or_db=$API_OR_DB infra=$INFRA)"
           fi
 
           if [ -n "$APPROVED_CONFIG_FLOOR_SHA" ] && [ "$MODE" != "api" ]; then
@@ -332,12 +325,6 @@ jobs:
               echo "run_test=false"  >> $GITHUB_OUTPUT
               echo "run_mig=false"   >> $GITHUB_OUTPUT
               ;;
-            fast-css)
-              echo "build_web=false" >> $GITHUB_OUTPUT
-              echo "build_api=false" >> $GITHUB_OUTPUT
-              echo "run_test=false"  >> $GITHUB_OUTPUT  # 仅 CSS,跳测试加速
-              echo "run_mig=false"   >> $GITHUB_OUTPUT
-              ;;
             web)
               echo "build_web=true"  >> $GITHUB_OUTPUT
               echo "build_api=false" >> $GITHUB_OUTPUT
@@ -370,9 +357,6 @@ jobs:
           esac
           echo "mode=$MODE" >> $GITHUB_OUTPUT
 
-  # ════════════════════════════════════════════════════════════════════════
-  # Job 1: Type-check & Regression(fast-css 跳过)
-  # ════════════════════════════════════════════════════════════════════════
   test:
     name: Type-check & Regression
     needs: detect-changes
@@ -415,7 +399,7 @@ jobs:
       PGDATABASE: phoenix_erp
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # Modern schema regressions verify exact historical R/T Git blobs.
           fetch-depth: 0
@@ -463,12 +447,12 @@ jobs:
           sudo apt-get install -y -qq postgresql-client jq
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 9
 
       - name: Setup Node 20
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: "20"
           cache: pnpm
@@ -476,6 +460,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - run: node --test scripts/ci/release-boundary.test.mjs
       - name: Isolated Chanjet PostgreSQL restoration integration
         env:
           CHANJET_READONLY_FIXTURE_URL: postgresql://phoenix_v3:phoenix_v3_pass@127.0.0.1:5432/chanjet_restore_fixture
@@ -534,9 +519,10 @@ jobs:
         run: |
           set -euo pipefail
           export PGHOST="$DB_HOST" PGPORT="$DB_PORT" PGUSER="$DB_USER" PGPASSWORD="$DB_PASSWORD" PGDATABASE="$DB_NAME"
-          psql -tAc "SELECT 1 FROM pg_database WHERE datname='issue381_fixture'" | grep -q 1 \
-            || psql -c "CREATE DATABASE issue381_fixture"
-          psql -d issue381_fixture -c "CREATE TABLE IF NOT EXISTS issue381_fixture_owner(owner_key text); TRUNCATE issue381_fixture_owner; INSERT INTO issue381_fixture_owner VALUES ('$ISSUE381_FIXTURE_OWNER')"
+          # One owner per fresh local service. Never truncate or take over an existing fixture.
+          [[ "$PGHOST" == 127.0.0.1 && "$ISSUE381_FIXTURE_OWNER" =~ ^[0-9]+-[0-9]+$ ]]
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE issue381_fixture'
+          psql -X -v ON_ERROR_STOP=1 -d issue381_fixture -c "CREATE VIEW issue381_fixture_owner AS SELECT '$ISSUE381_FIXTURE_OWNER'::text AS owner_key"
           cd apps/api
           ISSUE381_PG_URL="postgresql://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/issue381_fixture" \
             ./node_modules/.bin/jest --runInBand --runTestsByPath \
@@ -562,7 +548,7 @@ jobs:
 
       - name: Preserve sanitized API bootstrap proof
         if: always() && steps.bootstrap_sql.outcome != 'skipped'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: api-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/api-bootstrap-evidence/summary.json
@@ -577,7 +563,7 @@ jobs:
 
       - name: Preserve current entity gate evidence
         if: always() && steps.entity_schema.outcome != 'skipped'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: entity-schema-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/phoenix-entity-evidence/
@@ -628,19 +614,22 @@ jobs:
 
   # ════════════════════════════════════════════════════════════════════════
   # Job 2: Build & Push 镜像 — matrix 按 detect 输出动态裁剪
-  # fast-css 完全跳过(空 matrix)
+  # Builds require completed tests.
   # web/api 只构 1 个,full 构 2 个
   # ════════════════════════════════════════════════════════════════════════
   build-push:
     name: Build & Push ${{ matrix.target }}
     needs: [detect-changes, test]
+    outputs:
+      api_digest: ${{ steps.evidence.outputs.api_digest }}
+      web_digest: ${{ steps.evidence.outputs.web_digest }}
     if: |
       success() &&
       !inputs.modern_schema_resume_owner &&
       needs.detect-changes.outputs.held_receipt_only != 'true' &&
       (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) &&
       github.ref == 'refs/heads/main' &&
-      (needs.test.result == 'success' || needs.test.result == 'skipped') &&
+      needs.test.result == 'success' &&
       (needs.detect-changes.outputs.build_web == 'true' || needs.detect-changes.outputs.build_api == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -673,12 +662,12 @@ jobs:
             echo "skip=false" >> $GITHUB_OUTPUT
           fi
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         if: steps.skip.outputs.skip != 'true'
 
       - name: Log in to GHCR
         if: steps.skip.outputs.skip != 'true'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -686,12 +675,12 @@ jobs:
 
       - name: Set up Docker Buildx
         if: steps.skip.outputs.skip != 'true'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Extract metadata
         if: steps.skip.outputs.skip != 'true'
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ env.IMAGE_PREFIX }}/${{ matrix.target }}
           tags: |
@@ -704,7 +693,7 @@ jobs:
       - name: Build & push ${{ matrix.target }} image
         id: build
         if: steps.skip.outputs.skip != 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: apps/${{ matrix.target }}/Dockerfile
@@ -718,85 +707,21 @@ jobs:
           cache-to:   type=gha,scope=${{ matrix.target }},mode=max
 
       - name: Verify published API/Web OCI revision contract
+        id: evidence
         if: steps.skip.outputs.skip != 'true'
         env:
           PUBLISHED_IMAGE: ${{ env.IMAGE_PREFIX }}/${{ matrix.target }}@${{ steps.build.outputs.digest }}
           EXPECTED_REVISION: ${{ github.sha }}
+          TARGET: ${{ matrix.target }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ && "$PUBLISHED_IMAGE" == *"@$DIGEST" ]]
           docker pull "$PUBLISHED_IMAGE" >/dev/null
           ACTUAL_REVISION="$(docker image inspect "$PUBLISHED_IMAGE" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
           test "$ACTUAL_REVISION" = "$EXPECTED_REVISION"
+          echo "${TARGET}_digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "OCI_REVISION_CONTRACT=PASS"
-
-  # ════════════════════════════════════════════════════════════════════════
-  # Job 3a: fast-css deploy — 仅 scp runtime-design-system.css(3-10s)
-  # ════════════════════════════════════════════════════════════════════════
-  deploy-fast-css:
-    name: Deploy · fast-css (CSS hot patch)
-    needs: detect-changes
-    if: |
-      (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) &&
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || inputs.approve_production == true) &&
-      needs.detect-changes.outputs.mode == 'fast-css' &&
-      inputs.skip_deploy != true
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: production
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: scp runtime-design-system.css → /opt/phoenix/static-overrides/
-        uses: appleboy/scp-action@v1
-        with:
-          host: '47.236.122.224'
-          fingerprint: 'SHA256:Y4WEXMJ24a4r1KxOw0det4qcCFNxj65mZeIG9oQOJcI'
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          port: 22
-          source: "apps/web/public/runtime-design-system.css"
-          target: "/opt/phoenix/static-overrides/"
-          strip_components: 3  # 去掉 apps/web/public/ 三级
-
-      - name: Verify(touch mtime + curl nginx)
-        uses: appleboy/ssh-action@v1
-        with:
-          host: '47.236.122.224'
-          fingerprint: 'SHA256:Y4WEXMJ24a4r1KxOw0det4qcCFNxj65mZeIG9oQOJcI'
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          port: 22
-          script: |
-            set -e
-            mkdir -p /opt/phoenix/static-overrides
-            chmod 644 /opt/phoenix/static-overrides/runtime-design-system.css
-            ls -la /opt/phoenix/static-overrides/runtime-design-system.css
-            # nginx 不需 reload — alias 文件每次请求重读
-            # 重置 mtime 让 Last-Modified 准
-            touch /opt/phoenix/static-overrides/runtime-design-system.css
-            # 验证 nginx 真返回 host-override
-            echo "── curl 验证 ──"
-            curl -sI https://erp.eggslao.com/runtime-design-system.css | grep -iE 'HTTP|cache-control|x-rds-source|last-modified|etag' || true
-            echo "✅ fast-css deploy 完成"
-
-      - name: Notify
-        if: always()
-        env:
-          WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
-          WEBHOOK_TYPE: ${{ secrets.ALERT_WEBHOOK_TYPE || 'slack' }}
-          STATUS: ${{ job.status }}
-          SHA: ${{ github.sha }}
-          ACTOR: ${{ github.actor }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          [ -z "$WEBHOOK_URL" ] && exit 0
-          EMOJI=$( [ "$STATUS" = "success" ] && echo "🎨" || echo "🚨" )
-          MSG="$EMOJI Phoenix ERP fast-css ${STATUS^^}\nsha=\`${SHA:0:8}\` by \`$ACTOR\`\n$RUN_URL"
-          case "$WEBHOOK_TYPE" in
-            feishu)   curl -sS -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' -d "{\"msg_type\":\"text\",\"content\":{\"text\":\"$MSG\"}}" || true ;;
-            dingtalk) curl -sS -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' -d "{\"msgtype\":\"text\",\"text\":{\"content\":\"$MSG\"}}" || true ;;
-            *)        curl -sS -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' -d "{\"text\":\"$MSG\"}" || true ;;
-          esac
 
   # ════════════════════════════════════════════════════════════════════════
   # Job 3b: web/api/full deploy — 完整 ssh 部署(按 mode 裁剪步骤)
@@ -812,9 +737,12 @@ jobs:
       github.ref == 'refs/heads/main' &&
       inputs.approve_production == true &&
       (needs.detect-changes.outputs.mode == 'web' || needs.detect-changes.outputs.mode == 'api' || needs.detect-changes.outputs.mode == 'full') &&
-      ((!inputs.modern_schema_resume_owner && needs.build-push.result == 'success') ||
-       (inputs.modern_schema_release == true && inputs.modern_schema_resume_owner && needs.build-push.result == 'skipped') ||
-       (inputs.mode == 'web' && (startsWith(inputs.modern_schema_resume_owner, 'web1123-') || needs.detect-changes.outputs.held_receipt_only == 'true') && needs.build-push.result == 'skipped')) &&
+      github.ref_protected == true &&
+      vars.PHOENIX_LEGACY_RELEASE_SHA == github.sha &&
+      !inputs.modern_schema_resume_owner &&
+      inputs.modern_schema_release != true &&
+      needs.detect-changes.outputs.held_receipt_only != 'true' &&
+      needs.build-push.result == 'success' &&
       inputs.skip_deploy != true
     runs-on: ubuntu-latest
     timeout-minutes: ${{ startsWith(inputs.modern_schema_resume_owner, 'approve1123-') && 360 || inputs.modern_schema_resume_owner == 'inspect1123' && 275 || inputs.modern_schema_release && 230 || 40 }}
@@ -828,7 +756,7 @@ jobs:
       id-token: write
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Prepare reviewed production control payload
         if: inputs.modern_schema_release != true
@@ -850,7 +778,7 @@ jobs:
       - name: Archive legacy source artifact
         if: inputs.maintenance_release_input != ''
         id: legacy_artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: legacy-source-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/phoenix-legacy-release-source/
@@ -892,7 +820,7 @@ jobs:
 
       - name: Deploy via SSH
         if: inputs.modern_schema_release != true
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         env:
           PRODUCTION_CONTRACT_B64: ${{ env.PRODUCTION_CONTRACT_B64 }}
           PRODUCTION_PATH_HELPER_B64: ${{ env.PRODUCTION_PATH_HELPER_B64 }}
@@ -903,6 +831,8 @@ jobs:
           RUN_MIG:     ${{ needs.detect-changes.outputs.run_mig }}
           HELD_FOLLOW_UP: ${{ inputs.held_follow_up || '' }}
           MODERN_SCHEMA_WEB_SELECTION: ${{ startsWith(inputs.modern_schema_resume_owner, 'web1123-') && inputs.modern_schema_resume_owner || '' }}
+          VERIFIED_API_DIGEST: ${{ needs.build-push.outputs.api_digest }}
+          VERIFIED_WEB_DIGEST: ${{ needs.build-push.outputs.web_digest }}
           NGINX_CONF:  ${{ steps.nginx.outputs.conf }}
           DEPLOY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           DEPLOY_RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -932,7 +862,7 @@ jobs:
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           port: 22
           command_timeout: 35m
-          envs: APPROVED_CONFIG_FLOOR_SHA,APPROVED_PREVIOUS_FLOOR_SHA,HELD_FOLLOW_UP,MODERN_SCHEMA_WEB_SELECTION,SKU_SOURCE_EFFECTIVE_DATE,SKU_SOURCE_PLAN_SHA256,APPROVE_PRODUCTION,MAINTENANCE_RELEASE_INPUT,MAINTENANCE_RELEASE_ARTIFACT_ID,MAINTENANCE_RELEASE_ARTIFACT_DIGEST,DEPLOY_MODE,BUILD_WEB,BUILD_API,RUN_MIG,NGINX_CONF,DEPLOY_RUN_ID,DEPLOY_RUN_ATTEMPT,TARGET_SHA,PRESERVE_ARTIFACTS,ROTATE_CHANJET_CREDENTIALS,ONE_TIME_CONFIG_FLOOR_TRANSITION,GHCR_LOGIN_TOKEN,GHCR_LOGIN_USER,CHANJET_APP_KEY,CHANJET_APP_SECRET,CHANJET_ORG_ID,CHANJET_CERT,CHANJET_MSG_SECRET,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
+          envs: APPROVED_CONFIG_FLOOR_SHA,APPROVED_PREVIOUS_FLOOR_SHA,VERIFIED_API_DIGEST,VERIFIED_WEB_DIGEST,HELD_FOLLOW_UP,MODERN_SCHEMA_WEB_SELECTION,SKU_SOURCE_EFFECTIVE_DATE,SKU_SOURCE_PLAN_SHA256,APPROVE_PRODUCTION,MAINTENANCE_RELEASE_INPUT,MAINTENANCE_RELEASE_ARTIFACT_ID,MAINTENANCE_RELEASE_ARTIFACT_DIGEST,DEPLOY_MODE,BUILD_WEB,BUILD_API,RUN_MIG,NGINX_CONF,DEPLOY_RUN_ID,DEPLOY_RUN_ATTEMPT,TARGET_SHA,PRESERVE_ARTIFACTS,ROTATE_CHANJET_CREDENTIALS,ONE_TIME_CONFIG_FLOOR_TRANSITION,GHCR_LOGIN_TOKEN,GHCR_LOGIN_USER,CHANJET_APP_KEY,CHANJET_APP_SECRET,CHANJET_ORG_ID,CHANJET_CERT,CHANJET_MSG_SECRET,PRODUCTION_CONTRACT_B64,PRODUCTION_PATH_HELPER_B64,PRODUCTION_CONTROL_BOOTSTRAP_B64
           script: |
             set -Eeuo pipefail
             umask 077
@@ -972,6 +902,7 @@ jobs:
             fi
 
             PREV_GIT_SHA="$(git rev-parse HEAD)"
+            NGINX_REPLACED=false
             rollback_deploy() {
               rc=$?
               trap - ERR
@@ -993,6 +924,14 @@ jobs:
                     docker compose up -d --no-deps --wait "$service" || exit "$rc"
                   fi
                 done
+                if [ "${NGINX_REPLACED:-false}" = true ]; then
+                  if ! { test -s "$NGINX_ROLLBACK_FILE" &&
+                      cp "$NGINX_ROLLBACK_FILE" /etc/nginx/conf.d/erp.eggslao.com.conf &&
+                      nginx -t && systemctl reload nginx; }; then
+                    echo "ROLLBACK=HOLD_NGINX_RECOVERY_REQUIRED"
+                    exit "$rc"
+                  fi
+                fi
                 node scripts/ops/production-deployment-state.mjs rolled-back || exit "$rc"
               fi
               exit "$rc"
@@ -1133,20 +1072,6 @@ jobs:
             RUN_MIG="${RUN_MIG:-false}"
             echo "MIGRATION_BASELINE_SOURCE=RUNNING_API_REVISION; RUN_MIG=$RUN_MIG"
 
-            if [ "$BUILD_WEB" = true ]; then
-            mkdir -p /opt/phoenix/static-overrides
-            if [ ! -f /opt/phoenix/static-overrides/runtime-design-system.css ]; then
-              if [ -f apps/web/public/runtime-design-system.css ]; then
-                cp apps/web/public/runtime-design-system.css /opt/phoenix/static-overrides/ \
-                  && chmod 644 /opt/phoenix/static-overrides/runtime-design-system.css \
-                  && echo "✅ runtime-design-system.css 占位文件已创建"
-              else
-                : > /opt/phoenix/static-overrides/runtime-design-system.css
-                chmod 644 /opt/phoenix/static-overrides/runtime-design-system.css
-                echo "⚠ 仓库无 runtime-design-system.css 源文件,写空占位"
-              fi
-            fi
-            fi
 
             if [ "${ROTATE_CHANJET_CREDENTIALS:-false}" = true ]; then
               export PHOENIX_ENV_STAGING_DIRECTORY=/data/.phoenix-env-staging
@@ -1164,13 +1089,15 @@ jobs:
               else
                 export API_IMAGE="ghcr.io/ivanzhao299/phoenix-erp-v3/api:sha-${TARGET_SHA}"
                 docker compose pull api
+                [[ "$VERIFIED_API_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+                docker image inspect "$API_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -Fx "${API_IMAGE%:*}@$VERIFIED_API_DIGEST" >/dev/null
               fi
               production_state candidate api "$API_IMAGE"
               if [ "${MODERN_SCHEMA_BODY_SUPERVISED:-false}" != true ]; then
                 CANDIDATE_LEDGER_INVENTORY="$(mktemp)"
                 trap 'rm -f "$CANDIDATE_LEDGER_INVENTORY"' EXIT
                 CANDIDATE_TYPEORM_JSON="$(bash scripts/ci/candidate-typeorm-inventory.sh "$API_IMAGE")"
-                node -e 'const fs=require("fs"); const canonicalLegacy=fs.readdirSync("apps/api/migrations").filter(n=>/^2026.*\\.sql$/.test(n)).sort(); const retiredTypeorm=JSON.parse(fs.readFileSync("scripts/ci/retired-typeorm-migrations.json","utf8")); fs.writeFileSync(process.argv[1], JSON.stringify({canonicalTypeorm:JSON.parse(process.argv[2]),canonicalLegacy,retiredTypeorm}));' "$CANDIDATE_LEDGER_INVENTORY" "$CANDIDATE_TYPEORM_JSON"
+                node scripts/ops/write-candidate-ledger.mjs "$CANDIDATE_LEDGER_INVENTORY" "$CANDIDATE_TYPEORM_JSON"
               fi
             fi
             if [ -n "${SKU_SOURCE_EFFECTIVE_DATE:-}" ]; then
@@ -1186,6 +1113,8 @@ jobs:
             if [ "$BUILD_WEB" = "true" ]; then
               export WEB_IMAGE="ghcr.io/ivanzhao299/phoenix-erp-v3/web:sha-${TARGET_SHA}"
               docker compose pull web
+              [[ "$VERIFIED_WEB_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+              docker image inspect "$WEB_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -Fx "${WEB_IMAGE%:*}@$VERIFIED_WEB_DIGEST" >/dev/null
               production_state candidate web "$WEB_IMAGE"
             fi
 
@@ -1257,6 +1186,7 @@ jobs:
               NGINX_ROLLBACK_FILE="$STATE_DIR/run-${DEPLOY_RUN_ID}/nginx-before.conf"
               cp /etc/nginx/conf.d/erp.eggslao.com.conf "$NGINX_ROLLBACK_FILE"
               chmod 600 "$NGINX_ROLLBACK_FILE"
+              NGINX_REPLACED=true
               echo "$NGINX_CONF" | base64 -d \
                 > /etc/nginx/conf.d/erp.eggslao.com.conf
               nginx -t
@@ -1299,6 +1229,9 @@ jobs:
             sleep 3
             production_api_readiness
             curl -fsSL --max-time 20 http://127.0.0.1:3000/ -o /dev/null
+            if [ "$BUILD_WEB" = "true" ]; then
+              bash scripts/ops/verify-web-css.sh
+            fi
             export PRODUCTION_READINESS_VERIFIED=true
             export PRODUCTION_WEB_HTTP_VERIFIED=true
             EVIDENCE_HELPER="${EVIDENCE_HELPER:-scripts/ops/production-deployment-evidence.mjs}"
