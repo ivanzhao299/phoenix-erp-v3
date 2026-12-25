@@ -5,7 +5,7 @@ const web=process.env.INSTALLMENT_WEB_URL||'http://127.0.0.1:3088',api=process.e
 const rawCount=process.env.INSTALLMENT_CUTOVER_RAW==='1';
 if(![web,api].every(x=>new URL(x).hostname==='127.0.0.1'))throw Error('Owned loopback fixture required');
 const output=resolve('artifacts/production-inbound-installments-20261118/browser-cutover');mkdirSync(output,{recursive:true});
-(async()=>{const browser=await chromium.launch({headless:true});const checks=[];let page,documentId;
+(async()=>{const dates=await require('./installment-fixture-days.cjs')(api);const browser=await chromium.launch({headless:true});const checks=[];let page,documentId;
 try{
   const pdf=await PDFDocument.create();pdf.addPage([200,100]).drawText('Owned finance and count evidence');
   const sample=Buffer.from(await pdf.save());
@@ -62,7 +62,7 @@ try{
     await page.getByRole('heading',{name:label('title'),level:1,exact:true}).waitFor();
     if(user==='maker'){
       await page.getByLabel(label('company'),{exact:true}).selectOption('COMP-A');await page.getByLabel(label('warehouse'),{exact:true}).selectOption('WH-A');
-      await page.getByLabel(label('addHouse'),{exact:true}).selectOption('HOUSE-A');await page.getByLabel(label('firstDay'),{exact:true}).fill('2026-11-19');
+      await page.getByLabel(label('addHouse'),{exact:true}).selectOption('HOUSE-A');await page.getByLabel(label('firstDay'),{exact:true}).fill(dates.firstDay);
       await page.getByLabel(label('addProduct'),{exact:true}).selectOption('PRD-EGG-RAW');
       assert.equal(await page.getByLabel(label('counted'),{exact:true}).inputValue(),'','Count must start unrecorded');
       await page.getByLabel(label('counted'),{exact:true}).fill('0');

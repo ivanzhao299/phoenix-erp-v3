@@ -4,7 +4,7 @@ const base=process.env.INSTALLMENT_WEB_URL||'http://127.0.0.1:3088',api=process.
 if(![base,api].every(x=>new URL(x).hostname==='127.0.0.1'))throw Error('Owned loopback fixture required');
 const out=resolve('artifacts/production-inbound-installments-20261118/browser-raw');mkdirSync(out,{recursive:true});
 const dict=Object.fromEntries(['zh','en','lo'].map(lang=>[lang,JSON.parse(readFileSync(`apps/web/src/locales/${lang}.json`))]));
-(async()=>{const browser=await chromium.launch({headless:true});let active;const checks=[],contexts=[];
+(async()=>{const dates=await require('./installment-fixture-days.cjs')(api);const browser=await chromium.launch({headless:true});let active;const checks=[],contexts=[];
 try{
  async function actor(username,lang,mobile=false){const r=await fetch(api+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password:'owned-fixture'})}),auth=await r.json();assert.ok(auth.token);
   const c=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:1000},isMobile:mobile,hasTouch:mobile});contexts.push(c);
@@ -16,7 +16,7 @@ try{
  }
  const button=(a,key,fallback)=>a.page.getByRole('button',{name:a.t(key,fallback),exact:true});
  async function choose(a){active=a.page;await a.page.getByLabel(a.t('productionInstallments.house'),{exact:true}).selectOption('HOUSE-A');
-  await a.page.getByLabel(a.t('productionInstallments.productionDate'),{exact:true}).fill('2026-11-18');await a.page.getByLabel(a.t('productionInstallments.warehouse'),{exact:true}).selectOption('WH-A');}
+  await a.page.getByLabel(a.t('productionInstallments.productionDate'),{exact:true}).fill(dates.day);await a.page.getByLabel(a.t('productionInstallments.warehouse'),{exact:true}).selectOption('WH-A');}
  const panel=a=>a.page.getByRole('region',{name:a.t('productionRaw.title'),exact:true});
  const maker=await actor('maker','zh'),receiver=await actor('receiver','en',true);await choose(maker);
  await maker.page.getByLabel(maker.t('productionRaw.source'),{exact:true}).selectOption('1');

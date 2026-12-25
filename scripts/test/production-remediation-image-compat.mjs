@@ -10,6 +10,7 @@ const docker = (...args) => execFileSync('docker', args, {encoding:'utf8', cwd:r
 const git = (...args) => execFileSync('git', args, {encoding:'utf8', cwd:root}).trim();
 const revision = docker('image','inspect',image,'--format','{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}');
 assert.equal(revision, image+' '+candidate);
+// Reviewed against main 37f67b4a8 and the cold/upgrade rehearsal. Keep this list independent of the candidate.
 const modules = git('diff','--name-only','6bb88544275dfef591cb96c0078f73e88496433b',candidate,'--','apps/api/src/database/migrations')
   .split('\n').filter(file => /^apps\/api\/src\/database\/migrations\/\d{13}-\w+\.ts$/.test(file))
   .map(file=>file.split('/').pop().slice(0,-3));
@@ -20,6 +21,34 @@ assert.deepEqual(modules, [
   '1795478400000-EggWithdrawalReview',
   '1795500000000-VetMaterialAllocation',
   '1795500100000-VetMaterialIdentity',
+  '1795564800000-EggSourceChanges',
+  '1795564900000-EggCollectionProductionDay',
+  '1795565000000-ApprovedEggProductDomainExtension',
+  '1795565100000-LegacyMobileProductionSummary',
+  '1795565200000-FarmMedicineInboundReceipts',
+  '1795565300000-ScopedFarmFeedLedger',
+  '1795651200000-EggSourceIndependentPermissions',
+  '1795654800000-EggSourceHouseContract',
+  '1795658400000-EggSourceLegacyCreationGate',
+  '1795658500000-InventoryStocktakeSubmissions',
+  '1795658600000-WarehouseDailyCloseCapture',
+  '1795658700000-TransferCostEvidence',
+  '1795658800000-EggSourceStandardGrants',
+  '1795658900000-EggSourceCutoverEvidence',
+  '1795659000000-EggSourceOperationReceipts',
+  '1795719000000-EnsureFinanceApPaymentAllocations',
+  '1795800000000-PackagingShiftCloseSnapshot',
+  '1796130000000-EggInventoryDaily',
+  '1796131000000-FarmFeedCutoverControl',
+  '1796131100000-FeedOutboundSnapshots',
+  '1796131200000-RetireLegacyFarmFeedLedger',
+  '1796302800000-EggTestCaseCorrection',
+  '1796475600000-FlockArFxPilot',
+  '1796644800000-DongpengTestBaselineInventory',
+  '1796731200000-FlockArCurrencyPolicies',
+  '1796731300000-FlockArCompanyFxControls',
+  '1796731400000-FlockArRuntimeActivations',
+  '1796821200000-FlockArManualFxRanges',
 ], 'expected reviewed post-20 extension set');
 const code = `
 const assert = require('node:assert/strict');
