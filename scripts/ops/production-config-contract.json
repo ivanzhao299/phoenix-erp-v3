@@ -88,6 +88,7 @@
     "apps/api/src/modules/background-control/background-manifest.reader.ts",
     "apps/api/src/modules/background-control/background-status.controller.ts",
     "apps/api/src/modules/background-control/background-task.service.ts",
+    "apps/api/src/modules/wms/production-cutover.service.ts",
     "scripts/ops/background-control-coordinator.mjs",
     "scripts/ops/background-control-legacy-transition.mjs",
     "scripts/ops/background-deployment-session.mjs",

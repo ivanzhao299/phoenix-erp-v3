@@ -32,8 +32,11 @@ export class FirstSiteReviewController {
   @Get('houses') @RequireMenu('MENU_FARM_MASTER', 'V')
   async houses() {
     const { house, companyCode, farmCode, siteCode } = await this.scope();
-    return this.db.query(`SELECT house_code, farm_code, $3::text company_code, $4::text site_code, status
-      FROM brd_houses WHERE house_code=$1 AND farm_code=$2`, [house, farmCode, companyCode, siteCode]);
+    const rows: { house_code: string; farm_code: string; status: string }[] = await this.db.query(
+      `SELECT house_code, farm_code, status FROM brd_houses WHERE house_code=$1 AND farm_code=$2`,
+      [house, farmCode],
+    );
+    return rows.map(row => ({ ...row, company_code: companyCode, site_code: siteCode }));
   }
 
   @Get('flocks') @RequireMenu('MENU_FARM_DATA', 'V')

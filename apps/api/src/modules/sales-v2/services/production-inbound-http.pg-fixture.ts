@@ -1,3 +1,4 @@
+import { installSyntheticFarmNames } from '../../farm/synthetic-names.fixture';
 import { seedSyntheticDomain } from './production-domain.pg-fixture';
 import { EggInventoryDaily1796130000000 } from '../../../database/migrations/1796130000000-EggInventoryDaily';
 import { WarehouseDailyCloseCapture1795658600000 } from '../../../database/migrations/1795658600000-WarehouseDailyCloseCapture';
@@ -112,8 +113,8 @@ export async function installInboundHttpSchema(db: DataSource) {
 }
 
 export async function installDailyCapture(db: DataSource) {
+    await installSyntheticFarmNames(db);
     await db.query(`
-      ALTER TABLE brd_farms ADD COLUMN IF NOT EXISTS farm_name text;
       ALTER TABLE brd_houses ADD COLUMN IF NOT EXISTS house_name text;
       ALTER TABLE inv_ledger ADD COLUMN IF NOT EXISTS customer_no text, ADD COLUMN IF NOT EXISTS house_code text;
       ALTER TABLE product_grades ADD COLUMN IF NOT EXISTS grade_name_en text, ADD COLUMN IF NOT EXISTS grade_name_lo text;
@@ -132,7 +133,6 @@ export async function installDailyCapture(db: DataSource) {
       CREATE TABLE IF NOT EXISTS wms_outbound_items(outbound_no text);
       ALTER TABLE wms_outbound ADD COLUMN IF NOT EXISTS batch_no text, ADD COLUMN IF NOT EXISTS warehouse_code text, ADD COLUMN IF NOT EXISTS outbound_no text, ADD COLUMN IF NOT EXISTS status text;
       ALTER TABLE wms_outbound_items ADD COLUMN IF NOT EXISTS batch_no text, ADD COLUMN IF NOT EXISTS outbound_no text;
-      UPDATE brd_farms SET farm_name=farm_code;
       ALTER TABLE production_batch_qualifications ADD COLUMN IF NOT EXISTS processing_stage text;
       ALTER TABLE wms_transfer_items ADD COLUMN IF NOT EXISTS damaged_batch_no text;
       CREATE TABLE IF NOT EXISTS production_batch_raw_roots(batch_no text);

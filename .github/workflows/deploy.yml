@@ -883,8 +883,8 @@ jobs:
       web_digest: ${{ steps.evidence.outputs.web_digest }}
     if: |
       success() &&
-      github.event.repository.private == true &&
       !inputs.modern_schema_resume_owner &&
+      github.event.repository.private == true &&
       needs.detect-changes.outputs.held_receipt_only != 'true' &&
       (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) &&
       github.ref == 'refs/heads/main' &&

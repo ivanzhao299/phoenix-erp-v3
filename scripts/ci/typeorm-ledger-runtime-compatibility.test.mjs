@@ -63,6 +63,27 @@ test('historical rehearsal accepts only its pinned 96 classes and the exact sepa
   assert.throws(() => partitionRehearsalInventory([...historical.slice(1),historical[1],admissionMigration]));
 });
 
+test('scope, custody and valuation have separate reviewed feature migrations', () => {
+  const history = JSON.parse(fs.readFileSync('scripts/ci/typeorm-ledger-rehearsal-historical-inventory.json','utf8')).entries;
+  const current = [...history, admissionMigration, ...featureMigrations];
+  for (const [timestamp, name] of [
+    [1797390000000, 'F05ScopeResolver'],
+    [1797989403782, 'ProductionHandoverCustody'],
+    [1797991676658, 'ProductionCustodySplit'],
+    [1798078208917, 'StockCostOwnership'],
+  ]) {
+    const entry = featureMigrations.find(m => m.timestamp === timestamp);
+    assert.deepEqual(entry, {
+      source_file: `apps/api/dist/database/migrations/${timestamp}-${name}.js`,
+      class_name: `${name}${timestamp}`,
+      effective_name: `${name}${timestamp}`,
+      timestamp,
+    });
+    assert.throws(() => partitionRehearsalInventory(current.filter(m => m !== entry)));
+    assert.throws(() => partitionRehearsalInventory([...current, entry]));
+  }
+});
+
 test('the reviewed reversal seed has an exact tuple and cannot hide unknown or changed inventory members', () => {
   const historical = JSON.parse(fs.readFileSync('scripts/ci/typeorm-ledger-rehearsal-historical-inventory.json','utf8')).entries;
   const seed = featureMigrations.find(entry => entry.timestamp === 1794904000000);
