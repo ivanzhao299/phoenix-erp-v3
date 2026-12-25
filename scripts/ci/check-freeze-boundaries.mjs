@@ -1,49 +1,10 @@
 #!/usr/bin/env node
 
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { changedFiles, reviewText } from './changed-for-review.mjs';
 
 const baseRef = process.env.FREEZE_BASE_REF || process.env.GITHUB_BASE_REF || 'main';
 const headRef = process.env.FREEZE_HEAD_REF || 'HEAD';
 const allowFreezeTouch = process.env.ALLOW_FREEZE_TOUCH === 'true';
-
-function git(args) {
-  return execFileSync('git', args, { encoding: 'utf8' }).trim();
-}
-
-function changedFiles() {
-  const files = new Set();
-  const candidates = [
-    [`origin/${baseRef}...${headRef}`],
-    [`${baseRef}...${headRef}`],
-    ['HEAD~1...HEAD'],
-  ];
-
-  for (const [range] of candidates) {
-    try {
-      const out = git(['diff', '--name-only', range]);
-      for (const file of out.split('\n').filter(Boolean)) files.add(file);
-      break;
-    } catch {
-      // Try the next range. Local runs may not have origin/base refs.
-    }
-  }
-
-  for (const args of [
-    ['diff', '--name-only', '--cached'],
-    ['diff', '--name-only'],
-    ['ls-files', '--others', '--exclude-standard'],
-  ]) {
-    try {
-      const out = git(args);
-      for (const file of out.split('\n').filter(Boolean)) files.add(file);
-    } catch {
-      // Ignore unavailable diff views.
-    }
-  }
-
-  return [...files].sort();
-}
 
 const frozenPathChecks = [
   {
@@ -111,16 +72,7 @@ function isOpsTooling(file) {
   return file.startsWith('scripts/ci/') || file.startsWith('scripts/ops/');
 }
 
-function isExistingReadableFile(file) {
-  try {
-    readFileSync(file, 'utf8');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const files = changedFiles();
+const files = changedFiles(baseRef, headRef);
 const violations = [];
 let frozenPathHits = 0;
 let contentHits = 0;
@@ -143,11 +95,8 @@ for (const file of files) {
     continue;
   }
 
-  if (!isExistingReadableFile(file)) {
-    continue;
-  }
-
-  const content = readFileSync(file, 'utf8');
+  const content = reviewText(file);
+  if (content === null) continue;
   for (const check of contentChecks) {
     if (check.pattern.test(content)) {
       contentHits += 1;

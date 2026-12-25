@@ -43,6 +43,10 @@ test('read-only API errors, merge groups and ambiguous merge links cannot bypass
   const event={repository:repo.full_name,name:'pull_request',number:709,head,base};
   const get = path => ({ 'pulls/709':a.pr,'pulls/709/reviews?per_page=100':a.reviews,'branches/main':a.branch })[path];
   assert.equal(inspect(event,a.owners,get).status,'REVIEWED');
+  const reviewEvent={...event,name:'pull_request_review'};
+  assert.equal(inspect(reviewEvent,a.owners,get).status,'REVIEWED');
+  assert.equal(inspect({...reviewEvent,head:merge},a.owners,get).status,'HOLD');
+  assert.equal(inspect(reviewEvent,a.owners,path => path.includes('/reviews?') ? [] : get(path)).status,'HOLD');
   for(const code of [403,404]) assert.equal(inspect(event,a.owners,()=>{throw Error(String(code))}).status,'HOLD');
   assert.equal(inspect({...event,name:'merge_group'},a.owners,get).status,'HOLD');
   const push={repository:repo.full_name,name:'push',ref:'refs/heads/main',sha:merge};

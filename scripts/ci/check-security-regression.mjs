@@ -1,49 +1,10 @@
 #!/usr/bin/env node
 
-import { execFileSync } from 'node:child_process';
-import { readFileSync, existsSync } from 'node:fs';
+import { changedFiles, reviewText } from './changed-for-review.mjs';
 
 const baseRef = process.env.SECURITY_BASE_REF || process.env.GITHUB_BASE_REF || 'main';
 const headRef = process.env.SECURITY_HEAD_REF || 'HEAD';
 const allowSecurityTouch = process.env.ALLOW_SECURITY_TOUCH === 'true';
-
-function git(args) {
-  return execFileSync('git', args, { encoding: 'utf8' }).trim();
-}
-
-function changedFiles() {
-  const files = new Set();
-  const candidates = [
-    [`origin/${baseRef}...${headRef}`],
-    [`${baseRef}...${headRef}`],
-    ['HEAD~1...HEAD'],
-  ];
-
-  for (const [range] of candidates) {
-    try {
-      const out = git(['diff', '--name-only', range]);
-      for (const file of out.split('\n').filter(Boolean)) files.add(file);
-      break;
-    } catch {
-      // Try next range.
-    }
-  }
-
-  for (const args of [
-    ['diff', '--name-only', '--cached'],
-    ['diff', '--name-only'],
-    ['ls-files', '--others', '--exclude-standard'],
-  ]) {
-    try {
-      const out = git(args);
-      for (const file of out.split('\n').filter(Boolean)) files.add(file);
-    } catch {
-      // Ignore unavailable diff views.
-    }
-  }
-
-  return [...files].sort();
-}
 
 const fileAllowlist = [
   /^docs\//,
@@ -78,13 +39,14 @@ const checks = [
   },
 ];
 
-const files = changedFiles().filter((file) => sourceFile.test(file) && existsSync(file));
+const files = changedFiles(baseRef, headRef).filter((file) => sourceFile.test(file));
 const findings = [];
 
 for (const file of files) {
   if (fileAllowlist.some((pattern) => pattern.test(file))) continue;
 
-  const content = readFileSync(file, 'utf8');
+  const content = reviewText(file);
+  if (content === null) continue;
   const lines = content.split(/\r?\n/);
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -95,7 +57,6 @@ for (const file of files) {
           file,
           line: i + 1,
           check: check.name,
-          text: lines[i].trim().slice(0, 180),
         });
       }
     }
@@ -106,7 +67,7 @@ console.log(`check-security-regression: ${files.length} changed source file(s) i
 
 if (findings.length) {
   for (const f of findings) {
-    console.error(`SECURITY_REGRESSION: ${f.check}: ${f.file}:${f.line}: ${f.text}`);
+    console.error(`SECURITY_REGRESSION: ${f.check}: ${f.file}:${f.line}`);
   }
 
   if (!allowSecurityTouch) {
