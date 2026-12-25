@@ -147,6 +147,15 @@ exec docker exec -i "$FIXTURE_CONTAINER" psql -X -U postgres -d "$DB_NAME" "${ar
                 inv_batches, inv_ledger, inv_flock_source_links, brd_flock_occupancies,
                 lbl_records, sal_order_items, sal_sales_orders, sal_store_sale_items, sal_store_sales TO release_api;""")
 
+        def install_lineage_reader(database):
+            # New trace queries join these named relations even when there is no movement.
+            # Scope the extra SELECT to the isolated, expanded fixture, never the predecessor.
+            sql(database, """GRANT SELECT ON wms_transfer_items, wms_transfer,
+                production_conversion_inputs, production_conversion_documents, production_conversion_outputs,
+                production_raw_receipt_segments, production_raw_receipts,
+                sal_order_item_batch_allocation_actions, sal_delivery_orders,
+                sal_order_item_batch_allocations, store_sale_allocations TO release_api;""")
+
         def ledger(database):
             return sql(database, "SELECT id || '|' || timestamp || '|' || name FROM migrations ORDER BY id;").splitlines()
 
@@ -190,12 +199,14 @@ exec docker exec -i "$FIXTURE_CONTAINER" psql -X -U postgres -d "$DB_NAME" "${ar
             sql("release_upgrade", (ROOT / "scripts/test/production-remediation-acl-fixture.sql").read_text())
         receipts = int(run(["node", str(ROOT / "scripts/test/production-remediation-historical-receipts.mjs"), candidate],
                            env=env, stdin=json.dumps(after)))
+        install_lineage_reader("release_upgrade")
         for api in (released, target):
             if facts("release_upgrade", api) != original:
                 raise ValueError("Upgraded schema changed original receipt, scope, or source data")
         print("Installing candidate cold and comparing ledger and API reads", flush=True)
         cold(target, "release_cold")
         install_previous_reader("release_cold")
+        install_lineage_reader("release_cold")
         frozen = sorted(file.stem for file in (target / "migrations").glob("2026*.sql"))
         inventory_program = """
 const ds = require('./dist/database/data-source.js').AppDataSource;
