@@ -10,7 +10,7 @@ import {assertModernSchemaBusinessUnchanged,captureModernSchemaFacts,captureMode
 import {ModernSchemaReadClient} from './production-modern-schema-read-client.mjs';
 
 const enabled=process.env.PHOENIX_FACTS_PG_FIXTURE==='1';
-const docker=args=>execFileSync('/usr/bin/docker',args,{env:executionEnv(),encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe']}).trim();
+const docker=args=>execFileSync('/usr/bin/docker',args,{env:executionEnv(),encoding:'utf8',timeout:args[0]==='run'?30000:10000,stdio:['ignore','pipe','pipe']}).trim();
 const seed=`
  CREATE TABLE chanjet_read_snapshots (id bigint PRIMARY KEY, payload_hash text, raw_payload jsonb);
  INSERT INTO chanjet_read_snapshots
@@ -211,7 +211,7 @@ async function verifyFactsPair(client,sql){
 }
 
 for(const version of ['16.14-alpine','18-alpine']){
- test(`PostgreSQL ${version} facts cover keyed scans, sequence classification and paired projections`,{skip:!enabled,timeout:45000},async()=>{
+ test(`PostgreSQL ${version} facts cover keyed scans, sequence classification and paired projections`,{skip:!enabled,timeout:65000},async()=>{
   const container=docker(['run','-d','--pull=never','--rm','--network','none','--memory','256m',
    '--name','phoenix-facts-test-'+randomUUID(),'--label','phoenix.test=modern-schema-facts',
    '-e','POSTGRES_USER=postgres','-e','POSTGRES_DB=postgres','-e','POSTGRES_HOST_AUTH_METHOD=trust','postgres:'+version]);

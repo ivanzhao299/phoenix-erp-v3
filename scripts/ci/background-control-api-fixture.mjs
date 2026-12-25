@@ -61,6 +61,10 @@ export function findRunnerAncestor(pid = process.pid, read = processStat) {
     // Keep the absolute directory, numeric version and Worker binary exact.
     if (/^\/home\/runner\/runners\/[^/]+\/bin\/Runner\.Worker$/.test(p.exe)
       || /^\/home\/runner\/actions-runner\/cached\/\d+\.\d+\.\d+\/bin\/Runner\.Worker$/.test(p.exe)) return { pid: p.pid, start: p.start, exe: p.exe };
+    // Diagnose hosted image changes without trusting an unknown layout or logging arguments.
+    if (read === processStat && process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+        /^\/(?:home\/runner|opt)\/[a-zA-Z0-9_./-]{1,130}\/Runner\.Worker$/.test(p.exe))
+      console.error('CI_BACKGROUND_UNRECOGNIZED_WORKER=' + p.exe);
     pid = p.ppid;
   }
   hold('REAL_HOSTED_RUNNER_REQUIRED');
