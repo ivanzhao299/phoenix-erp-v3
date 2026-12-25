@@ -77,7 +77,7 @@ export function inspect(event, owners, get = read) {
   try {
     if (event.repository !== repository) return deny('REPOSITORY');
     let expected;
-    if (event.name === 'pull_request' && id(event.number) && sha(event.head) && sha(event.base)) {
+    if (['pull_request', 'pull_request_review'].includes(event.name) && id(event.number) && sha(event.head) && sha(event.base)) {
       expected = { mode:'open', number:event.number, head:event.head, base:event.base };
     } else if (['push', 'workflow_dispatch'].includes(event.name) &&
         event.ref === 'refs/heads/main' && sha(event.sha)) {
