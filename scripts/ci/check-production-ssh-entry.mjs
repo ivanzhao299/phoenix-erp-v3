@@ -24,7 +24,7 @@ function parseProductionSshEntries(text) {
       if (action === undefined) continue;
       if (typeof action !== 'string') fail('ACTION_REFERENCE_REQUIRED');
       if (!/^appleboy\/(?:ssh|scp)-action(?:@|$)/i.test(action)) continue;
-      if (!['appleboy/ssh-action@v1', 'appleboy/scp-action@v1'].includes(action)) fail('ACTION_REF_NOT_APPROVED');
+      if (!['appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2', 'appleboy/ssh-action@v1', 'appleboy/scp-action@v1'].includes(action)) fail('ACTION_REF_NOT_APPROVED');
       const values = step.with;
       if (!mapping(values) || Object.hasOwn(values, '<<')) fail('WITH_MAPPING_REQUIRED');
       for (const [key, expected] of Object.entries(APPROVED_PRODUCTION_SSH)) if (String(values[key]) !== expected) fail(key.toUpperCase() + '_NOT_APPROVED');
@@ -36,7 +36,7 @@ function parseProductionSshEntries(text) {
 }
 export function validateProductionSshEntries(text) {
   const entries = parseProductionSshEntries(text);
-  if (entries.length !== 3 || entries.filter(x => x.action === 'appleboy/scp-action@v1').length !== 1) fail('ENTRY_INVENTORY_CHANGED');
+  if (entries.length !== 1 || entries[0].job !== 'deploy' || entries[0].action !== 'appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2') fail('ENTRY_INVENTORY_CHANGED');
   return entries;
 }
 export function validateRestorationSshEntry(text) {

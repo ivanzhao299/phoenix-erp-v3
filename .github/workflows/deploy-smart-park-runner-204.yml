@@ -14,14 +14,18 @@ permissions:
 
 jobs:
   deploy:
+    if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected == true &&
+      vars.SMART_PARK_RELEASE_SHA == github.sha && inputs.enable_auto_release != true
+    environment: smart-park-204
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Prepare audited SSH identities
         env:
           OFFICE_KEY: ${{ secrets.OFFICE_RUNNER_SSH_KEY }}
-          PROXY_KEY: ${{ secrets.DEPLOY_PROXY_SSH_KEY || secrets.DEPLOY_SSH_KEY }}
+          PROXY_KEY: ${{ secrets.OFFICE_PROXY_SSH_KEY }}
         run: |
           set -eu
           install -m 600 /dev/null /tmp/office-runner-key
@@ -32,7 +36,7 @@ jobs:
           ssh-keyscan -H 123.57.220.65 >> ~/.ssh/known_hosts
       - name: Install isolated Studio and Smart Park repositories
         env:
-          PROXY_USER: ${{ secrets.DEPLOY_PROXY_USER || secrets.DEPLOY_USER }}
+          PROXY_USER: ${{ secrets.OFFICE_PROXY_USER }}
           STUDIO_DEPLOY_KEY: ${{ secrets.STUDIO_RUNNER_DEPLOY_KEY }}
           SMART_PARK_DEPLOY_KEY: ${{ secrets.SMART_PARK_RUNNER_DEPLOY_KEY }}
           SMART_PARK_RUNNER_PASSWORD: ${{ secrets.SMART_PARK_RUNNER_PASSWORD }}
@@ -67,7 +71,7 @@ jobs:
             sudo journalctl -u anksen-smart-park-runner -n 30 --no-pager -o short-iso"
       - name: Verify Phoenix isolation remains intact
         env:
-          PROXY_USER: ${{ secrets.DEPLOY_PROXY_USER || secrets.DEPLOY_USER }}
+          PROXY_USER: ${{ secrets.OFFICE_PROXY_USER }}
         run: |
           set -eu
           ssh -i /tmp/office-runner-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
