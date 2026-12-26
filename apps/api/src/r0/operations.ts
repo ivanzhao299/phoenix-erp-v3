@@ -1,3 +1,4 @@
+import { retail, retailBoard } from './retail';
 import { Actor, Db, ensure, event, uuid } from './core';
 import { Catalog } from './catalog';
 import { Body } from './identity';
@@ -13,6 +14,7 @@ export async function operations(db: Db, c: Catalog, a: Actor, b: Body, trace: s
   ensure(c.operations, '作业模块尚未安装', 403);
   ensure(a.office === 'MEMBER', '管理身份不可代办业务', 403);
   const x = await new Operations(db, c, a, b, trace).init();
+  if (b.action === 'retailBoard') return retailBoard(x);
   if (b.action === 'ncrDetail' || b.action === 'ncrExport') return reportRead(x);
   if (b.action === 'inspectionExport') {
     // Recheck the complete displayed selection. A stale, mixed or revoked selection fails as a unit.
@@ -248,6 +250,9 @@ export async function operations(db: Db, c: Catalog, a: Actor, b: Body, trace: s
   }
   let d;
   switch (b.op) {
+    case 'retail':
+      d = await retail(x);
+      break;
     case 'trade':
       d = await trade(x);
       break;

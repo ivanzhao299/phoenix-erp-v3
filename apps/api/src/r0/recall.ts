@@ -7,13 +7,13 @@ export function exposures(t: Business, recall: Doc, readable: Readable, viewer =
   const lots = t.lots.filter((l) => l.origin.report === recall.data.ref);
   const ids = new Set(lots.map((l) => l.id));
   const affected = (kind: string) => t.by(kind).filter((d) => ids.has(d.data.lot!));
-  const sales = affected('signed').map((d) => {
+  const sales = [...affected('signed'), ...affected('retail')].map((d) => {
     const qty = n(d) - total(t.by('return', d.id));
     const notice = t.by('recallNotice', recall.id).find((r) => meta(r).ticket === d.id);
     return {
       id: d.id,
       code: d.code,
-      party: meta(d).party,
+      party: d.kind === 't.retail' ? meta(d).shop : meta(d).party,
       qty,
       original: n(d),
       notice: notice?.stage || '',

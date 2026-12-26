@@ -41,10 +41,11 @@ export async function warehouseOps(t: Business) {
     const shipped = t.by('ship').filter((d) => ids.includes(d.data.lot!));
     const outstanding =
       total(shipped) - total(sales) - total(t.by('back').filter((d) => ids.includes(d.data.lot!)));
-    const sold = total(sales) - total(t.by('return').filter((d) => ids.includes(d.data.lot!)));
+    const retail = t.by('retail').filter((d) => ids.includes(d.data.lot!));
+    const sold = total(retail) + total(sales) - total(t.by('return').filter((d) => ids.includes(d.data.lot!)));
     for (const lot of lots) t.item(lot.sku, 'sku');
     ensure(
-      sales.every((d) => operationVisible(x.c, x.a, d, x.docs)),
+      [...sales, ...retail].every((d) => operationVisible(x.c, x.a, d, x.docs)),
       '需要全部销售去向权限',
       403,
     );

@@ -214,6 +214,12 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
     const p = c.index.get(id);
     return !!p && c.can(actor, 'read', p);
   };
+  if (r.trade?.module === '31') {
+    const shop = c.index.get(r.trade.shop);
+    if (!shop || shop.kind !== 'shop' || shop.company !== d.company || shop.data.warehouse !== w.id ||
+        ![shop.id, r.trade.shelf, r.sku, r.location].every(read)) return false;
+    return (['pos', 'shopLead'] as const).some(k => c.can(actor, k, w) && c.can(actor, k, shop));
+  }
   if (d.kind.startsWith('t.')) {
     if (
       ['t.sale', 't.reserve', 't.cancel', 't.load', 't.ship', 't.signed', 't.back'].includes(d.kind) &&
@@ -462,7 +468,7 @@ export class Operations {
     ensure(f, '附件范围无效', 403);
     if (this.c.trading) {
       const [scope] = await this.db.query('SELECT anchor FROM r2_file_scope WHERE file=$1', [id]);
-      if (this.b.op === 'trade' || scope) ensure(scope?.anchor === anchor.id, '凭据与当前作业对象不符', 403);
+      if (this.b.op === 'trade' || this.b.op === 'retail' || scope) ensure(scope?.anchor === anchor.id, '凭据与当前作业对象不符', 403);
     }
     return id;
   }

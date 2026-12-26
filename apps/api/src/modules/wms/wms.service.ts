@@ -1,3 +1,4 @@
+import { trialEnabled } from '../../r0/trial-registry';
 import { acceptedTransferCost, readTransferCost, transferCostAmount } from './transfer-cost';
 import { createHash, randomUUID } from 'node:crypto';
 import { quantityTicks } from './stock-quantity';
@@ -102,6 +103,31 @@ export class WmsService {
               OR ($7%2=0 AND $8>0 AND $4='FROZEN' AND EXISTS(SELECT FROM inv_ledger
                 WHERE lot=l.id AND doc=d.id AND version=d.version AND leg=$7-1 AND location=p.id
                 AND status IN ('AVAILABLE','RESERVED') AND qty=-$8 AND intent=$11))))
+          OR (d.kind IN ('t.ticket','t.voidTicket','t.retail') AND d.data->'trade'->>'module'='31'
+            AND d.data->>'lot'=l.id::text AND d.data->>'location'=p.id::text AND d.data->>'sku'=l.sku::text
+            AND abs($8)=(d.data->>'qty')::int AND z.data->>'purpose'='成品'
+            AND l.origin->>'parent' IS NOT NULL AND l.origin->>'wip'='false'
+            AND NOT EXISTS(SELECT FROM r1_documents r WHERE r.kind='t.recall' AND r.stage='POSTED'
+              AND r.company=d.company AND r.data->>'ref'=l.origin->>'report')
+            AND EXISTS(SELECT FROM r0_records h JOIN r1_documents sh ON sh.kind='t.shift'
+                AND sh.stage='OPEN' AND sh.anchor=d.anchor AND sh.company=d.company
+                AND sh.author=$9 AND sh.id::text=d.data->'trade'->>'shift' AND sh.data->'trade'->>'shop'=h.id::text
+              WHERE h.kind='shop' AND h.state='ACTIVE' AND h.company=p.company
+                AND h.id::text=d.data->'trade'->>'shop' AND h.data->>'terminal'=d.data->'trade'->>'terminal'
+                AND h.data->>'warehouse'=w.id::text AND h.data->>'location'=p.id::text)
+            AND (d.kind='t.ticket' OR EXISTS(SELECT FROM r1_documents r WHERE r.kind='t.ticket'
+                AND r.id::text=d.data->>'ref' AND r.company=d.company AND r.anchor=d.anchor AND r.author=$9
+                AND r.data->>'location'=p.id::text AND r.data->>'lot'=l.id::text AND r.data->>'qty'=d.data->>'qty'
+                AND r.data->'trade'->>'shift'=d.data->'trade'->>'shift'
+                AND ((d.kind='t.voidTicket' AND r.stage='VOID') OR (d.kind='t.retail' AND r.stage IN ('VERIFY','HELD')))))
+            AND (d.kind='t.voidTicket' OR l.expires>$5::text::date)
+            AND ((d.kind='t.retail' AND $7=1 AND $4='RESERVED' AND $8<0 AND jsonb_array_length(d.data->'moves')=1)
+              OR (d.kind IN ('t.ticket','t.voidTicket') AND jsonb_array_length(d.data->'moves')=2
+                AND (($7=1 AND $8<0 AND $4=CASE WHEN d.kind='t.ticket' THEN 'AVAILABLE' ELSE 'RESERVED' END)
+                  OR ($7=2 AND $8>0 AND ((d.kind='t.ticket' AND $4='RESERVED') OR
+                      (d.kind='t.voidTicket' AND ($4='QUARANTINE' OR ($4='AVAILABLE' AND l.expires>$5::text::date))))
+                    AND EXISTS(SELECT FROM inv_ledger WHERE lot=l.id AND doc=d.id AND version=d.version
+                      AND leg=1 AND qty=-$8 AND location=p.id AND intent=$11))))))
           OR (d.kind IN ('t.reserve','t.cancel','t.ship','t.back') AND d.data->>'lot'=l.id::text
             AND d.data->>'location'=p.id::text AND d.data->>'sku'=l.sku::text AND abs($8)=(d.data->>'qty')::int
             AND z.data->>'purpose'='成品' AND l.origin->>'parent' IS NOT NULL AND l.origin->>'wip'='false'
@@ -189,6 +215,8 @@ export class WmsService {
       FOR UPDATE OF d`, [row.lot,row.doc,row.location,row.status,row.inventory,row.version,row.leg,row.qty,
         row.actor,row.reversal ?? null,row.intent]);
     if (!eligible) throw new Error('Invalid inventory source or sealed day');
+    if (['t.ticket','t.voidTicket','t.retail'].includes(eligible.kind) && !(await trialEnabled(db, '31')))
+      throw new Error('Retail inventory requires an active trial');
     if (eligible.kind==='reversal' || (eligible.kind==='inspection' && row.status==='DAMAGED' && row.qty<0)) {
       const [enabled] = await db.query("SELECT FROM r0_migrations WHERE name='Trading1798124400000'");
       if (enabled && (await db.query('SELECT FROM r2_values WHERE lot=$1',[row.lot])).length)
