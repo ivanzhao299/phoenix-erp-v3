@@ -708,7 +708,7 @@ export class Catalog {
         break;
       case 'dict':
         ensure(
-          !['HOUSE_TYPE', 'INV_STOCK_STATUS'].includes(d.group) &&
+          !['HOUSE_TYPE', 'INV_STOCK_STATUS', 'R1_INSPECTION', 'R1_FLOCK_EVENT'].includes(d.group) &&
             (!old || (old.data.group === d.group && old.data.value === d.value)),
           '系统字典值不可改义',
         );

@@ -15,9 +15,20 @@ async function verify({ args, runtime, appDb }) {
   const owner = await connection(args, true, true).initialize();
   const peer = await connection(runtime).initialize();
   try {
+    const optionCount = async () =>
+      Number(
+        (
+          await appDb.query(
+            "SELECT count(*) AS count FROM r0_records WHERE data->>'group' IN ('R1_FLOCK_EVENT','R1_INSPECTION')",
+          )
+        )[0].count,
+      );
+    assert.equal(await optionCount(), 12);
     await owner.undoLastMigration();
+    assert.equal(await optionCount(), 0);
     assert.equal(await verifyGovernance(appDb.manager, runtime), false);
     assert.equal(await install(args, true), 'UPGRADED');
+    assert.equal(await optionCount(), 12);
     assert.equal((await load(peer.manager)).operations, true);
     assert.equal(await verifyGovernance(appDb.manager, runtime), true);
     await assert.rejects(appDb.query('UPDATE inv_ledger SET qty=0'), { code: '42501' });

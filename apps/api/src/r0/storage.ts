@@ -78,6 +78,10 @@ export const dictionary = {
   PURPOSE: ['原料', '成品', '待检', '异常保管'],
   QUALITY: ['需检验', '免检'],
 };
+export const operationDictionary = {
+  R1_FLOCK_EVENT: ['死亡', '淘汰', '转群', '出售', '盘亏', '盘盈', '限制'],
+  R1_INSPECTION: ['放行', '隔离破损', '销毁', '冻结', '退回复检'],
+};
 export const appendOnly = ['r0_events', 'r0_versions', 'r0_people', 'r0_receipts', 'r0_exports', 'r0_files'];
 export const mutable = [
   'r0_users',
@@ -247,8 +251,8 @@ export async function verifyGovernance(db: EntityManager, input: Settings, runti
   check(health.offices && health.root && health.logged, '专库基础数据不完整');
   const rows = await db.query(`SELECT code, data FROM public.r0_records WHERE kind='dict' AND company='ROOT'
     AND data->>'system'='1' AND state='ACTIVE'`);
-  const seeds = Object.entries(dictionary).flatMap(([group, values]) =>
-    values.map((value) => ({ group, value })),
+  const seeds = Object.entries(operations ? { ...dictionary, ...operationDictionary } : dictionary).flatMap(
+    ([group, values]) => values.map((value) => ({ group, value })),
   );
   check(
     rows.length === seeds.length &&

@@ -208,7 +208,7 @@ export async function stock(x: Operations) {
   x.right(sku, 'read');
   x.right(loc, action);
   x.right(w, action);
-  const type = submit ? field(b.type, '处置类型') : d!.data.type!;
+  const type = x.dictionary('R1_INSPECTION', submit ? field(b.type, '处置类型') : d!.data.type!);
   const qty = submit ? units(b.qty) : d!.data.qty!;
   if (r.origin.parent && type === '放行') ensure(qty % Number(r.origin.ratio) === 0, '成品须整包放行');
   const options: Record<string, string[]> = {

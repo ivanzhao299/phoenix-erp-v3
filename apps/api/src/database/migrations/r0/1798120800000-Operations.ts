@@ -53,6 +53,13 @@ export class Operations1798120800000 implements MigrationInterface {
     const [row] = await db.query(`SELECT EXISTS(SELECT FROM r1_runs) OR EXISTS(SELECT FROM inv_ledger)
       OR EXISTS(SELECT FROM r1_lots) OR EXISTS(SELECT FROM r1_steps) OR EXISTS(SELECT FROM r1_documents) AS used`);
     if (row?.used !== false) throw new Error('拒绝回退已有业务记录的专库');
+    // Only the installer creates these two reserved groups. A failed rollback restores the seeds too.
+    const [removed] = await db.query(`WITH removed AS (
+      DELETE FROM r0_records WHERE kind='dict' AND company='ROOT' AND state='ACTIVE' AND version=1
+      AND data->>'system'='1' AND data->>'group' IN ('R1_FLOCK_EVENT','R1_INSPECTION')
+      AND code=(data->>'group')||'.'||(data->>'value') RETURNING id)
+      SELECT count(*)::int AS n FROM removed`);
+    if (removed.n !== 12) throw new Error('作业字典已变化，拒绝回退');
     await db.query(`DROP INDEX r1_office; DROP VIEW inv_batches;
     DROP TABLE r1_runs,inv_ledger,r1_lots,r1_steps,r1_documents;
     DROP SEQUENCE r1_no`);

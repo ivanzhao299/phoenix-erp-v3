@@ -290,6 +290,18 @@ export class Operations {
     const normal = this.docs.find((d) => d.id === report)!.data.qty!;
     return { held, posted, extra, remaining: normal - held - posted };
   }
+  dictionary(group: 'R1_INSPECTION' | 'R1_FLOCK_EVENT', value: string) {
+    const item = this.c.items.find(
+      (r) =>
+        r.kind === 'dict' &&
+        r.data.system === '1' &&
+        r.data.group === group &&
+        r.data.value === value &&
+        this.c.active(r),
+    );
+    ensure(item && this.c.can(this.a, 'read', item), '作业字典不可用');
+    return value;
+  }
   standard(sku: Item) {
     const r = this.c.items.find(
       (r) => r.kind === 'standard' && r.company === sku.company && r.data.sku === sku.id && this.c.active(r),
