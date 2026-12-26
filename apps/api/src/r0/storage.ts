@@ -1,3 +1,4 @@
+import { Trading1798124400000 } from '../database/migrations/r0/1798124400000-Trading';
 import { Operations1798120800000 } from '../database/migrations/r0/1798120800000-Operations';
 import { createHash } from 'node:crypto';
 import { DataSource, EntityManager } from 'typeorm';
@@ -17,7 +18,7 @@ export function setting(input: Settings, key: string, limit = 1024) {
   return value;
 }
 
-export function connection(input: Settings, installer = false, operations = false) {
+export function connection(input: Settings, installer = false, operations = false, trading = false) {
   const host = setting(input, 'HOST');
   const database = setting(input, 'DATABASE', 63);
   const port = Number(setting(input, 'PORT'));
@@ -47,7 +48,13 @@ export function connection(input: Settings, installer = false, operations = fals
     logging: false,
     entities: [],
     migrationsTableName: 'r0_migrations',
-    migrations: installer ? [Governance1798117200000, ...(operations ? [Operations1798120800000] : [])] : [],
+    migrations: installer
+      ? [
+          Governance1798117200000,
+          ...(operations || trading ? [Operations1798120800000] : []),
+          ...(trading ? [Trading1798124400000] : []),
+        ]
+      : [],
     schema: 'public',
     extra: {
       options: '-c search_path=public,pg_temp',
@@ -108,8 +115,9 @@ export async function limitedRole(db: EntityManager, role: string) {
 
 export const stockLogs = ['r1_steps', 'r1_lots', 'inv_ledger', 'r1_runs'];
 export const stockRead = [...stockLogs, 'r1_documents', 'inv_batches'];
-async function verifyAccess(db: EntityManager, role: string, operations: boolean) {
-  const tables = operations ? [...readable, ...stockRead] : readable;
+export const booksRead = ['r2_journal', 'r2_values', 'r2_file_scope'];
+async function verifyAccess(db: EntityManager, role: string, operations: boolean, trading: boolean) {
+  const tables = operations ? [...readable, ...stockRead, ...(trading ? booksRead : [])] : readable;
   const writable = operations ? [...mutable, 'r1_documents'] : mutable;
   await limitedRole(db, role);
   const [access] = await db.query(
@@ -140,7 +148,12 @@ async function verifyAccess(db: EntityManager, role: string, operations: boolean
     FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
     WHERE c.relnamespace='public'::regnamespace AND c.relname=ANY($2::text[])
     AND c.relkind=CASE WHEN c.relname IN ('biz_projects','inv_batches') THEN 'v'::"char" ELSE 'r'::"char" END`,
-    [role, tables, [...appendOnly, ...writable, ...(operations ? stockLogs : [])], writable],
+    [
+      role,
+      tables,
+      [...appendOnly, ...writable, ...(operations ? stockLogs : []), ...(trading ? booksRead : [])],
+      writable,
+    ],
   );
   check(shape.total === tables.length && shape.ok, '专库对象或列授权不一致');
 }
@@ -181,7 +194,38 @@ async function verifyOperations(db: EntityManager, role: string) {
       '库存唯一索引不一致',
     );
 }
-async function verifyStructure(db: EntityManager, operations: boolean) {
+async function verifyTrading(db: EntityManager) {
+  const [result] = await db.query(
+    `SELECT
+   (SELECT array_agg(enumlabel::text ORDER BY enumsortorder) FROM pg_enum WHERE enumtypid='public.r2_book'::regtype)=
+      ARRAY['CASH','AP','AR','STOCK','FIELD','CROP','TRANSIT','SALES','COGS','OPEN','DUE_IN','DUE_OUT','LOSS']
+   AND (SELECT count(*)=2 FROM pg_attribute WHERE attrelid IN ('r2_values'::regclass,'r2_journal'::regclass)
+        AND attname='amount' AND attnotnull AND format_type(atttypid,atttypmod)='numeric(28,0)')
+   AND (SELECT count(*)=2 FROM pg_constraint WHERE conrelid IN ('r2_values'::regclass,'r2_journal'::regclass)
+       AND convalidated AND pg_get_constraintdef(oid)='FOREIGN KEY (doc, version) REFERENCES r1_steps(doc, version)')
+   AND (SELECT count(*)=3 FROM pg_constraint WHERE conrelid IN ('r2_values'::regclass,'r2_journal'::regclass,'r2_file_scope'::regclass)
+       AND contype='p' AND convalidated AND pg_get_constraintdef(oid) IN ('PRIMARY KEY (doc, version, line)','PRIMARY KEY (lot)','PRIMARY KEY (file)'))
+   AND (SELECT count(*)=3 FROM pg_constraint WHERE conrelid='r2_journal'::regclass AND convalidated AND
+       pg_get_constraintdef(oid) IN ('CHECK ((amount > (0)::numeric))','CHECK ((debit <> credit))','CHECK ((line > 0))'))
+   AND EXISTS(SELECT FROM pg_constraint WHERE conrelid='r2_values'::regclass AND convalidated
+       AND pg_get_constraintdef(oid)='CHECK ((amount >= (0)::numeric))')
+   AND EXISTS(SELECT FROM pg_constraint WHERE conrelid='r2_journal'::regclass AND convalidated
+      AND pg_get_constraintdef(oid)=$1)
+   AND (SELECT count(*)=3 FROM pg_index WHERE indrelid='r1_documents'::regclass AND indisunique AND indisvalid AND indisready
+      AND pg_get_indexdef(indexrelid)=ANY($2::text[]))
+   AS ok`,
+    [
+      "CHECK ((((debit = 'CASH'::r2_book) OR (credit = 'CASH'::r2_book)) = (account IS NOT NULL)))",
+      [
+        "CREATE UNIQUE INDEX r2_open_cash ON public.r1_documents USING btree (anchor) WHERE ((kind = 't.open'::text) AND (stage = 'POSTED'::text))",
+        "CREATE UNIQUE INDEX r2_external ON public.r1_documents USING btree (company, kind, (((data -> 'trade'::text) ->> 'external'::text))) WHERE (((data -> 'trade'::text) ->> 'external'::text) IS NOT NULL)",
+        "CREATE UNIQUE INDEX r2_month ON public.r1_documents USING btree (company, (((data -> 'trade'::text) ->> 'period'::text))) WHERE ((kind = 't.month'::text) AND (stage = 'SEALED'::text))",
+      ],
+    ],
+  );
+  check(result?.ok, '经营账簿结构不一致');
+}
+async function verifyStructure(db: EntityManager, operations: boolean, trading: boolean) {
   const [schema] = await db.query(
     `SELECT
     NOT EXISTS(SELECT FROM pg_namespace WHERE nspname NOT IN ('public','information_schema')
@@ -192,6 +236,7 @@ async function verifyStructure(db: EntityManager, operations: boolean) {
     [
       [
         ...readable,
+        ...(trading ? booksRead : []),
         ...(operations ? [...stockRead, 'r1_no', 'inv_ledger_seq_seq'] : []),
         'r0_code',
         'r0_migrations_id_seq',
@@ -230,8 +275,12 @@ export async function verifyGovernance(db: EntityManager, input: Settings, runti
     '运行账户不匹配',
   );
   const history = await db.query('SELECT name, timestamp FROM public.r0_migrations ORDER BY id');
+  const trading =
+    history.length === 3 &&
+    history[2].name === 'Trading1798124400000' &&
+    String(history[2].timestamp) === '1798124400000';
   const operations =
-    history.length === 2 &&
+    (history.length === 2 || trading) &&
     history[1].name === 'Operations1798120800000' &&
     String(history[1].timestamp) === '1798120800000';
   check(
@@ -240,8 +289,9 @@ export async function verifyGovernance(db: EntityManager, input: Settings, runti
       String(history[0].timestamp) === '1798117200000',
     '专库迁移账本不匹配',
   );
-  await verifyStructure(db, operations);
-  await verifyAccess(db, role, operations);
+  await verifyStructure(db, operations, trading);
+  await verifyAccess(db, role, operations, trading);
+  if (trading) await verifyTrading(db);
   if (operations) await verifyOperations(db, role);
   const [health] = await db.query(`SELECT
     (SELECT count(*)=2 AND count(DISTINCT person)=2 AND count(DISTINCT office)=2

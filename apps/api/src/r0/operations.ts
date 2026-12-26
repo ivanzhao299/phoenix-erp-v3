@@ -4,6 +4,7 @@ import { Body } from './identity';
 import { Operations, calendar, operationVisible, wholeInventory } from './operations-store';
 import { reportActions, reportAction, reportRead } from './nonconformance';
 import { admissionSigners, admissionView, recordAdmission } from './admission';
+import { tradeBoard, trade } from './trading';
 import { daily } from './daily';
 import { husbandry } from './husbandry';
 import { handover, stock } from './stock';
@@ -41,6 +42,7 @@ export async function operations(db: Db, c: Catalog, a: Actor, b: Body, trace: s
     });
     return { count: result.length, total, rows: result };
   }
+  if (b.action === 'tradeBoard') return tradeBoard(x);
   if (b.action === 'opsBoard') {
     const selected = b.company ? uuid(b.company) : null;
     const inCompany = (company: string) => !selected || company === selected;
@@ -51,7 +53,13 @@ export async function operations(db: Db, c: Catalog, a: Actor, b: Body, trace: s
     const whole = (id: string) => wholeInventory(c, a, c.index.get(id)!);
     const byId = new Map(x.docs.map((d) => [d.id, d]));
     const docs = x.docs
-      .filter((d) => inCompany(d.company) && d.kind !== 'admission' && operationVisible(c, a, d, x.docs))
+      .filter(
+        (d) =>
+          inCompany(d.company) &&
+          !d.kind.startsWith('t.') &&
+          d.kind !== 'admission' &&
+          operationVisible(c, a, d, x.docs),
+      )
       .map((d) => {
         const data = { ...d.data };
         if (data.lines)
@@ -113,6 +121,7 @@ export async function operations(db: Db, c: Catalog, a: Actor, b: Body, trace: s
     const nextLedger = ledger.length > 100 ? String(ledger[99].seq) : null;
     if (nextLedger) ledger.pop();
     const mask = (origin: Record<string, string>) => {
+      delete origin.previous;
       const report = byId.get(origin.report);
       if (!report || !can(report.anchor)) {
         delete origin.report;
@@ -133,7 +142,7 @@ export async function operations(db: Db, c: Catalog, a: Actor, b: Body, trace: s
       origin: Record<string, string>;
       cost_state: string;
     }[] = await db.query(
-      `SELECT v.*,l.warehouse,l.company,l.sku,l.production::text,l.expires::text,l.origin,l.line,l.cost_state FROM inv_batches v JOIN r1_lots l ON v.lot=l.id WHERE location=ANY($1::uuid[]) ORDER BY l.expires,l.id`,
+      `SELECT v.*,l.warehouse,l.company,l.sku,l.production::text,l.expires::text,l.origin,l.line,${c.trading ? "CASE WHEN EXISTS(SELECT FROM r2_values WHERE lot=l.id) THEN 'CONFIRMED' ELSE l.cost_state END" : 'l.cost_state'} AS cost_state FROM inv_batches v JOIN r1_lots l ON v.lot=l.id WHERE location=ANY($1::uuid[]) ORDER BY l.expires,l.id`,
       [locations],
     );
     const batches = rows
@@ -232,6 +241,9 @@ export async function operations(db: Db, c: Catalog, a: Actor, b: Body, trace: s
   }
   let d;
   switch (b.op) {
+    case 'trade':
+      d = await trade(x);
+      break;
     case 'openNcr':
     case 'assignNcr':
     case 'correctNcr':

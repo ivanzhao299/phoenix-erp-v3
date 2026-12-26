@@ -11,7 +11,7 @@ const { scheduled } = require('../../apps/api/dist/r0/daily');
 const { Operations, plus, calendar } = require('../../apps/api/dist/r0/operations-store');
 
 // Use a separately enrolled member, with access only to the primary company.
-async function browserBoard(runtime, appDb, company, seed, proof, document) {
+async function browserBoard(runtime, appDb, company, seed, proof, document, valuation) {
   const { start, call, stopNodes } = require('./entry-check.cjs');
   const { TOTP } = require('../../apps/api/node_modules/otpauth');
   const { chromium } = require('../../apps/web/node_modules/@playwright/test');
@@ -20,7 +20,7 @@ async function browserBoard(runtime, appDb, company, seed, proof, document) {
   try {
     const login = 'inventory-reader';
     const { id: uid, credential: ticket } = await invite(appDb.manager, login, login, login, 'MEMBER', proof);
-    const set = await seed('set', { actions: 'read,stock,close,inspect' }, 'ROOT');
+    const set = await seed('set', { actions: 'read,stock,close,inspect'+(valuation?',attachment,cost,financeView':'') }, 'ROOT');
     const role = await seed('role', { set }, 'ROOT');
     const grant = await seed(
       'grant',
@@ -49,6 +49,8 @@ async function browserBoard(runtime, appDb, company, seed, proof, document) {
     await page.getByLabel('一次性恢复码').fill(recovery);
     const button = (name) => page.getByRole('button', { name, exact: true });
     await button('登录').click();
+    if (valuation) await valuation({page,button});
+    else assert.equal(await button('成本与调拨').count(), 0);
     await button('库存与质检').click();
     const summary = page.locator('summary').filter({ hasText: /出入库流水.*3 笔/ });
     await summary.click();
@@ -75,6 +77,7 @@ async function browserBoard(runtime, appDb, company, seed, proof, document) {
     await page.reload();
     await page.getByRole('heading', { name: '工作概览' }).waitFor();
     assert.equal(await button('库存与质检').count(), 0);
+    assert.equal(await button('成本与调拨').count(), 0);
     assert.deepEqual(failures, []);
     console.log('C2_BROWSER=PASS');
   } finally {
@@ -82,7 +85,7 @@ async function browserBoard(runtime, appDb, company, seed, proof, document) {
     await stopNodes();
   }
 }
-async function exercise({ runtime, appDb }) {
+async function exercise({ runtime, appDb }, afterRelease) {
   const peer = await connection(runtime).initialize();
   const company = id(),
     foreign = id();
@@ -95,7 +98,7 @@ async function exercise({ runtime, appDb }) {
     );
     return key;
   };
-  const clock = { timezone: 'Asia/Vientiane', cutoff: '21:00' };
+  const clock = { currency: 'CNY', digits: '2', timezone: 'Asia/Vientiane', cutoff: '21:00' };
   const member = async (login, actions, org = company) => {
     const { id: uid } = await invite(appDb.manager, login, login, login, 'MEMBER', proof);
     const [[actor]] = await appDb.query(
@@ -220,6 +223,11 @@ async function exercise({ runtime, appDb }) {
     assert.equal(result.batches.length, 1);
     assert.equal(result.batches[0].available, 10);
     assert.equal(result.batches[0].saleable, 0);
+    if (afterRelease) return await afterRelease({
+      company, station, seed, member, warehouse, location, upload, call, op, ref, proof, board,
+      flock, report, lot, source, peer, outside, store, quality, review, house,
+      browser: (fn) => browserBoard(runtime,appDb,company,seed,proof,a,fn),
+    });
     await assert.rejects(op(store, 'reverse', { ...ref(a), reason }), /下游/);
     await assert.rejects(op(store, 'trade', { module: '31' }), /未知|不支持|无效|未开放/);
     if (process.argv.includes('--browser')) await browserBoard(runtime, appDb, company, seed, proof, a);
@@ -298,7 +306,8 @@ async function exercise({ runtime, appDb }) {
     await peer.destroy();
   }
 }
-withDatabase(exercise, true)
+module.exports = { exercise };
+if (require.main === module) withDatabase(exercise, true)
   .then(() => console.log('C2_OPERATIONS=PASS'))
   .catch((e) => {
     console.error(

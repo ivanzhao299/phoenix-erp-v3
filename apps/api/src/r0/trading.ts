@@ -1,0 +1,120 @@
+import { ensure, field } from './core';
+import { Operations, operationVisible } from './operations-store';
+import { Business, statement, meta } from './trade-store';
+import { warehouseOps } from './warehouse';
+import { conversion } from './conversion';
+
+async function context(x: Operations) {
+  ensure(x.c.trading, '尚未安装经营账簿', 403);
+  return new Business(x, x.item(x.b.warehouse, 'warehouse')).init();
+}
+export async function trade(x: Operations) {
+  ensure(x.b.module === undefined, '扩展交易尚未开放', 403);
+  const t = await context(x);
+  const task = field(x.b.task, '业务动作', 32);
+  t.requireOpen();
+  if (
+    [
+      'count',
+      'approveCount',
+      'rejectCount',
+      'rejectTransfer',
+      'transfer',
+      'transferOut',
+      'transferIn',
+    ].includes(task)
+  )
+    return warehouseOps(t);
+  ensure(
+    [
+      'issue',
+      'fieldReceive',
+      'consume',
+      'restore',
+      'cost',
+      'approveCost',
+      'rejectCost',
+      'pack',
+      'postPack',
+      'rejectPack',
+    ].includes(task),
+    '未知经营动作',
+    400,
+  );
+  return conversion(t);
+}
+
+export async function tradeBoard(x: Operations) {
+  const t = await context(x),
+    { w } = t;
+  const finance = t.hasScope('financeView');
+  const docs = t.docs
+    .filter((d) => d.anchor === w.id && d.kind.startsWith('t.') && operationVisible(x.c, x.a, d, x.docs))
+    .map((d) => {
+      const { qty, sku, location, house, target, lot, ref, flock, file, day } = d.data;
+      const { production, good, loss, packs, wip, bookQty, status, zero, amount } = meta(d);
+      return {
+        id: d.id,
+        code: d.code,
+        version: d.version,
+        kind: d.kind,
+        stage: d.stage,
+        qty,
+        sku,
+        location,
+        house,
+        target,
+        lot,
+        ref:
+          ref && t.docs.some((r) => r.id === ref && operationVisible(x.c, x.a, r, x.docs)) ? ref : undefined,
+        flock,
+        day,
+        production,
+        good,
+        loss,
+        packs,
+        wip,
+        bookQty,
+        status,
+        zero,
+        ...(x.c.can(x.a, 'attachment', w) &&
+        (!location || x.c.can(x.a, 'attachment', x.c.index.get(location)!))
+          ? { file }
+          : {}),
+        ...(finance || x.c.can(x.a, 'cost', w) ? { amount } : {}),
+      };
+    });
+  // A receiver may not have any access to the sending warehouse.
+  const inbox = t
+    .by('transferOut')
+    .filter((d) => {
+      if (d.stage !== 'POSTED' || meta(d).dest !== w.id || !x.c.can(x.a, 'receive', w)) return false;
+      const loc = x.c.index.get(d.data.target!),
+        sku = x.c.index.get(d.data.sku!);
+      const zone = loc && x.c.index.get(loc.data.zone);
+      return !!(
+        loc &&
+        sku &&
+        zone &&
+        zone.data.warehouse === w.id &&
+        [loc, sku, zone].every((i) => i.company === w.company && x.c.active(i) && x.c.can(x.a, 'read', i)) &&
+        x.c.can(x.a, 'receive', loc)
+      );
+    })
+    .map((d) => ({
+      id: d.id,
+      version: d.version,
+      code: d.code,
+      sku: d.data.sku,
+      target: d.data.target,
+      remaining: d.data.qty! - t.by('transferIn', d.id).reduce((s, r) => s + r.data.qty!, 0),
+    }));
+  return {
+    day: t.day,
+    currency: t.currency,
+    digits: t.digits,
+    docs,
+    inbox,
+    ...(finance ? { facts: t.facts, totals: statement(t.facts) } : {}),
+  };
+}

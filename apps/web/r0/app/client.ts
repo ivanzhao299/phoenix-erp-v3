@@ -54,6 +54,7 @@ export type User = {
 };
 export type Snapshot = {
   operations: boolean;
+  trading?: boolean;
   delayed: number;
   trend: { id: string; version: number; changed_at: string }[];
   reset?: { approved: boolean };
@@ -179,6 +180,11 @@ export const title: Fields = {
   successor: '管理人交接',
   production: '养殖与报产',
   inventory: '库存与质检',
+  valuation: '成本与调拨',
+  cost: '核价',
+  consume: '耗用签收',
+  packaging: '包装',
+  financeView: '公司总账查看',
   handover: '生产交接',
   submit: '提交复核',
   breed: '舍群登记',
