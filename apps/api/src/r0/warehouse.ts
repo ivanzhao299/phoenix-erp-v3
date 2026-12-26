@@ -42,7 +42,7 @@ export async function warehouseOps(t: Business) {
     const outstanding =
       total(shipped) - total(sales) - total(t.by('back').filter((d) => ids.includes(d.data.lot!)));
     const retail = t.by('retail').filter((d) => ids.includes(d.data.lot!));
-    const sold = total(retail) + total(sales) - total(t.by('return').filter((d) => ids.includes(d.data.lot!)));
+    const sold = total(retail) - total(t.by('retailBack').filter(d => ids.includes(d.data.lot!))) + total(sales) - total(t.by('return').filter((d) => ids.includes(d.data.lot!)));
     for (const lot of lots) t.item(lot.sku, 'sku');
     ensure(
       [...sales, ...retail].every((d) => operationVisible(x.c, x.a, d, x.docs)),

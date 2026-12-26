@@ -320,7 +320,7 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
       return false;
     if (d.kind === 't.recallNotice') {
       const signed = docs.find(
-        (o) => o.id === r.trade?.ticket && o.kind === 't.signed' && o.company === d.company,
+        (o) => o.id === r.trade?.ticket && ['t.signed','t.retail'].includes(o.kind) && o.company === d.company,
       );
       if (!signed || !operationVisible(c, actor, signed, docs)) return false;
     }

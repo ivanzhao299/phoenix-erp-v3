@@ -1,8 +1,8 @@
 import { ensure, field, Fields, Item, normalize } from './core';
-import { Business, Lot, move, meta, n, outgoingCost } from './trade-store';
+import { Business, Lot, move, meta, n, outgoingCost, allocation, total } from './trade-store';
 import { calendar, Doc, units, plus, Operations, operationVisible } from './operations-store';
 import { accountOf } from './reverse-settlement';
-import { spendable } from './trade-rules';
+import { bankRef, spendable } from './trade-rules';
 import { installed, trialEnabled } from './trial-registry';
 
 export async function retailBoard(x: Operations) {
@@ -13,13 +13,56 @@ export async function retailBoard(x: Operations) {
   x.right(shop, 'read');
   x.right(w, 'read');
   const enabled = await trialEnabled(x.db, '31');
-  const docs = x.docs.filter(d => d.anchor === w.id && d.company === w.company && d.data.trade?.module === '31' &&
-    meta(d).shop === shop.id && operationVisible(x.c, x.a, d, x.docs));
+  const docs = x.docs.filter(
+    (d) =>
+      d.anchor === w.id &&
+      d.company === w.company &&
+      d.data.trade?.module === '31' &&
+      meta(d).shop === shop.id &&
+      operationVisible(x.c, x.a, d, x.docs),
+  );
   ensure(enabled || docs.length, '门店未启用', 403);
-  return { enabled, docs: docs.map(d => ({
-    id: d.id, code: d.code, stage: d.stage, version: d.version, kind: d.kind,
-    amount: meta(d).amount, change: meta(d).change, qty: d.data.qty,
-  })) };
+  const t = await new Business(x, w).init();
+  const canSell = x.c.can(x.a, 'pos', shop) && x.c.can(x.a, 'pos', w);
+  const available =
+    enabled && canSell && x.c.can(x.a, 'read', x.item(shop.data.location, 'location', w.company))
+      ? await x.db.query(
+          `SELECT b.lot,l.sku,l.expires::text AS expires,b.qty::int AS qty,l.origin->>'ratio' AS ratio,
+       l.origin->>'code' AS code FROM inv_batches b JOIN r1_lots l ON b.lot=l.id
+       JOIN r2_values cost ON cost.lot=l.id WHERE b.location=$1 AND l.warehouse=$2 AND l.company=$3
+       AND b.status='AVAILABLE' AND b.qty>0 AND l.origin->>'wip'='false' ORDER BY l.expires,l.id`,
+          [shop.data.location, w.id, w.company],
+        )
+      : [];
+  const batches = available.filter((r: { lot: string; sku: string }) => {
+    const lot = t.lots.find((l) => l.id === r.lot);
+    const sku = x.c.index.get(r.sku);
+    return lot && sku && x.c.active(sku) && x.c.can(x.a, 'read', sku) && safe(t, lot);
+  });
+  const clearing =
+    enabled && canSell && (await x.db.query('SELECT 1 FROM r3_merchant WHERE shop=$1', [shop.id])).length > 0;
+  return {
+    enabled,
+    digits: t.digits,
+    currency: t.currency,
+    batches,
+    clearing,
+    docs: docs.map((d) => ({
+      own: d.author === x.a.id,
+      recount: meta(d).recount === '1',
+      remaining: d.kind === 't.retail' ? n(d) - total(t.by('retailBack', d.id)) : undefined,
+      pending: d.kind === 't.retail' && t.by('shopReturn', d.id).some((r) => r.stage === 'PENDING'),
+      paid: d.kind === 't.retailBack' && t.by('retailRefund', d.id).length > 0,
+      id: d.id,
+      code: d.code,
+      stage: d.stage,
+      version: d.version,
+      kind: d.kind,
+      amount: meta(d).amount,
+      change: meta(d).change,
+      qty: d.data.qty,
+    })),
+  };
 }
 
 function packs(q: unknown, ratio: string) {
@@ -34,8 +77,10 @@ function safe(t: Business, l: Lot) {
   const report = t.docs.find((d) => d.id === l.origin.report);
   const flock = t.docs.find((d) => d.id === report?.data.flock);
   return (
-    report?.kind === 'report' && report.stage === 'CONFIRMED' &&
-    flock?.kind === 'flock' && ['ACTIVE', 'CLEAN', 'CLOSED'].includes(flock.stage) &&
+    report?.kind === 'report' &&
+    report.stage === 'CONFIRMED' &&
+    flock?.kind === 'flock' &&
+    ['ACTIVE', 'CLEAN', 'CLOSED'].includes(flock.stage) &&
     !!flock.data.file &&
     flock.data.safe! <= report.data.start! &&
     !t.by('recall', report.id).length &&
@@ -84,7 +129,14 @@ export async function retail(ops: Operations) {
     terminal: s.terminal,
     localDay: calendar(x.c, w, x.now).inventory,
   };
-  const supervisor = ['sealShift', 'approveRestock'].includes(task);
+  const supervisor = [
+    'sealShift',
+    'requestRecount',
+    'approveRestock',
+    'rejectRestock',
+    'authorizeBack',
+    'rejectBack',
+  ].includes(task);
   const role = supervisor ? 'shopLead' : 'pos';
   t.right(role);
   x.right(shop, role);
@@ -112,9 +164,10 @@ export async function retail(ops: Operations) {
       { sku: sku.id, location: loc.id, qty, proof },
     );
   }
-  if (task === 'approveRestock') {
+  if (task === 'approveRestock' || task === 'rejectRestock') {
     const d = t.current('restock', 'PENDING');
     own(t, d, shop);
+    if (task === 'rejectRestock') return t.reject(d, proof);
     t.independent(d, 'pos');
     x.right(shop, 'pos', x.user(d.author));
     t.item(d.data.sku, 'sku');
@@ -143,13 +196,29 @@ export async function retail(ops: Operations) {
   }
   ensure(current, '请先开班');
   const shift = current;
+  if (task === 'requestRecount') {
+    const d = t.current('shift', 'DIFFERENCE');
+    ensure(d.id === shift.id, '非当前班次');
+    t.independent(d, 'pos');
+    x.right(shop, 'pos', x.user(d.author));
+    // OPEN retains the single-shift constraint. This is a count-only state.
+    // Prior counts and proof remain immutable in r1_steps.
+    return x.change(d, 'OPEN', {
+      reviewer: a.id,
+      signProof: proof,
+      file: await x.file(loc),
+      trade: { ...meta(d), recount: '1' },
+    });
+  }
   if (task === 'sealShift') {
     const d = t.current('shift', 'COUNTED', 'DIFFERENCE');
     ensure(d.id === shift.id, '非当前班次');
     t.independent(d, 'pos');
     x.right(shop, 'pos', x.user(d.author));
-    ensure(d.stage === 'COUNTED' && meta(d).difference === '0' && meta(d).actual === meta(d).expected,
-      '首点存在盘差，请先独立核清');
+    ensure(
+      d.stage === 'COUNTED' && meta(d).difference === '0' && meta(d).actual === meta(d).expected,
+      '首点存在盘差，请先独立核清',
+    );
     const expected = shiftTotals(t, d);
     ensure(
       expected.expected === meta(d).expected &&
@@ -160,6 +229,7 @@ export async function retail(ops: Operations) {
     return x.change(d, 'SEALED', { reviewer: a.id, signProof: proof });
   }
   ensure(shift.stage === 'OPEN' && (supervisor || shift.author === a.id), '请使用本人的在班终端', 403);
+  ensure(meta(shift).recount !== '1' || task === 'countShift', '盘差复点期间禁止收银');
   if (task === 'countShift') {
     ensure(t.current('shift', 'OPEN').id === shift.id, '班次已变');
     ensure(
@@ -210,8 +280,10 @@ export async function retail(ops: Operations) {
         '未核准电子渠道，仅可现金演练',
       );
     const external = normalize(field(b.external, '收银交易号'));
-    ensure(!t.docs.some(r => r.kind === 't.ticket' && meta(r).shop === shop.id && meta(r).external === external),
-      '本店收银交易号已登记');
+    ensure(
+      !t.docs.some((r) => r.kind === 't.ticket' && meta(r).shop === shop.id && meta(r).external === external),
+      '本店收银交易号已登记',
+    );
     const held = await t.move(
       'ticket',
       {
@@ -272,9 +344,13 @@ export async function retail(ops: Operations) {
     }
     ensure(!recalled && (!result || result.outcome === 'CONFIRMED'), '已召回或渠道失败');
     const shelf = t.item(v.shelf, 'shelf', 'pos');
-    ensure(shelf.data.shop === shop.id && shelf.data.sku === l.sku &&
-      String(shelf.version) === v.sv && t.amount(shelf.data.retailPrice) === BigInt(v.price),
-      '价目已变化，请作废原票后重开');
+    ensure(
+      shelf.data.shop === shop.id &&
+        shelf.data.sku === l.sku &&
+        String(shelf.version) === v.sv &&
+        t.amount(shelf.data.retailPrice) === BigInt(v.price),
+      '价目已变化，请作废原票后重开',
+    );
     ensure(safe(t, l), '安全依据已变化，请冲正原支付');
     const cost = await outgoingCost(t, l, qty);
     const sale = await t.move(
@@ -292,5 +368,149 @@ export async function retail(ops: Operations) {
     await x.change(d, 'CLOSED', { ref: sale.id });
     return sale;
   }
-  ensure(false, '未开放的门店动作', 400);
+  if (task === 'returnTicket') {
+    const sale = t.visibleCurrent('retail', 'POSTED');
+    own(t, sale, shop);
+    const l = t.lot(sale.data.lot, false),
+      qty = packs(b.qty, l.origin.ratio);
+    const done = total(t.by('retailBack', sale.id));
+    ensure(!t.by('shopReturn', sale.id).some((r) => r.stage === 'PENDING'), '已有待审退货');
+    ensure(!BigInt(meta(sale).electronic) || (!done && qty === n(sale)), '电子支付只支持整票原路退回');
+    const cash = allocation(BigInt(meta(sale).cash), n(sale), done, qty),
+      amount = BigInt(meta(sale).price) * BigInt(qty);
+    return t.create(
+      'shopReturn',
+      'PENDING',
+      {
+        ...basis,
+        external: normalize(field(b.external, '退货凭据')),
+        cash: String(cash),
+        electronic: String(amount - cash),
+        amount: String(amount),
+        cost: String(allocation(BigInt(meta(sale).cost), n(sale), done, qty)),
+      },
+      {
+        ref: sale.id,
+        sku: l.sku,
+        location: loc.id,
+        lot: l.id,
+        qty,
+        referenceVersion: sale.version,
+        proof,
+        file: await x.file(loc),
+      },
+    );
+  }
+  if (task === 'authorizeBack' || task === 'rejectBack') {
+    const d = t.current('shopReturn', 'PENDING');
+    own(t, d, shop);
+    ensure(meta(d).shift === shift.id && d.author === shift.author, '申请不属于当前班次');
+    if (task === 'rejectBack') return t.reject(d, proof);
+    t.independent(d, 'pos');
+    const maker = x.user(d.author);
+    x.right(shop, 'pos', maker);
+    t.location(loc.id, 'pos', '成品', maker);
+    const sale = x.get(d.data.ref, 't.retail', ['POSTED'], d.data.referenceVersion);
+    own(t, sale, shop);
+    ensure(
+      [a, maker].every((who) => operationVisible(x.c, who, sale, x.docs)),
+      '原销售已超出授权',
+      403,
+    );
+    const done = total(t.by('retailBack', sale.id));
+    const info = meta(sale);
+    ensure(
+      d.data.lot === sale.data.lot &&
+        d.data.sku === sale.data.sku &&
+        d.data.location === sale.data.location &&
+        BigInt(meta(d).amount) === BigInt(info.price) * BigInt(n(d)) &&
+        BigInt(meta(d).cash) === allocation(BigInt(info.cash), n(sale), done, n(d)) &&
+        BigInt(meta(d).cost) === allocation(BigInt(info.cost), n(sale), done, n(d)),
+      '原销售与退货不符',
+    );
+    t.right('post');
+    t.location(loc.id, 'post');
+    const l = t.lot(d.data.lot, false),
+      qty = n(d);
+    const back = await t.move(
+      'retailBack',
+      { ...meta(d), external: d.code, request: d.id },
+      {
+        ref: d.data.ref,
+        referenceVersion: sale.version,
+        location: loc.id,
+        lot: l.id,
+        sku: l.sku,
+        qty,
+        proof,
+      },
+      [move(l.id, loc.id, qty, 'QUARANTINE')],
+    );
+    await t.post(back, 'SALES', 'DUE_OUT', BigInt(meta(d).amount), { lot: l.id });
+    await t.post(back, 'STOCK', 'COGS', BigInt(meta(d).cost), { lot: l.id });
+    await x.change(d, 'APPROVED', { reviewer: a.id, signProof: proof });
+    return back;
+  }
+  ensure(task === 'payBack', '未知门店动作', 400);
+  const d = t.visibleCurrent('retailBack', 'POSTED'),
+    v = meta(d);
+  own(t, d, shop);
+  ensure(v.shift === shift.id && !t.by('retailRefund', d.id).length, '原班已结或已退款');
+  const sale = x.get(d.data.ref, 't.retail', ['POSTED'], d.data.referenceVersion);
+  own(t, sale, shop);
+  ensure(operationVisible(x.c, a, sale, x.docs), '原销售已超出授权', 403);
+  const liability = t.facts.filter(
+    (f) => f.doc === d.id && f.version === d.version && f.credit === 'DUE_OUT',
+  );
+  ensure(
+    liability.length === 1 &&
+      liability[0].debit === 'SALES' &&
+      liability[0].debt === d.id &&
+      liability[0].lot === d.data.lot &&
+      liability[0].amount === v.amount,
+    '退款与销售冲回不符',
+  );
+  t.right('pay');
+  t.right('treasury');
+  accountOf(t, s.till);
+  accountOf(t, s.clearing);
+  const cash = BigInt(v.cash),
+    electronic = BigInt(v.electronic);
+  const ticket = x.get(sale.data.ref, 't.ticket', ['CLOSED']);
+  // The installer registers the refund against the original ticket, not any equal-value return.
+  const result = await channel(t, shop, ticket, electronic, 'REFUND');
+  if (electronic) {
+    const original = await channel(t, shop, ticket, BigInt(meta(sale).electronic), 'PAY');
+    ensure(
+      ticket.data.ref === sale.id &&
+        original?.outcome === 'CONFIRMED' &&
+        original.reference === meta(sale).providerRef &&
+        result?.outcome === 'CONFIRMED',
+      '原路退款待核',
+    );
+  }
+  ensure(cash <= spendable(t, s.till) && electronic <= spendable(t, s.clearing), '账户可退余额不足');
+  const r = await t.create(
+    'retailRefund',
+    'POSTED',
+    {
+      ...basis,
+      amount: v.amount,
+      cash: v.cash,
+      electronic: v.electronic,
+      external: bankRef(t),
+      ...(result ? { providerRef: result.reference } : {}),
+    },
+    {
+      ref: d.id,
+      referenceVersion: d.version,
+      location: loc.id,
+      sku: d.data.sku,
+      proof,
+      file: await x.file(loc),
+    },
+  );
+  await t.post(r, 'DUE_OUT', 'CASH', cash, { account: s.till, debt: d.id });
+  await t.post(r, 'DUE_OUT', 'CASH', electronic, { account: s.clearing, debt: d.id });
+  return r;
 }

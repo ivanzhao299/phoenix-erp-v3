@@ -103,6 +103,24 @@ export class WmsService {
               OR ($7%2=0 AND $8>0 AND $4='FROZEN' AND EXISTS(SELECT FROM inv_ledger
                 WHERE lot=l.id AND doc=d.id AND version=d.version AND leg=$7-1 AND location=p.id
                 AND status IN ('AVAILABLE','RESERVED') AND qty=-$8 AND intent=$11))))
+          OR (d.kind='t.retailBack' AND d.data->'trade'->>'module'='31'
+            AND $7=1 AND $8>0 AND $4='QUARANTINE' AND jsonb_array_length(d.data->'moves')=1
+            AND d.data->>'lot'=l.id::text AND d.data->>'location'=p.id::text AND d.data->>'sku'=l.sku::text
+            AND z.data->>'purpose'='成品' AND $8=(d.data->>'qty')::int
+            AND EXISTS(SELECT FROM r1_documents sale
+              JOIN r1_documents req ON req.id::text=d.data->'trade'->>'request' AND req.kind='t.shopReturn'
+                AND req.stage='PENDING' AND req.author<>$9 AND req.anchor=d.anchor AND req.company=d.company
+                AND req.data->>'ref'=sale.id::text AND req.data->>'qty'=d.data->>'qty'
+                AND req.data->'trade'->>'shop'=sale.data->'trade'->>'shop'
+              JOIN r1_documents sh ON sh.id::text=d.data->'trade'->>'shift' AND sh.kind='t.shift'
+                AND sh.stage='OPEN' AND sh.author=req.author AND sh.anchor=d.anchor AND sh.company=d.company
+                AND sh.id::text=req.data->'trade'->>'shift' AND sh.data->'trade'->>'shop'=sale.data->'trade'->>'shop'
+              WHERE sale.kind='t.retail' AND sale.id::text=d.data->>'ref' AND sale.stage='POSTED'
+                AND sale.company=d.company AND sale.anchor=d.anchor AND sale.version=(d.data->>'referenceVersion')::int
+                AND sale.data->'trade'->>'shop'=d.data->'trade'->>'shop' AND sale.data->>'location'=p.id::text
+                AND sale.data->>'lot'=l.id::text AND sale.data->>'sku'=l.sku::text
+                AND (SELECT sum((r.data->>'qty')::int) FROM r1_documents r WHERE r.kind='t.retailBack'
+                  AND r.stage='POSTED' AND r.data->>'ref'=sale.id::text)<=(sale.data->>'qty')::int))
           OR (d.kind IN ('t.ticket','t.voidTicket','t.retail') AND d.data->'trade'->>'module'='31'
             AND d.data->>'lot'=l.id::text AND d.data->>'location'=p.id::text AND d.data->>'sku'=l.sku::text
             AND abs($8)=(d.data->>'qty')::int AND z.data->>'purpose'='成品'
@@ -215,7 +233,7 @@ export class WmsService {
       FOR UPDATE OF d`, [row.lot,row.doc,row.location,row.status,row.inventory,row.version,row.leg,row.qty,
         row.actor,row.reversal ?? null,row.intent]);
     if (!eligible) throw new Error('Invalid inventory source or sealed day');
-    if (['t.ticket','t.voidTicket','t.retail'].includes(eligible.kind) && !(await trialEnabled(db, '31')))
+    if (['t.ticket','t.voidTicket','t.retail','t.retailBack'].includes(eligible.kind) && !(await trialEnabled(db, '31')))
       throw new Error('Retail inventory requires an active trial');
     if (eligible.kind==='reversal' || (eligible.kind==='inspection' && row.status==='DAMAGED' && row.qty<0)) {
       const [enabled] = await db.query("SELECT FROM r0_migrations WHERE name='Trading1798124400000'");
