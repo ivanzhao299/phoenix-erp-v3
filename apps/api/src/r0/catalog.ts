@@ -87,6 +87,29 @@ export const definitions: Record<string, Definition> = {
     unitPrice: '含税每枚单价number',
     channel: '渠道',
   }),
+  sensor: def('环境监测通道', {
+    house: '所属鸡舍@house',
+    vendor: '采集来源',
+    device: '设备稳定标识',
+    model: '型号',
+    channel: '通道',
+    metric: '指标名称',
+    measure: '标准单位',
+    period: '采样间隔（分）number',
+    since: '绑定自datetime',
+    untilAt: '绑定至datetime',
+    floor: '物理下限',
+    ceiling: '物理上限',
+    lower: '低值预警线',
+    upper: '高值预警线',
+    band: '恢复回差number',
+    trigger: '连续异常次数number',
+    clear: '连续恢复次数number',
+    stale: '缺报分钟number',
+    escalate: '升级分钟number',
+    mute: '维护静默至?datetime',
+    attachment: '校准证据file',
+  }),
   customer: def('客户', { ...address, type: '客户类型', credit: '信用额度number', billing: '开票信息?' }),
   supplier: def('供应商', {
     ...address,
@@ -202,6 +225,9 @@ export const actions = [
   'accept',
   'cost',
   'consume',
+  'telemetry',
+  'monitor',
+  'alarmReview',
   'packaging',
   'deliver',
   'treasury',
@@ -299,6 +325,7 @@ const owners: Partial<Record<string, [string, string]>> = {
   location: ['zone', 'zone'],
   zone: ['warehouse', 'warehouse'],
   warehouse: ['station', 'station'],
+  sensor: ['house', 'house'],
   house: ['farm', 'farm'],
   farm: ['station', 'station'],
   source: ['farm', 'farm'],
@@ -763,6 +790,43 @@ export class Catalog {
           '包装换算须为正整数',
         );
         break;
+      case 'sensor': {
+        const start = Date.parse(d.since),
+          end = Date.parse(d.untilAt);
+        ensure(
+          end > start &&
+            [d.period, d.trigger, d.clear, d.stale, d.escalate].every((v) => /^[1-9]\d{0,4}$/.test(v)) &&
+            60 % Number(d.period) === 0 &&
+            +d.stale >= +d.period,
+          '核对采样周期、连续次数与绑定区间',
+        );
+        ensure(
+          [d.lower, d.upper, d.floor, d.ceiling].every((v) => /^-?\d{1,9}(\.\d{1,6})?$/.test(v)) &&
+            +d.floor < +d.lower &&
+            +d.lower + 2 * Number(d.band) < +d.upper &&
+            +d.upper < +d.ceiling,
+          '核对物理界限、预警线与回差',
+        );
+        const stream = (v: Fields) => JSON.stringify([v.vendor, v.device, v.channel].map(normalize));
+        ensure(
+          !same.some(
+            (s) =>
+              stream(s.data) === stream(d) &&
+              Date.parse(s.data.since) < end &&
+              start < Date.parse(s.data.untilAt),
+          ),
+          '设备通道绑定时间重叠',
+        );
+        if (old)
+          ensure(
+            Object.keys(d).every(
+              (k) => ['note', 'mute', 'name', 'sort', 'translation'].includes(k) || d[k] === old.data[k],
+            ),
+            '已批准绑定与规则须另建非重叠版本',
+          );
+        key = stream(d) + ':' + start;
+        break;
+      }
       case 'house':
         ensure(/^[1-9]\d{0,7}$/.test(d.capacity), '容量须为正整数');
         key = d.farm + ':' + d.local;

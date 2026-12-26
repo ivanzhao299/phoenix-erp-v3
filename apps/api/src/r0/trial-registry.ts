@@ -4,7 +4,7 @@ export const candidate = 'Expansion1798128000000';
 export const isolated = ['phoenix_r0_first', 'phoenix_r0_preview'];
 export type Trial = '31' | '32' | '36';
 // Business packages opt in when their command handlers ship.
-export const packaged: readonly Trial[] = [];
+export const packaged: readonly Trial[] = ['36'];
 
 export async function installed(db: EntityManager) {
   const [r] = await db.query(
