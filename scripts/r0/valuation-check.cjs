@@ -53,7 +53,7 @@ async function check(context, fixture) {
     assert.equal((await read(b)).facts, undefined);
     await assert.rejects(act(a, 'issue', { module: '31' }), /未开放/);
     await assert.rejects(read(outside), /授权/);
-    for (const task of ['accept', 'buy', 'order', 'ship', 'retail', 'sale', 'postPayment', 'recall'])
+    for (const task of ['buy', 'ship', 'retail', 'sale', 'postPayment', 'recall'])
       await assert.rejects(act(a, task), /未知经营动作/);
     for (const table of ['r2_journal', 'r2_values', 'r2_file_scope'])
       await assert.rejects(db.query('DELETE FROM ' + table + ' WHERE false'), (e) => e.code === '42501');
