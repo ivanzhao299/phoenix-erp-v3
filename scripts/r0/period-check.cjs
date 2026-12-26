@@ -9,7 +9,7 @@ const { trade } = require('../../apps/api/dist/r0/trading');
 const { reconcile } = require('../../apps/api/dist/r0/reconciliation');
 const { Business, statement } = require('../../apps/api/dist/r0/trade-store');
 
-async function periodCheck({ db, member, warehouse, day, ref, upload, proof, seed, location }) {
+async function periodCheck({ mixed, db, member, warehouse, day, ref, upload, proof, seed, location }) {
   const roles = 'settle,treasury,close,reverse,attachment';
   const author = await member('month-origin', roles);
   const reviewer = await member('month-reviewer', roles);
@@ -40,7 +40,7 @@ async function periodCheck({ db, member, warehouse, day, ref, upload, proof, see
       x.now = when;
       return op === 'trade' ? trade(x) : daily(x);
     };
-    const preview = { period, cash: '0', file };
+    const preview = { period, cash: mixed ? '80' : '0', file };
     await assert.rejects(run(author, 'month', preview), /日结/);
     await scheduled(tx, cat, next);
     const [{ first }] = await tx.query(
@@ -56,17 +56,42 @@ async function periodCheck({ db, member, warehouse, day, ref, upload, proof, see
     const t = await new Business(x, cat.index.get(warehouse)).init();
     const rows = t.docs.filter((d) => d.kind.startsWith('t.') && d.data.day <= end);
     const original = statement(t.facts);
-    const firstCash = t.facts.find((r) => r.debit === 'CASH' || r.credit === 'CASH');
-    const debt = firstCash.debt;
-    firstCash.debt = id();
-    await assert.rejects(reconcile(t, rows, end, original), /债项/);
-    firstCash.debt = debt;
+    const cashRows = t.facts.filter((r) => r.debit === 'CASH' || r.credit === 'CASH');
+    assert.ok(cashRows.length);
+    if (mixed) assert.ok(cashRows.some((r) => r.credit === 'OPEN'));
+    for (const entry of cashRows) {
+      const debt = entry.debt;
+      // Use another real debt to preserve foreign keys and all account balances.
+      const other = rows.find((d) => d.id !== debt && d.kind === 't.receipt');
+      assert.ok(other);
+      entry.debt = other.id;
+      await assert.rejects(reconcile(t, rows, end, original), /债项/, '漏检现金债项 ' + entry.debit + '/' + entry.credit);
+      entry.debt = debt;
+    }
+    if (mixed) {
+      // Select the deliberately equal supplier invoices regardless of journal order.
+      const bills = t.facts.filter(r => r.debit === 'EXPENSE');
+      const receipt = bills.find(r => bills.some(s => s.doc !== r.doc && s.amount === r.amount));
+      assert.ok(receipt);
+      const other = t.facts.find(r => r.debit === 'EXPENSE' && r.doc !== receipt.doc && r.amount === receipt.amount);
+      assert.ok(other);
+      [receipt.debt,other.debt] = [other.debt,receipt.debt];
+      await assert.rejects(reconcile(t, rows, end, original), /费用分录/);
+      [receipt.debt,other.debt] = [other.debt,receipt.debt];
+      const payment = t.facts.find(r=>rows.some(d=>d.id===r.doc && d.kind==='t.disburse'));
+      assert.ok(payment);
+      const account = payment.account;
+      payment.account = id();
+      await assert.rejects(reconcile(t, rows, end, original), /费用分录/);
+      payment.account = account;
+    }
     const request = await run(author, 'month', preview);
     assert.equal(operationVisible(cat, limited, request, x.docs), false);
     assert.equal(operationVisible(cat, reviewer, request, x.docs), true);
     await assert.rejects(run(limited, 'sealMonth', ref(request)), /完整范围/);
     assert.equal(request.data.summary.inventory, '1200');
-    assert.equal(request.data.summary.AP, '1200');
+    assert.equal(request.data.summary.AP, mixed ? '3700' : '1200');
+    if(mixed) assert.equal(request.data.summary.EXPENSE,'4500');
     await assert.rejects(run(author, 'month', preview), /待复核/);
     await assert.rejects(run(author, 'sealMonth', ref(request)), /不同自然人/);
     const sealed = await run(reviewer, 'sealMonth', ref(request));
@@ -79,7 +104,7 @@ async function periodCheck({ db, member, warehouse, day, ref, upload, proof, see
     assert.equal(again.data.digest, sealed.data.digest);
     assert.equal((await run(reviewer, 'sealMonth', ref(again))).stage, 'SEALED');
     console.log(
-      'D4_PERIOD=PASS simulation=1 missing-days=denied cash-difference=denied wrong-debt=denied resealed=1',
+      'D4_PERIOD=PASS cash-rows=' + cashRows.length + ' simulation=1 missing-days=denied cash-difference=denied wrong-debt=denied resealed=1',
     );
   });
 }

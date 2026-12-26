@@ -201,6 +201,7 @@ export const title: Fields = {
   consume: '耗用签收',
   packaging: '包装',
   treasury: '核销与冲减复核',
+  expenses: '费用与报销',
   environment: '环境监测',
   settlements: '收付与关账',
   recalls: '召回与追收',

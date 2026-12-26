@@ -27,6 +27,7 @@ export const books = [
   'DUE_IN',
   'DUE_OUT',
   'LOSS',
+  'EXPENSE',
 ] as const;
 export type Book = (typeof books)[number];
 export type Fact = {
@@ -91,7 +92,7 @@ export function statement(rows: Fact[]) {
   for (const k of books)
     result[k] = String(balance(rows, k) * (['AP', 'DUE_OUT', 'SALES', 'OPEN'].includes(k) ? -1n : 1n));
   result.gross = String(BigInt(result.SALES) - BigInt(result.COGS));
-  result.operating = String(BigInt(result.gross) - BigInt(result.LOSS));
+  result.operating = String(BigInt(result.gross) - BigInt(result.LOSS) - BigInt(result.EXPENSE));
   result.inventory = String(
     BigInt(result.STOCK) + BigInt(result.FIELD) + BigInt(result.CROP) + BigInt(result.TRANSIT),
   );

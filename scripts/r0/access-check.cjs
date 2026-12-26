@@ -15,8 +15,8 @@ const docker = (...a) =>
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, POSTGRES_PASSWORD: admin },
   }).trim();
-async function withDatabase(run, operations=false,trading=false, expansion=false) {
-  const database = expansion ? 'phoenix_r0_preview' : 'phoenix_r0_business';
+async function withDatabase(run, operations=false,trading=false, expansion=false, preview=false) {
+  const database = expansion || preview ? 'phoenix_r0_preview' : 'phoenix_r0_business';
   const id = docker(
     'run',
     '--rm',

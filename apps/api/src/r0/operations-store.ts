@@ -214,6 +214,25 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
     const p = c.index.get(id);
     return !!p && c.can(actor, 'read', p);
   };
+  if (r.trade?.module === '32') {
+    const v = r.trade;
+    if (!['t.beneficiary', 't.spend', 't.disburse', 't.expenseUndo', 't.recoverSpend', 't.cancelSpend'].includes(d.kind) ||
+        ![v.project, v.account, v.party].every(read)) return false;
+    const scoped = (role: Action) => c.can(actor, role, w) &&
+      (!v.project || c.can(actor, role, c.index.get(v.project)!));
+    if (d.kind === 't.beneficiary') return (d.author === actor.id && scoped('claim')) || scoped('claimReview');
+    const personal = v.type === 'claim';
+    const payer = scoped('pay') && c.can(actor, 'treasury', w);
+    if (d.kind !== 't.spend') {
+      const source = docs.find(o => o.id === r.ref && o.version === r.referenceVersion && o.anchor === d.anchor &&
+        o.company === d.company && o.kind === (v.undo === 'disburse' ? 't.disburse' : 't.spend') && o.stage === 'POSTED');
+      return payer && (d.kind === 't.disburse' || scoped('reverse')) &&
+        (!v.account || c.can(actor,'treasury',c.index.get(v.account)!)) && !!source &&
+        source.data.trade?.project === v.project && operationVisible(c,actor,source,docs);
+    }
+    return (d.author === actor.id && scoped(personal ? 'claim' : 'expense')) ||
+      scoped(personal ? 'claimReview' : 'expenseReview') || (payer && d.stage === 'POSTED');
+  }
   if (r.trade?.module === '36') {
     const sensor = c.index.get(r.trade.sensor);
     if (!sensor || sensor.kind !== 'sensor' || sensor.company !== d.company ||
@@ -470,7 +489,7 @@ export class Operations {
     ensure(f, '附件范围无效', 403);
     if (this.c.trading) {
       const [scope] = await this.db.query('SELECT anchor FROM r2_file_scope WHERE file=$1', [id]);
-      if (this.b.op === 'trade' || scope) ensure(scope?.anchor === anchor.id, '凭据与当前作业对象不符', 403);
+      if (this.b.op === 'trade' || this.b.op === 'expense' || scope) ensure(scope?.anchor === anchor.id, '凭据与当前作业对象不符', 403);
     }
     return id;
   }
