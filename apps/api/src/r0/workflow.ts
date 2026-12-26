@@ -51,9 +51,20 @@ export async function load(db: Db) {
   const history: { snapshot: Item }[] = await db.query(
     "SELECT snapshot FROM r0_versions WHERE snapshot->>'kind'='policy' ORDER BY version DESC",
   );
+  const [{ installed }] = await db.query(
+    "SELECT EXISTS(SELECT FROM r0_migrations WHERE name='Operations1798120800000' AND timestamp=1798120800000) AS installed",
+  );
+  const safe: { anchor: string }[] = installed
+    ? await db.query(
+        "SELECT anchor FROM r1_documents WHERE kind='flock' AND stage='ACTIVE' AND data->>'file' IS NOT NULL AND (data->>'safe')::timestamptz<=now()",
+      )
+    : [];
   return new Catalog(
     records,
     history.map((r) => r.snapshot),
+    Date.now(),
+    new Set(safe.map((r) => r.anchor)),
+    installed,
   );
 }
 const person = async (db: Db, id: string): Promise<Actor> => {
@@ -85,6 +96,47 @@ function hasPrivate(c: Catalog, a: Actor, r: Entry) {
     (k) => !managed(r.kind) && r.data[k] !== old?.data[k] && !c.can(a, fieldRight(k), r),
   );
 }
+export async function protectStock(db: Db, c: Catalog, r: Item) {
+  if (
+    !c.operations ||
+    ![
+      'company',
+      'station',
+      'farm',
+      'house',
+      'warehouse',
+      'zone',
+      'location',
+      'sku',
+      'source',
+      'grade',
+      'product',
+      'standard',
+    ].includes(r.kind)
+  )
+    return;
+  // Dependency reachability is broader than permission inheritance. Never use this set for can().
+  const dependents = new Map<string, string[]>();
+  for (const i of c.items) {
+    for (const key of links(i)) {
+      const rows = dependents.get(key) ?? [];
+      rows.push(i.id);
+      dependents.set(key, rows);
+    }
+  }
+  const affected = new Set([r.id]);
+  for (const key of affected) for (const child of dependents.get(key) ?? []) affected.add(child);
+  const ids = Array.from(affected);
+  const [used] = await db.query(
+    `SELECT 1 FROM inv_batches b JOIN r1_lots l ON l.id=b.lot
+    WHERE b.location=ANY($1::uuid[]) OR l.sku=ANY($1::uuid[]) OR l.warehouse=ANY($1::uuid[])
+      OR l.company::text=$2 OR l.origin->>'source'=ANY($3::text[]) OR l.origin->>'standard'=ANY($3::text[])
+      OR EXISTS(SELECT FROM r1_documents report WHERE report.id::text=l.origin->>'report' AND report.anchor=ANY($1::uuid[]))
+    UNION ALL SELECT 1 FROM r1_documents WHERE anchor=ANY($1::uuid[]) AND kind='flock' AND stage IN ('ACTIVE','CLEAN') LIMIT 1`,
+    [ids, r.id, ids],
+  );
+  ensure(!used, '须先处理在库批次或在栏鸡群');
+}
 async function check(db: Db, c: Catalog, a: Actor, r: Entry, review = false) {
   ensure(allowed(c, a, r, review) && !hasPrivate(c, a, r), '档案或字段超出授权', 403);
   const old = c.index.get(r.id);
@@ -96,8 +148,6 @@ async function check(db: Db, c: Catalog, a: Actor, r: Entry, review = false) {
         old.data.timezone === r.data.timezone,
       '请使用受控的场站参数版本',
     );
-  // verifyGovernance refuses any additional application tables on this schema version.
-  // Before Operations is installed, protect identity/ownership without querying absent stock tables.
   if (
     old &&
     ['material', 'pack', 'sku', 'cash', 'location', 'zone', 'warehouse', 'station', 'farm', 'house'].includes(
@@ -133,6 +183,7 @@ async function check(db: Db, c: Catalog, a: Actor, r: Entry, review = false) {
     );
   }
   if (old && r.state !== 'ACTIVE') {
+    await protectStock(db, c, old);
     ensure(
       JSON.stringify(Object.entries(old.data).sort()) === JSON.stringify(Object.entries(r.data).sort()),
       '停用不能同时修改内容',
@@ -548,6 +599,7 @@ export async function freeze(db: Db, a: Actor, c: Catalog, b: Body, trace: strin
   );
   ensure(r.kind !== 'grant' || r.data.effect !== '拒绝', '解除明确拒绝需要独立复核', 403);
   ensure(r.state === 'ACTIVE' && r.version === b.version, '版本已变化');
+  await protectStock(db, c, r);
   const reason = field(b.reason, '冻结理由');
   await db.query("UPDATE r0_records SET state='FROZEN',version=version+1,changed_at=now() WHERE id=$1", [
     r.id,
@@ -565,9 +617,12 @@ export async function freeze(db: Db, a: Actor, c: Catalog, b: Body, trace: strin
 export function eligible(c: Catalog, r: Item) {
   return (
     c.active(r) &&
-    // Sources have no active flock proof until Operations is installed.
-    r.kind !== 'source' &&
-    !(r.kind === 'sku' && r.data.source) &&
+    !(r.kind === 'source' && !c.safeHouses.has(r.data.house)) &&
+    !(
+      r.kind === 'sku' &&
+      r.data.source &&
+      (r.data.use !== '原料蛋' || !c.safeHouses.has(c.index.get(r.data.source)?.data.house || ''))
+    ) &&
     !(
       r.kind === 'warehouse' &&
       !c.items.some((p) => p.kind === 'location' && c.contains(p, r.id) && c.active(p))

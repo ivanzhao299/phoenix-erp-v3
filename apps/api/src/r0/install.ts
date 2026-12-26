@@ -2,6 +2,8 @@ import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import { EntityManager, MigrationExecutor } from 'typeorm';
 import {
+  stockLogs,
+  stockRead,
   appendOnly,
   check,
   connection,
@@ -81,9 +83,9 @@ async function seed(db: EntityManager, input: Settings) {
 }
 
 // Explicit operator action only. No Nest startup hook, application datasource or legacy migrations.
-export async function install(settings: Settings) {
+export async function install(settings: Settings, operations = false) {
   const input = Object.fromEntries(Object.entries(settings).filter(([key]) => key.startsWith('R0_')));
-  const source = await connection(input, true).initialize();
+  const source = await connection(input, true, operations).initialize();
   try {
     const role = setting(input, 'RUNTIME_ROLE');
     const name = setting(input, 'DATABASE');
@@ -100,9 +102,19 @@ export async function install(settings: Settings) {
         [name],
       );
       check(shape.target, '专库目标不匹配');
+      const grantOperations = async () =>
+        db.query(`GRANT USAGE ON SEQUENCE r1_no TO "${role}";
+        GRANT SELECT ON ${stockRead.join(',')} TO "${role}";
+        GRANT INSERT ON ${stockLogs.join(',')} TO "${role}";
+        GRANT INSERT,UPDATE ON r1_documents TO "${role}"`);
       if (shape.marker) {
+        await db.query('SELECT pg_advisory_xact_lock(1798117200)');
+        const ready = await verifyGovernance(db, input, false);
+        if (!operations || ready) return 'UNCHANGED';
+        await new MigrationExecutor(source, db.queryRunner).executePendingMigrations();
+        await grantOperations();
         await verifyGovernance(db, input, false);
-        return 'UNCHANGED';
+        return 'UPGRADED';
       }
       check(shape.empty, '拒绝覆盖非空库');
       await limitedRole(db, role);
@@ -120,6 +132,7 @@ export async function install(settings: Settings) {
         GRANT UPDATE(first_company) ON r0_installation TO "${role}";
         GRANT INSERT ON ${appendOnly.join(',')} TO "${role}";
         GRANT INSERT,UPDATE ON ${mutable.join(',')} TO "${role}"`);
+      if (operations) await grantOperations();
       await verifyGovernance(db, input, false);
       return 'CREATED';
     });
@@ -129,11 +142,12 @@ export async function install(settings: Settings) {
 }
 
 if (require.main === module) {
-  if (process.argv.length !== 2) {
+  const operations = process.argv.length === 3 && process.argv[2] === '--operations';
+  if (process.argv.length !== 2 && !operations) {
     console.error('R0_INSTALL=UNSUPPORTED_MODE');
     process.exitCode = 1;
   } else {
-    install(process.env)
+    install(process.env, operations)
       .then((result) => console.log('R0_INSTALL=' + result))
       .catch(() => {
         // Driver errors can contain query values. Do not log them.

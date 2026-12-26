@@ -47,6 +47,53 @@ import { resolveInventoryClass,allowedInventoryClassesForSales } from './invento
  */
 @Injectable()
 export class WmsService {
+  // Pilot inventory lives only in the independently installed database. Lock the source before reading
+  // its balance so concurrent writers on separate connections see the prior commit.
+  static async postPilotLeg(db: EntityManager, row: {
+    lot: string; location: string; doc: string; version: number; leg: number; actor: string;
+    inventory: string; policy: object; intent: string; qty: number; status: string; reversal?: string;
+  }) {
+    if (!db.queryRunner?.isTransactionActive || !Number.isSafeInteger(row.qty) || !row.qty)
+      throw new Error('Invalid inventory transaction');
+    await db.query('SELECT src.id FROM r1_lots l JOIN r1_documents src ON src.id=l.doc WHERE l.id=$1 FOR UPDATE OF src', [row.lot]);
+    const [eligible] = await db.query(`SELECT l.id FROM r1_lots l JOIN r1_documents d ON d.id=$2
+      AND d.anchor=l.warehouse AND d.company=l.company AND d.version=$6 AND d.data->>'location'=$3::uuid::text
+      JOIN r1_steps a ON a.doc=d.id AND a.version=d.version AND a.actor=$9
+        AND a.snapshot->'data'=d.data AND a.snapshot->>'stage'=d.stage
+      JOIN r0_records p ON p.id=$3 AND p.kind='location' AND p.company=l.company::text AND p.state='ACTIVE'
+      JOIN r0_records z ON z.id::text=p.data->>'zone' AND z.kind='zone' AND z.state='ACTIVE'
+        AND z.company=p.company AND z.data->>'warehouse'=l.warehouse::text
+      JOIN r0_records w ON w.id=l.warehouse AND w.kind='warehouse' AND w.state='ACTIVE' AND w.company=p.company
+      JOIN r0_records s ON s.kind='dict' AND s.state='ACTIVE' AND s.data->>'group'='INV_STOCK_STATUS'
+        AND s.data->>'value'=$4
+      WHERE l.id=$1 AND NOT EXISTS(SELECT 1 FROM r1_documents c WHERE c.anchor=l.warehouse
+        AND c.kind='close' AND c.stage='SEALED' AND c.data->>'day'>=$5)
+      AND ((d.kind IN ('opening','handover') AND d.stage='POSTED' AND d.id=l.doc AND l.line=$7
+          AND $8::int=l.qty AND $4='QUARANTINE' AND $10::bigint IS NULL
+          AND NOT EXISTS(SELECT FROM inv_ledger WHERE lot=l.id))
+        OR (d.kind='inspection' AND d.stage='APPLIED' AND d.data->>'lot'=l.id::text
+          AND d.data->>'sku'=l.sku::text AND $10 IS NULL AND abs($8)=(d.data->>'qty')::int
+          AND (d.data->>'from',d.data->>'to') IN (('QUARANTINE','AVAILABLE'),('QUARANTINE','DAMAGED'),
+            ('AVAILABLE','FROZEN'),('FROZEN','QUARANTINE'),('DAMAGED',''))
+          AND (($7=1 AND $8<0 AND $4=d.data->>'from') OR
+            ($7=2 AND $8>0 AND $4=d.data->>'to' AND ($4<>'AVAILABLE' OR l.expires>$5::text::date)
+              AND EXISTS(SELECT FROM inv_ledger WHERE lot=l.id AND doc=d.id AND version=d.version
+                AND leg=1 AND qty=-$8 AND intent=$11 AND location=p.id))))
+        OR (d.kind='reversal' AND d.stage='APPLIED' AND d.data->>'ref'=l.doc::text
+          AND EXISTS(SELECT FROM inv_ledger e JOIN r1_documents h ON h.id=e.doc AND h.kind='handover'
+            AND h.stage='POSTED' AND h.version=e.version AND h.version=(d.data->>'referenceVersion')::int
+            WHERE e.seq=$10 AND e.doc=l.doc AND e.lot=l.id AND e.location=p.id AND e.status=$4
+              AND e.qty>0 AND e.qty=-$8 AND NOT EXISTS(SELECT FROM inv_ledger WHERE lot=l.id AND seq<>e.seq))))
+      FOR UPDATE OF d`, [row.lot,row.doc,row.location,row.status,row.inventory,row.version,row.leg,row.qty,
+        row.actor,row.reversal ?? null,row.intent]);
+    if (!eligible) throw new Error('Invalid inventory source or sealed day');
+    await db.query(`INSERT INTO inv_ledger(lot,location,doc,version,leg,actor,inventory,policy,intent,qty,status,reversal,at_time)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,clock_timestamp())`,
+      [row.lot,row.location,row.doc,row.version,row.leg,row.actor,row.inventory,row.policy,row.intent,row.qty,row.status,row.reversal ?? null]);
+    const [negative] = await db.query('SELECT 1 FROM inv_batches WHERE lot=$1 AND qty<0', [row.lot]);
+    if (negative) throw new Error('Negative inventory segment');
+  }
+
   private static readonly PURCHASE_RECEIPT_WAREHOUSE_TYPES = new Set([
     'FEED', 'MEDICINE', 'PURCHASE_RECV', 'RAW_MATERIAL',
   ]);

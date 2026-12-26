@@ -1,3 +1,4 @@
+import { Operations1798120800000 } from '../database/migrations/r0/1798120800000-Operations';
 import { createHash } from 'node:crypto';
 import { DataSource, EntityManager } from 'typeorm';
 import { Governance1798117200000 } from '../database/migrations/r0/1798117200000-Governance';
@@ -16,7 +17,7 @@ export function setting(input: Settings, key: string, limit = 1024) {
   return value;
 }
 
-export function connection(input: Settings, installer = false) {
+export function connection(input: Settings, installer = false, operations = false) {
   const host = setting(input, 'HOST');
   const database = setting(input, 'DATABASE', 63);
   const port = Number(setting(input, 'PORT'));
@@ -46,7 +47,7 @@ export function connection(input: Settings, installer = false) {
     logging: false,
     entities: [],
     migrationsTableName: 'r0_migrations',
-    migrations: installer ? [Governance1798117200000] : [],
+    migrations: installer ? [Governance1798117200000, ...(operations ? [Operations1798120800000] : [])] : [],
     schema: 'public',
     extra: {
       options: '-c search_path=public,pg_temp',
@@ -101,7 +102,11 @@ export async function limitedRole(db: EntityManager, role: string) {
   check(user?.ok, '运行身份必须独立且受限');
 }
 
-async function verifyAccess(db: EntityManager, role: string) {
+export const stockLogs = ['r1_steps', 'r1_lots', 'inv_ledger', 'r1_runs'];
+export const stockRead = [...stockLogs, 'r1_documents', 'inv_batches'];
+async function verifyAccess(db: EntityManager, role: string, operations: boolean) {
+  const tables = operations ? [...readable, ...stockRead] : readable;
+  const writable = operations ? [...mutable, 'r1_documents'] : mutable;
   await limitedRole(db, role);
   const [access] = await db.query(
     `SELECT
@@ -130,13 +135,49 @@ async function verifyAccess(db: EntityManager, role: string) {
     ) AS ok
     FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
     WHERE c.relnamespace='public'::regnamespace AND c.relname=ANY($2::text[])
-    AND c.relkind=CASE WHEN c.relname='biz_projects' THEN 'v'::"char" ELSE 'r'::"char" END`,
-    [role, readable, [...appendOnly, ...mutable], mutable],
+    AND c.relkind=CASE WHEN c.relname IN ('biz_projects','inv_batches') THEN 'v'::"char" ELSE 'r'::"char" END`,
+    [role, tables, [...appendOnly, ...writable, ...(operations ? stockLogs : [])], writable],
   );
-  check(shape.total === readable.length && shape.ok, '专库对象或列授权不一致');
+  check(shape.total === tables.length && shape.ok, '专库对象或列授权不一致');
 }
 
-async function verifyStructure(db: EntityManager) {
+async function verifyOperations(db: EntityManager, role: string) {
+  const [access] = await db.query(
+    `SELECT has_sequence_privilege($1::name,'public.r1_no','USAGE')
+    AND NOT has_sequence_privilege($1::name,'public.r1_no','SELECT,UPDATE,USAGE WITH GRANT OPTION')
+    AND NOT has_sequence_privilege($1::name,'public.inv_ledger_seq_seq','SELECT,UPDATE,USAGE')
+    AND EXISTS(SELECT FROM pg_constraint WHERE conrelid='inv_ledger'::regclass
+       AND confrelid='r1_steps'::regclass AND contype='f' AND condeferrable AND condeferred AND convalidated
+       AND pg_get_constraintdef(oid)='FOREIGN KEY (doc, version) REFERENCES r1_steps(doc, version) DEFERRABLE INITIALLY DEFERRED')
+    AS ok, pg_get_viewdef('public.inv_batches'::regclass) AS definition`,
+    [role],
+  );
+  check(access.ok, '库存序列或流水版本约束不一致');
+  check(
+    access.definition.replace(/\s+/g, ' ') ===
+      ' SELECT lot, location, status, sum(qty) AS qty FROM inv_ledger GROUP BY lot, location, status HAVING (sum(qty) <> 0);',
+    '库存视图不一致',
+  );
+  const indexes = await db.query(`SELECT pg_get_indexdef(indexrelid) AS definition FROM pg_index
+    WHERE indisvalid AND indisunique AND indisready AND indrelid IN
+    ('inv_ledger'::regclass,'r1_lots'::regclass,'r1_steps'::regclass,'r1_runs'::regclass,'r1_documents'::regclass,'r0_users'::regclass)`);
+  for (const spec of [
+    "r1_office ON public.r0_users USING btree (office) WHERE (office = ANY (ARRAY['CONFIG'::text, 'CONTROL'::text]))",
+    "r1_occupied ON public.r1_documents USING btree (anchor) WHERE ((kind = 'flock'::text) AND (stage = ANY (ARRAY['ACTIVE'::text, 'CLEAN'::text])))",
+    'r1_reverse_once ON public.inv_ledger USING btree (reversal) WHERE (reversal IS NOT NULL)',
+    'inv_ledger_doc_version_leg_key ON public.inv_ledger USING btree (doc, version, leg)',
+    'r1_lots_doc_line_key ON public.r1_lots USING btree (doc, line)',
+    'r1_steps_pkey ON public.r1_steps USING btree (doc, version)',
+    'r1_runs_pkey ON public.r1_runs USING btree (warehouse, day)',
+    "r1_opened ON public.r1_documents USING btree (anchor) WHERE ((kind = 'opening'::text) AND (stage = 'POSTED'::text))",
+    "r1_sealed ON public.r1_documents USING btree (anchor, ((data ->> 'day'::text))) WHERE ((kind = 'close'::text) AND (stage = 'SEALED'::text))",
+  ])
+    check(
+      indexes.some((i: { definition: string }) => i.definition === 'CREATE UNIQUE INDEX ' + spec),
+      '库存唯一索引不一致',
+    );
+}
+async function verifyStructure(db: EntityManager, operations: boolean) {
   const [schema] = await db.query(
     `SELECT
     NOT EXISTS(SELECT FROM pg_namespace WHERE nspname NOT IN ('public','information_schema')
@@ -144,7 +185,15 @@ async function verifyStructure(db: EntityManager) {
     NOT EXISTS(SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace) AND
     NOT EXISTS(SELECT FROM pg_class WHERE relnamespace='public'::regnamespace
       AND relkind NOT IN ('i','I') AND relname <> ALL($1::text[])) AS isolated`,
-    [[...readable, 'r0_code', 'r0_migrations_id_seq', 'r0_events_seq_seq']],
+    [
+      [
+        ...readable,
+        ...(operations ? [...stockRead, 'r1_no', 'inv_ledger_seq_seq'] : []),
+        'r0_code',
+        'r0_migrations_id_seq',
+        'r0_events_seq_seq',
+      ],
+    ],
   );
   check(schema.isolated, '专库存在未登记对象');
   const unique = await db.query(`SELECT pg_get_indexdef(i.indexrelid) AS definition
@@ -177,14 +226,19 @@ export async function verifyGovernance(db: EntityManager, input: Settings, runti
     '运行账户不匹配',
   );
   const history = await db.query('SELECT name, timestamp FROM public.r0_migrations ORDER BY id');
+  const operations =
+    history.length === 2 &&
+    history[1].name === 'Operations1798120800000' &&
+    String(history[1].timestamp) === '1798120800000';
   check(
-    history.length === 1 &&
+    (history.length === 1 || operations) &&
       history[0].name === 'Governance1798117200000' &&
       String(history[0].timestamp) === '1798117200000',
     '专库迁移账本不匹配',
   );
-  await verifyStructure(db);
-  await verifyAccess(db, role);
+  await verifyStructure(db, operations);
+  await verifyAccess(db, role, operations);
+  if (operations) await verifyOperations(db, role);
   const [health] = await db.query(`SELECT
     (SELECT count(*)=2 AND count(DISTINCT person)=2 AND count(DISTINCT office)=2
       FROM public.r0_users WHERE office IN ('CONFIG','CONTROL')) AS offices,
@@ -206,4 +260,5 @@ export async function verifyGovernance(db: EntityManager, input: Settings, runti
       ),
     '系统字典不一致',
   );
+  return operations;
 }

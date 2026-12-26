@@ -182,6 +182,20 @@ export const actions = [
   'bank',
   'attachment',
   'submit',
+  'breed',
+  'record',
+  'confirm',
+  'dispatch',
+  'receive',
+  'sign',
+  'post',
+  'inspect',
+  'release',
+  'reverse',
+  'close',
+  'admissionBusiness',
+  'admissionFinance',
+  'stock',
   'audit',
   'sell',
 ] as const;
@@ -290,6 +304,8 @@ export class Catalog {
     public policyHistory: Item[] = [],
     // One evaluation instant per snapshot. Rebuild it from current data at approval.
     private readonly now = Date.now(),
+    public readonly safeHouses = new Set<string>(),
+    public readonly operations = false,
   ) {
     this.index = new Map(items.map((r) => [r.id, r]));
     ensure(this.index.size === items.length && Number.isFinite(now), '档案标识重复或核验时刻无效');
