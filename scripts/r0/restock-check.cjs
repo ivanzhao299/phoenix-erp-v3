@@ -156,6 +156,12 @@ async function exerciseRestock(ctx, f, { lot, cashier, lead, till, clearing, ena
   assert.deepEqual(await position(), [0, 0, 3, 6, 0]);
   assert.deepEqual((await board(cashier)).batches, []);
   assert.equal((await current(next.id)).stage, 'CLOSED');
+  await enable(false);
+  const history = await board(receiver);
+  assert.equal(history.enabled, false);
+  assert.equal(history.dispatch.length, 0);
+  assert.equal(history.docs.find((d) => d.id === last.id).restock.outstanding, 0);
+  assert.deepEqual(await position(), [0, 0, 3, 6, 0]);
   console.log(
     'R31_TRANSFER=PASS dispatched=6+3 received=3+3+3 cost=72+72+72 transit=0 frozen=6 quarantined=3 double_post=denied',
   );
