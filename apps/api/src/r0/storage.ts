@@ -1,0 +1,209 @@
+import { createHash } from 'node:crypto';
+import { DataSource, EntityManager } from 'typeorm';
+import { Governance1798117200000 } from '../database/migrations/r0/1798117200000-Governance';
+
+export function check(ok: unknown, message: string): asserts ok {
+  if (!ok) throw new Error(message);
+}
+
+export type Settings = Readonly<Record<string, string | undefined>>;
+export function setting(input: Settings, key: string, limit = 1024) {
+  const value = input['R0_' + key];
+  check(
+    value && value.trim() && value === value.trim() && !/\p{Cc}/u.test(value) && value.length <= limit,
+    '无效的专库配置项 ' + key,
+  );
+  return value;
+}
+
+export function connection(input: Settings, installer = false) {
+  const host = setting(input, 'HOST');
+  const database = setting(input, 'DATABASE', 63);
+  const port = Number(setting(input, 'PORT'));
+  const username = setting(input, 'USER', 63);
+  const role = setting(input, 'RUNTIME_ROLE', 63);
+  check(
+    ['127.0.0.1', 'r0-db'].includes(host) &&
+      /^phoenix_r0_[a-z0-9_]+$/.test(database) &&
+      Number.isInteger(port) &&
+      port > 0 &&
+      port < 65536,
+    '仅允许 R0 专库',
+  );
+  check(
+    /^r0_[a-z0-9_]+$/.test(role) && (installer ? username !== role : username === role),
+    '安装与运行身份必须隔离',
+  );
+  return new DataSource({
+    type: 'postgres',
+    host,
+    database,
+    port,
+    username,
+    password: setting(input, 'PASSWORD'),
+    synchronize: false,
+    migrationsRun: false,
+    logging: false,
+    entities: [],
+    migrationsTableName: 'r0_migrations',
+    migrations: installer ? [Governance1798117200000] : [],
+    schema: 'public',
+    extra: {
+      options: '-c search_path=public,pg_temp',
+      statement_timeout: 15000,
+      connectionTimeoutMillis: 4000,
+    },
+  });
+}
+
+export const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+
+export function identity(input: Settings) {
+  const instance = setting(input, 'INSTANCE').toLowerCase();
+  const key = setting(input, 'KEY');
+  check(
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(instance) && /^[0-9a-f]{64}$/.test(key),
+    '专库标识或独立密钥不正确',
+  );
+  return { instance, keyCheck: digest(Buffer.from(key, 'hex')) };
+}
+
+export const dictionary = {
+  SYS_CURRENCY: ['LAK', 'CNY', 'USD', 'THB', 'VND'],
+  UNIT: ['枚', 'kg', '包', '盒', '箱'],
+  INV_STOCK_STATUS: ['AVAILABLE', 'RESERVED', 'QUARANTINE', 'DAMAGED', 'FROZEN'],
+  HOUSE_TYPE: ['LAYER'],
+  MATERIAL_TYPE: ['饲料', '包材', '兽药'],
+  PURPOSE: ['原料', '成品', '待检', '异常保管'],
+  QUALITY: ['需检验', '免检'],
+};
+export const appendOnly = ['r0_events', 'r0_versions', 'r0_people', 'r0_receipts', 'r0_exports', 'r0_files'];
+export const mutable = [
+  'r0_users',
+  'r0_sessions',
+  'r0_records',
+  'r0_requests',
+  'r0_inbox',
+  'r0_outbox',
+  'r0_numbers',
+  'r0_quality',
+];
+export const readable = [...appendOnly, ...mutable, 'r0_migrations', 'r0_installation', 'biz_projects'];
+
+export async function limitedRole(db: EntityManager, role: string) {
+  const [user] = await db.query(
+    `SELECT rolcanlogin AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR
+    rolreplication OR rolbypassrls OR EXISTS(SELECT FROM pg_auth_members WHERE member=r.oid) OR
+    EXISTS(SELECT FROM pg_database WHERE datname=current_database() AND datdba=r.oid)) AS ok
+    FROM pg_roles r WHERE rolname=$1`,
+    [role],
+  );
+  check(user?.ok, '运行身份必须独立且受限');
+}
+
+async function verifyAccess(db: EntityManager, role: string) {
+  await limitedRole(db, role);
+  const [access] = await db.query(
+    `SELECT
+    has_database_privilege($1::name,current_database(),'CONNECT') AND
+    NOT has_database_privilege($1::name,current_database(),'CREATE,TEMP') AND
+    has_schema_privilege($1::name,'public','USAGE') AND NOT has_schema_privilege($1::name,'public','CREATE')
+    AND has_sequence_privilege($1::name,'public.r0_code','USAGE')
+    AND NOT has_sequence_privilege($1::name,'public.r0_code','UPDATE')
+    AND NOT has_sequence_privilege($1::name,'public.r0_migrations_id_seq','SELECT,UPDATE,USAGE')
+    AND NOT has_sequence_privilege($1::name,'public.r0_events_seq_seq','SELECT,UPDATE,USAGE')
+    AS safe`,
+    [role],
+  );
+  check(access.safe, '运行账户具有额外权限或缺少必要权限');
+  // Inspect column grants as well. A table-level check alone misses UPDATE(key_check).
+  const [shape] = await db.query(
+    `SELECT count(DISTINCT c.relname)::int AS total, bool_and(
+    has_table_privilege($1::name,c.oid,'SELECT') AND
+    NOT has_table_privilege($1::name,c.oid,'DELETE,TRUNCATE,TRIGGER,REFERENCES,SELECT WITH GRANT OPTION') AND
+    NOT CASE WHEN current_setting('server_version_num')::int >= 170000
+      THEN has_table_privilege($1::name,c.oid,'MAINTAIN') ELSE false END AND
+    NOT has_column_privilege($1::name,c.oid,a.attnum,'REFERENCES,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION,SELECT WITH GRANT OPTION') AND
+    has_column_privilege($1::name,c.oid,a.attnum,'INSERT') = (c.relname = ANY($3::text[])) AND
+    has_column_privilege($1::name,c.oid,a.attnum,'UPDATE') =
+      (c.relname = ANY($4::text[]) OR (c.relname='r0_installation' AND a.attname='first_company'))
+    ) AS ok
+    FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+    WHERE c.relnamespace='public'::regnamespace AND c.relname=ANY($2::text[])
+    AND c.relkind=CASE WHEN c.relname='biz_projects' THEN 'v'::"char" ELSE 'r'::"char" END`,
+    [role, readable, [...appendOnly, ...mutable], mutable],
+  );
+  check(shape.total === readable.length && shape.ok, '专库对象或列授权不一致');
+}
+
+async function verifyStructure(db: EntityManager) {
+  const [schema] = await db.query(
+    `SELECT
+    NOT EXISTS(SELECT FROM pg_namespace WHERE nspname NOT IN ('public','information_schema')
+      AND nspname !~ '^pg_') AND
+    NOT EXISTS(SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace) AND
+    NOT EXISTS(SELECT FROM pg_class WHERE relnamespace='public'::regnamespace
+      AND relkind NOT IN ('i','I') AND relname <> ALL($1::text[])) AS isolated`,
+    [[...readable, 'r0_code', 'r0_migrations_id_seq', 'r0_events_seq_seq']],
+  );
+  check(schema.isolated, '专库存在未登记对象');
+  const unique = await db.query(`SELECT pg_get_indexdef(i.indexrelid) AS definition
+    FROM pg_index i WHERE i.indisvalid AND i.indisunique AND i.indisready AND
+      i.indrelid IN ('public.r0_users'::regclass,'public.r0_records'::regclass)`);
+  for (const [index, table, columns, field] of [
+    ['r0_invitation', 'r0_users', 'invite_hash', 'invite_hash'],
+    ['r0_key', 'r0_records', 'company, kind, key_name', 'key_name'],
+    ['r0_barcode', 'r0_records', 'company, barcode', 'barcode'],
+  ]) {
+    const expected = `CREATE UNIQUE INDEX ${index} ON public.${table} USING btree (${columns}) WHERE (${field} IS NOT NULL)`;
+    check(
+      unique.some((i: { definition: string }) => i.definition === expected),
+      '专库唯一索引不一致',
+    );
+  }
+}
+
+export async function verifyGovernance(db: EntityManager, input: Settings, runtime = true) {
+  const role = setting(input, 'RUNTIME_ROLE', 63);
+  const { instance, keyCheck } = identity(input);
+  const [marker] = await db.query(
+    `SELECT current_user AS actor, instance, key_check FROM public.r0_installation
+    WHERE singleton AND database_name=current_database() AND database_name=$1`,
+    [setting(input, 'DATABASE')],
+  );
+  check(marker?.instance === instance && marker.key_check === keyCheck, '专库身份不匹配');
+  check(
+    marker.actor === setting(input, 'USER') && (runtime ? marker.actor === role : marker.actor !== role),
+    '运行账户不匹配',
+  );
+  const history = await db.query('SELECT name, timestamp FROM public.r0_migrations ORDER BY id');
+  check(
+    history.length === 1 &&
+      history[0].name === 'Governance1798117200000' &&
+      String(history[0].timestamp) === '1798117200000',
+    '专库迁移账本不匹配',
+  );
+  await verifyStructure(db);
+  await verifyAccess(db, role);
+  const [health] = await db.query(`SELECT
+    (SELECT count(*)=2 AND count(DISTINCT person)=2 AND count(DISTINCT office)=2
+      FROM public.r0_users WHERE office IN ('CONFIG','CONTROL')) AS offices,
+    EXISTS(SELECT FROM public.r0_records WHERE kind='group' AND code='GROUP' AND company='ROOT' AND state='ACTIVE') AS root,
+    EXISTS(SELECT FROM public.r0_events WHERE actor='install' AND verb='first-use' AND target='ROOT' AND outcome='OK') AS logged`);
+  check(health.offices && health.root && health.logged, '专库基础数据不完整');
+  const rows = await db.query(`SELECT code, data FROM public.r0_records WHERE kind='dict' AND company='ROOT'
+    AND data->>'system'='1' AND state='ACTIVE'`);
+  const seeds = Object.entries(dictionary).flatMap(([group, values]) =>
+    values.map((value) => ({ group, value })),
+  );
+  check(
+    rows.length === seeds.length &&
+      seeds.every(({ group, value }) =>
+        rows.some(
+          (r: { code: string; data: Record<string, string> }) =>
+            r.code === group + '.' + value && r.data.group === group && r.data.value === value,
+        ),
+      ),
+    '系统字典不一致',
+  );
+}
