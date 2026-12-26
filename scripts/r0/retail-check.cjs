@@ -59,13 +59,56 @@ async function run(ctx, f) {
   await enable(true);
   await assert.rejects(run(cashier, 'openShift', { float: '100', terminal: 'OTHER' }), /终端/);
   await assert.rejects(run(cashier, 'openShift', { float: '10' }), /备用金/);
+  const application = { qty: 3, sku: f.sku, date: f.day, external: 'SHOP-REQ' };
+  await assert.rejects(run(cashier, 'restock', { ...application, qty: 2 }), /整包/);
+  await assert.rejects(run(cashier, 'restock', { ...application, date: '2026-02-30' }), /日期/);
+  const req = await run(cashier, 'restock', application);
+  await assert.rejects(run(cashier, 'approveRestock', ref(req)), /自然人|独立/);
+  await assert.rejects(run(cashier, 'rejectRestock', ref(req)), /自然人|独立/);
+  await assert.rejects(
+    run(cashier, 'restock', { ...application, external: ' ｓｈｏｐ-Ｒｅｑ ' }, peer),
+    /编号已使用/,
+  );
+  const info = (await read(lead)).docs.find((d) => d.id === req.id).restock;
+  assert.equal(info.pieces, '3');
+  assert.equal(info.date, f.day);
+  assert.ok(info.product && info.supply);
+  const [[product]] = await db.query('UPDATE r0_records SET version=version+1 WHERE id=$1 RETURNING version', [
+    f.sku,
+  ]);
+  await assert.rejects(run(lead, 'approveRestock', ref(req), peer), /资料已变/);
+  await run(lead, 'rejectRestock', ref(req), peer);
+  await assert.rejects(run(cashier, 'restock', application), /编号已使用/);
+  assert.ok(product.version > 1);
+  const applicant = await member('applicant31', 'pos');
+  const revoked = await run(applicant, 'restock', { ...application, external: 'REVOKED' });
+  await db.query("UPDATE r0_records SET state='FROZEN' WHERE id=$1", [applicant.grant]);
+  await assert.rejects(run(lead, 'approveRestock', ref(revoked), peer), /授权|权限|无权|范围/);
+  await run(lead, 'rejectRestock', ref(revoked), peer);
+  const live = await run(cashier, 'restock', { ...application, external: 'LIVE' });
+  await run(lead, 'approveRestock', ref(live), peer);
+  await assert.rejects(run(lead, 'rejectRestock', ref(live)), /单据|状态|版本/);
+  assert.equal((await read(cashier)).docs.find((d) => d.id === live.id).stage, 'APPROVED');
+  console.log('R31_RESTOCK_REVIEW=PASS duplicate=denied revoked=denied stale=denied independent=approved');
   if (process.argv.includes('--retail-browser')) {
     await require('./trial-browser.cjs').browserTrial(
       ctx,
       f,
       '门店收银',
       'pos,attachment',
-      async ({ button, page, submit, id }) => {
+      async ({ button, page, submit, id, signIn }) => {
+        await button('申请补货').click();
+        await page.locator('select[name=sku]').selectOption(f.sku);
+        await page.getByLabel('数量（枚）').fill('3');
+        await page.getByLabel('期望日期').fill(f.day);
+        await page.getByLabel('外部凭据号').fill('SHOP-BROWSER');
+        await submit('申请补货');
+        const supervisor = await signIn('supervisor31', 'shopLead,attachment');
+        const row = supervisor.page.locator('article').filter({ hasText: 'shop-browser' });
+        await row.getByText('每包 3 枚', { exact: false }).waitFor();
+        await row.getByRole('button', { name: '核准补货' }).click();
+        await supervisor.submit('核准补货');
+        await row.getByText('已核准', { exact: true }).waitFor();
         await button('开班').click();
         await page.getByLabel('实收备用金').fill('100');
         await submit('开班');
@@ -283,21 +326,22 @@ async function run(ctx, f) {
 }
 const { check } = require('./valuation-check.cjs');
 module.exports = { run };
-if (require.main === module) withDatabase(
-  (ctx) => exercise(ctx, (f) => check(ctx, f, (data) => run(ctx, data))),
-  true,
-  false,
-  false,
-  true,
-).catch((e) => {
-  console.error(
-    'R31_FAIL',
-    e.code || e.name,
-    e.message?.slice(0, 134),
-    e.stack
-      ?.split('\n')
-      .filter((s) => s.includes('/r0/'))
-      .slice(0, 5),
-  );
-  process.exitCode = 1;
-});
+if (require.main === module)
+  withDatabase(
+    (ctx) => exercise(ctx, (f) => check(ctx, f, (data) => run(ctx, data))),
+    true,
+    false,
+    false,
+    true,
+  ).catch((e) => {
+    console.error(
+      'R31_FAIL',
+      e.code || e.name,
+      e.message?.slice(0, 134),
+      e.stack
+        ?.split('\n')
+        .filter((s) => s.includes('/r0/'))
+        .slice(0, 5),
+    );
+    process.exitCode = 1;
+  });

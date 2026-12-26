@@ -3,6 +3,7 @@ import { Choice, money, TrialPanel, type Source, type TrialProps } from './trial
 
 type Ticket = Source & {
   recount: boolean;
+  restock?: { product: string; pieces: string; supply: string; date: string; external: string };
   qty?: number;
   amount?: string;
   own: boolean;
@@ -284,6 +285,13 @@ export function RetailDesk(props: TrialProps) {
                     </strong>
                     <span className="tag">{d.paid ? '已退款' : names[d.stage]}</span>
                   </header>
+                  {d.restock && (
+                    <p>
+                      {d.restock.product} · 每包 {d.restock.pieces} 枚 · 补货仓 {d.restock.supply}
+                      <br />
+                      期望到货 {d.restock.date} · 申请编号 {d.restock.external}
+                    </p>
+                  )}
                   {d.qty && (
                     <p>
                       数量 {d.qty} 枚　{d.amount && '金额 ' + money(d.amount, digits)}　

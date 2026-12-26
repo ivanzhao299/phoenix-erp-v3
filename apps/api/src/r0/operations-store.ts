@@ -217,7 +217,7 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
   if (r.trade?.module === '31') {
     const shop = c.index.get(r.trade.shop);
     if (!shop || shop.kind !== 'shop' || shop.company !== d.company || shop.data.warehouse !== w.id ||
-        ![shop.id, r.trade.shelf, r.sku, r.location].every(read)) return false;
+        ![shop.id, r.trade.shelf, r.sku, r.location, r.trade.supply, r.trade.pack].every(read)) return false;
     return (['pos', 'shopLead'] as const).some(k => c.can(actor, k, w) && c.can(actor, k, shop));
   }
   if (d.kind.startsWith('t.')) {

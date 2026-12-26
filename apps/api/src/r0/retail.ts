@@ -49,6 +49,16 @@ export async function retailBoard(x: Operations) {
     clearing,
     docs: docs.map((d) => ({
       own: d.author === x.a.id,
+      restock:
+        d.kind === 't.restock'
+          ? {
+              product: meta(d).product,
+              pieces: meta(d).pieces,
+              supply: meta(d).sourceName,
+              date: meta(d).date,
+              external: meta(d).external,
+            }
+          : undefined,
       recount: meta(d).recount === '1',
       remaining: d.kind === 't.retail' ? n(d) - total(t.by('retailBack', d.id)) : undefined,
       pending: d.kind === 't.retail' && t.by('shopReturn', d.id).some((r) => r.stage === 'PENDING'),
@@ -141,14 +151,36 @@ export async function retail(ops: Operations) {
   t.right(role);
   x.right(shop, role);
   const loc = t.location(s.location, role, '成品');
-  if (task === 'restock') {
-    const sku = t.item(b.sku, 'sku'),
-      pack = t.item(sku.data.pack, 'pack');
+  // A reviewer must see the exact product, pack and source selected by the applicant.
+  function requestTerms(skuId: unknown, actor = a) {
+    const sku = t.item(skuId, 'sku', 'read', actor);
+    const pack = t.item(sku.data.pack, 'pack', 'read', actor);
+    const supply = t.item(s.supply, 'warehouse', 'read', actor);
     ensure(
-      sku.data.use === '包装成品' && t.by('restock').every((d) => meta(d).external !== b.external),
-      '只允许未申请的整包成品',
+      sku.data.use === '包装成品' && supply.id !== w.id && supply.data.purpose === '成品',
+      '仅允许从独立成品仓补货整包成品',
     );
-    const qty = packs(b.qty, pack.data.pieces);
+    return {
+      supply: supply.id,
+      sourceName: supply.data.name,
+      product: sku.data.name,
+      pieces: pack.data.pieces,
+      pack: pack.id,
+      skuVersion: String(sku.version),
+      packVersion: String(pack.version),
+      shopVersion: String(shop.version),
+      supplyVersion: String(supply.version),
+    };
+  }
+  if (task === 'restock') {
+    const sku = t.item(b.sku, 'sku');
+    const terms = requestTerms(sku.id);
+    const external = normalize(field(b.external, '申请编号'));
+    ensure(
+      !t.docs.some((d) => d.kind === 't.restock' && normalize(meta(d).external) === external),
+      '申请编号已使用',
+    );
+    const qty = packs(b.qty, terms.pieces);
     const date = field(b.date, '期望到货日');
     ensure(
       /^20\d\d-\d\d-\d\d$/.test(date) &&
@@ -160,17 +192,27 @@ export async function retail(ops: Operations) {
     return t.create(
       'restock',
       'PENDING',
-      { ...base, date, external: field(b.external, '申请编号'), supply: s.supply, pieces: pack.data.pieces },
+      { ...base, date, external, ...terms },
       { sku: sku.id, location: loc.id, qty, proof },
     );
   }
   if (task === 'approveRestock' || task === 'rejectRestock') {
-    const d = t.current('restock', 'PENDING');
+    const d = t.visibleCurrent('restock', 'PENDING');
     own(t, d, shop);
     if (task === 'rejectRestock') return t.reject(d, proof);
     t.independent(d, 'pos');
     x.right(shop, 'pos', x.user(d.author));
-    t.item(d.data.sku, 'sku');
+    t.location(loc.id, 'pos', '成品', x.user(d.author));
+    const terms = requestTerms(d.data.sku);
+    requestTerms(d.data.sku, x.user(d.author));
+    ensure(
+      meta(d).date >= t.day &&
+        d.data.location === loc.id &&
+        meta(d).terminal === s.terminal &&
+        Object.entries(terms).every(([k, value]) => meta(d)[k] === value),
+      '到货日已过或补货资料已变，请驳回重提',
+    );
+    packs(n(d), terms.pieces);
     return x.change(d, 'APPROVED', { reviewer: a.id, signProof: proof });
   }
   const current = t
