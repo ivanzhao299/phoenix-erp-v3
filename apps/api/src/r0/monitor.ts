@@ -111,7 +111,7 @@ const observe = async (db: Db, s: Item, now: number) => {
      ORDER BY changed_at,id`,
     [s.id],
   );
-  const byId = new Map(closed.map(row => [row.alarm, row]));
+  const byId = new Map(closed.map((row) => [row.alarm, row]));
   for (const alarm of view.alarms) {
     let previous = byId.get(alarm.id);
     while (previous && previous.recovered !== alarm.recovered) {
@@ -121,6 +121,7 @@ const observe = async (db: Db, s: Item, now: number) => {
   }
   return {
     ...view,
+    sampleTimes: rows.filter((r) => r.quality === 'VALID').map((r) => +r.sample),
     invalid: rows.filter((r) => r.quality !== 'VALID').map((r) => ({ at: r.sample, quality: r.quality })),
     count: rows.filter((r) => r.quality === 'VALID').length,
   };
@@ -160,11 +161,38 @@ export async function monitorBoard(x: Operations, on: boolean) {
   const { a, c, b, db } = x,
     company = uuid(b.company);
   const cards = [];
+  const cutoff = on
+    ? +x.now
+    : +(
+        await db.query(
+          `SELECT max(happened) AS stopped FROM r0_events WHERE actor='install' AND
+      ((verb='trial-disable' AND target IN ('36','all')) OR verb='trial-fence') AND outcome='OK'`,
+        )
+      )[0].stopped;
+  ensure(cutoff > 0 && cutoff <= +x.now, '监测停用时间无法核实', 403);
   for (const s of c.items.filter((p) => p.kind === 'sensor' && p.company === company)) {
+    const canCollect = on && c.active(s) && allowed(c, a, s, 'telemetry');
+    const [lease] = canCollect
+      ? await db.query(
+          `SELECT d.id,d.version,d.stage,d.code,d.kind FROM r1_documents d
+       JOIN r3_lease l ON l.id=d.id WHERE l.binding=$1 AND l.owner_id=$2 AND l.until_at>clock_timestamp()
+       AND d.stage='OPEN' AND l.id=(SELECT id FROM r3_lease WHERE binding=$1 ORDER BY issued DESC,id DESC LIMIT 1)
+       AND l.issued > coalesce((SELECT max(happened) FROM r0_events WHERE actor='install'
+         AND verb IN ('trial-enable','trial-disable') AND target IN ('36','all')), '-infinity'::timestamptz)`,
+          [s.id, a.id],
+        )
+      : [];
+    const permissions = {
+      canCollect,
+      lease,
+      canHandle: on && allowed(c, a, s, 'monitor'),
+      canClose: on && allowed(c, a, s, 'alarmReview'),
+    };
     if (!(['monitor', 'alarmReview'] as const).some((r) => allowed(c, a, s, r))) {
-      if (allowed(c, a, s, 'telemetry'))
+      if (canCollect)
         cards.push({
           id: s.id,
+          ...permissions,
           house: s.data.house,
           state: '仅采集',
           muted: false,
@@ -176,15 +204,27 @@ export async function monitorBoard(x: Operations, on: boolean) {
         });
       continue;
     }
-    const view = await observe(db, s, +x.now);
+    const { sampleTimes, ...view } = await observe(db, s, cutoff);
+    if (!on && !view.count && !view.invalid.length) continue;
     const hourly = await db.query(
       'SELECT hour,binding_version,samples,minimum,maximum,average FROM r3_hourly WHERE binding=$1 ORDER BY hour DESC LIMIT 168',
       [s.id],
     );
     // Complete UTC hours without a valid event must remain visible. Exclude future slots.
     const begin = Date.parse(s.data.since),
-      finish = Math.min(+x.now, Date.parse(s.data.untilAt)),
+      finish = Math.min(cutoff, Date.parse(s.data.untilAt)),
       step = Number(s.data.period) * 60000;
+    // Attribute each valid reading to one interval anchored at the binding start.
+    // A late or duplicate event may change the raw statistics, never the number of covered slots.
+    const occupied = new Map<number, Set<number>>();
+    for (const time of sampleTimes) {
+      if (time < begin || time >= finish) continue;
+      const slot = Math.floor((time - begin) / step);
+      const hour = Math.floor((begin + slot * step) / 3600000) * 3600000;
+      const seen = occupied.get(hour) ?? new Set<number>();
+      seen.add(slot);
+      occupied.set(hour, seen);
+    }
     const timeline = [];
     for (
       let start = Math.floor((finish - 1) / 3600000) * 3600000;
@@ -195,7 +235,8 @@ export async function monitorBoard(x: Operations, on: boolean) {
       const expected =
         Math.ceil((Math.min(finish, start + 3600000) - begin) / step) -
         Math.max(0, Math.ceil((start - begin) / step));
-      const samples = r?.samples ?? 0;
+      const samples = r?.samples ?? 0,
+        covered = occupied.get(start)?.size ?? 0;
       timeline.push({
         hour: new Date(start),
         minimum: null,
@@ -203,7 +244,9 @@ export async function monitorBoard(x: Operations, on: boolean) {
         average: null,
         ...r,
         samples,
-        missing: Math.max(0, expected - samples),
+        expected,
+        covered,
+        missing: Math.max(0, expected - covered),
       });
     }
     const alarms = view.alarms.map((r) => {
@@ -227,10 +270,13 @@ export async function monitorBoard(x: Operations, on: boolean) {
       house: s.data.house,
       ...view,
       alarms,
-      muted: Date.parse(s.data.mute) > +x.now,
+      ...permissions,
+      history: !on,
+      muted: Date.parse(s.data.mute) > cutoff,
       hourly: timeline,
     });
   }
+  ensure(on || cards.length, '未启用或没有获授权的历史读数', 403);
   return { cards, enabled: on };
 }
 export async function monitor(x: Operations) {
@@ -269,6 +315,12 @@ export async function monitor(x: Operations) {
         '采集租约已失效',
       );
     await active();
+    const source = b.source as Record<string, unknown> | undefined;
+    ensure(
+      source && ['vendor', 'device', 'channel'].every((k) => source[k] === sensor.data[k]),
+      '采集来源必须与设备及通道一致',
+      403,
+    );
     const rows = b.samples;
     ensure(Array.isArray(rows) && rows.length > 0 && rows.length <= 288, '每批限 1 至 288 条样本', 400);
     const key = stream(sensor);

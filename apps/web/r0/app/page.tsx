@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
+import { MonitorDesk } from './environment';
 import { CommerceDesk } from './commerce';
 import { salesOrders } from './sales-orders';
 import { settlements, recalls } from './settlements';
@@ -375,6 +376,8 @@ export default function Home() {
           </button>
         </div>
         {nav('工作台', common)}
+        {!admin && s.trials?.includes('36') && scoped.some(r=>r.kind==='house' && ['monitor','alarmReview','telemetry'].some(k=>r.rights.includes(k))) && nav('场站环境', ['environment'])}
+
         {!admin &&
           s.operations &&
           s.items.some((r) => ['house', 'warehouse'].includes(r.kind)) &&
@@ -515,6 +518,7 @@ export default function Home() {
               </button>
             )}
           </header>
+          {!admin && s.trials?.includes('36') && tab === 'environment' && <MonitorDesk key={s.me.id + org} snap={s} company={org} report={report} />}
           {!admin && s.trading && tab === 'purchases' && (
             <CommerceDesk
               key={s.me.id + org}
