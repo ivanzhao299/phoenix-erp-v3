@@ -93,19 +93,6 @@ async function exercise({ runtime, args, appDb }) {
     step = 'first login';
     const config = await sign(a, one);
     assert.equal(await a.getByText('经营作业').count(), 0);
-    const company = {
-      kind: 'company',
-      data: {
-        name: '入口验证',
-        region: 'LA',
-        registration: 'browser',
-        timezone: 'Asia/Vientiane',
-        cutoff: '21:00',
-        digits: '0',
-        language: '中文',
-        currency: 'LAK',
-      },
-    };
     step = 'offline and reconnect';
     const refresh = a.getByRole('button', { name: '刷新', exact: true });
     await context.setOffline(true);
@@ -116,40 +103,64 @@ async function exercise({ runtime, args, appDb }) {
     await a.waitForFunction(() => navigator.onLine);
     await refresh.click();
     await a.getByText('已刷新', { exact: true }).waitFor();
-    const body = { key: randomUUID(), reason: 'entry', entries: [company] };
+    step = 'editor';
+    const button = (tab, name) => tab.getByRole('button', { name, exact: true });
+    await button(a, '进入办理').click();
+    await button(a, '新建申请').click();
+    const form = a.locator('form.panel');
+    for (const [name, value] of Object.entries({
+      名称: '入口验证',
+      时区: 'Asia/Vientiane',
+      国家或地区: 'LA',
+      登记标识: 'browser',
+      生产切日: '21:00',
+      金额小数位: '0',
+      申请理由: 'entry',
+    })) {
+      step = 'fill ' + name;
+      await form.getByLabel(name + ' *', { exact: true }).fill(value);
+    }
+    await form.getByLabel('本币').selectOption('LAK');
+    await form.getByLabel('默认语言').selectOption('中文');
+    step = 'preflight';
+    await button(a, '预检').click();
+    await form.getByText(/预检通过/).waitFor();
+    step = 'draft';
+    await button(a, '存草稿').click();
+    await a.getByText('已保存草稿').waitFor();
+    await a.reload();
+    await button(a, '展开导航').click();
+    await a
+      .locator('nav')
+      .getByRole('button', { name: /申请与复核/ })
+      .click();
+    await a.locator('details.task summary').filter({ hasText: '入口验证' }).click();
+    await button(a, '修改重提').click();
+    assert.equal(await form.getByLabel('登记标识').inputValue(), 'browser');
+    await form.getByLabel('申请理由').fill('entry-recovered');
     step = 'submit';
     // Drop the response only after the API has committed. Recover from the other node.
     const endpoint = base + '/api/r0/command';
+    let body;
     let committed = false;
     await a.route(
       endpoint,
       async (route) => {
+        body = route.request().postDataJSON();
         const response = await route.fetch();
         committed = response.status() === 200;
         await route.abort('connectionfailed');
       },
       { times: 1 },
     );
-    const lost = await a.evaluate(
-      async ({ sid, body }) => {
-        try {
-          await fetch('/api/r0/command', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-r0-client': '1', 'x-r0-session': sid },
-            body: JSON.stringify({ action: 'submit', ...body }),
-          });
-          return false;
-        } catch {
-          return true;
-        }
-      },
-      { sid: config.sid, body },
-    );
-    assert.ok(lost && committed);
+    const failed = a.waitForEvent('requestfailed', (r) => r.url() === endpoint);
+    await button(a, '提交复核').click();
+    await failed;
+    assert.ok(committed && body?.action === 'submit' && body?.draftId);
     const { id } = await call(other, 'submit', body, config);
     const recovered = await call(base, 'view', {}, config);
     assert.deepEqual(
-      recovered.requests.map((r) => r.id),
+      recovered.requests.filter((r) => r.stage === 'PENDING').map((r) => r.id),
       [id],
     );
     assert.equal((await appDb.query('SELECT uid FROM r0_receipts WHERE idem=$1', [body.key])).length, 1);
@@ -186,7 +197,14 @@ async function exercise({ runtime, args, appDb }) {
       2,
     );
     step = 'approve';
-    assert.equal((await call(other, 'approve', { id, reason: 'verified' }, control)).stage, 'APPROVED');
+    await b.locator('details.task summary').filter({ hasText: '入口验证' }).click();
+    b.once('dialog', (dialog) => dialog.accept('verified'));
+    await button(b, '批准生效').click();
+    await b.getByText('操作已完成').waitFor();
+    assert.equal(
+      (await call(other, 'view', {}, control)).requests.find((r) => r.id === id).stage,
+      'APPROVED',
+    );
     assert.equal((await before()).versions, '1');
     await b.reload();
     await b.getByRole('heading', { name: '工作概览' }).waitFor();
@@ -194,7 +212,7 @@ async function exercise({ runtime, args, appDb }) {
     await b.getByRole('heading', { name: '登录工作台' }).waitFor();
     await call(other, 'view', {}, control, 401);
     console.log(
-      'PASS PG18 + two Nest nodes + Chromium, same-origin, offline, lost response retry, dual approval, switch, previous session and stale tab 401, no stray writes, logout',
+      'PASS PG18 + two Nest nodes + Chromium, same-origin, offline, UI draft recovery, lost response retry, dual approval, switch, previous session and stale tab 401, no stray writes, logout',
     );
   } finally {
     await browser?.close();
