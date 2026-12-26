@@ -9,7 +9,7 @@ const { trade } = require('../../apps/api/dist/r0/trading');
 const { reconcile } = require('../../apps/api/dist/r0/reconciliation');
 const { Business, statement } = require('../../apps/api/dist/r0/trade-store');
 
-async function periodCheck({ db, member, warehouse, day, ref, upload, proof, seed, location }) {
+async function periodCheck({ mixed, db, member, warehouse, day, ref, upload, proof, seed, location }) {
   const roles = 'settle,treasury,close,reverse,attachment';
   const author = await member('month-origin', roles);
   const reviewer = await member('month-reviewer', roles);
@@ -40,7 +40,7 @@ async function periodCheck({ db, member, warehouse, day, ref, upload, proof, see
       x.now = when;
       return op === 'trade' ? trade(x) : daily(x);
     };
-    const preview = { period, cash: '0', file };
+    const preview = { period, cash: mixed ? '80' : '0', file };
     await assert.rejects(run(author, 'month', preview), /日结/);
     await scheduled(tx, cat, next);
     const [{ first }] = await tx.query(
@@ -61,12 +61,29 @@ async function periodCheck({ db, member, warehouse, day, ref, upload, proof, see
     firstCash.debt = id();
     await assert.rejects(reconcile(t, rows, end, original), /债项/);
     firstCash.debt = debt;
+    if (mixed) {
+      // Select the deliberately equal supplier invoices regardless of journal order.
+      const bills = t.facts.filter(r => r.debit === 'EXPENSE');
+      const receipt = bills.find(r => bills.some(s => s.doc !== r.doc && s.amount === r.amount));
+      assert.ok(receipt);
+      const other = t.facts.find(r => r.debit === 'EXPENSE' && r.doc !== receipt.doc && r.amount === receipt.amount);
+      assert.ok(other);
+      [receipt.debt,other.debt] = [other.debt,receipt.debt];
+      await assert.rejects(reconcile(t, rows, end, original), /费用分录/);
+      [receipt.debt,other.debt] = [other.debt,receipt.debt];
+      const payment = t.facts.find(r=>r.debit==='AP' && r.credit==='CASH');
+      const account = payment.account;
+      payment.account = id();
+      await assert.rejects(reconcile(t, rows, end, original), /费用分录/);
+      payment.account = account;
+    }
     const request = await run(author, 'month', preview);
     assert.equal(operationVisible(cat, limited, request, x.docs), false);
     assert.equal(operationVisible(cat, reviewer, request, x.docs), true);
     await assert.rejects(run(limited, 'sealMonth', ref(request)), /完整范围/);
     assert.equal(request.data.summary.inventory, '1200');
-    assert.equal(request.data.summary.AP, '1200');
+    assert.equal(request.data.summary.AP, mixed ? '3700' : '1200');
+    if(mixed) assert.equal(request.data.summary.EXPENSE,'4500');
     await assert.rejects(run(author, 'month', preview), /待复核/);
     await assert.rejects(run(author, 'sealMonth', ref(request)), /不同自然人/);
     const sealed = await run(reviewer, 'sealMonth', ref(request));

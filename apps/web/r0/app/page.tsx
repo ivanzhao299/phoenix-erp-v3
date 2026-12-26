@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
+import { ExpenseDesk } from './expenses';
 import { CommerceDesk } from './commerce';
 import { salesOrders } from './sales-orders';
 import { settlements, recalls } from './settlements';
@@ -375,6 +376,8 @@ export default function Home() {
           </button>
         </div>
         {nav('工作台', common)}
+        {!admin && s.trials?.includes('32') && scoped.some(r=>r.kind==='warehouse' && ['claim','claimReview','expense','expenseReview','pay'].some(k=>r.rights.includes(k))) && nav('费用管理', ['expenses'])}
+
         {!admin &&
           s.operations &&
           s.items.some((r) => ['house', 'warehouse'].includes(r.kind)) &&
@@ -515,6 +518,7 @@ export default function Home() {
               </button>
             )}
           </header>
+          {!admin && s.trials?.includes('32') && tab === 'expenses' && <ExpenseDesk key={s.me.id + org} snap={s} company={org} report={report} />}
           {!admin && s.trading && tab === 'purchases' && (
             <CommerceDesk
               key={s.me.id + org}

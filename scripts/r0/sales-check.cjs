@@ -5,7 +5,9 @@ const { withDatabase } = require('./access-check.cjs');
 const { exercise } = require('./operations-check.cjs');
 const { check } = require('./valuation-check.cjs');
 const { Business } = require('../../apps/api/dist/r0/trade-store');
+const mixed = process.argv.includes('--expenses');
 async function sales({
+  context, company, station, call,
   db,
   act,
   read,
@@ -241,7 +243,10 @@ async function sales({
     assert.equal(done.stage, 'APPROVED');
     const end = await totals();
     assert.deepEqual([end.AR, end.DUE_OUT, end.CASH, end.COGS, end.STOCK], ['0', '0', '0', '0', '1200']);
+    if (mixed) await require('./expense-check.cjs').run(context,
+      { member,seed,ref,peer,op,proof,call,warehouse,company,station,upload,mixed });
     await require('./period-check.cjs').periodCheck({
+      mixed,
       db,
       member,
       warehouse,
@@ -343,7 +348,8 @@ async function sales({
     'D3_SALES=PASS reserve_winners=1 shipped=6 signed=3 rejected=3 AR=600 COGS=72 transit=0 retry=1 rollback=1',
   );
 }
-withDatabase((ctx) => exercise(ctx, (f) => check(ctx, f, sales)), true).catch((e) => {
+withDatabase((ctx) => exercise(ctx, (f) => check(ctx, f, data => sales({ ...f, ...data, context:ctx }))),
+  true, false, false, mixed).catch((e) => {
   console.error(
     e.message?.slice(0, 240),
     e.stack

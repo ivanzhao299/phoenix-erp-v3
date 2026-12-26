@@ -1,3 +1,4 @@
+import { paidExpense, checkExpenses } from './expense-ledger';
 import { ensure, field, hash, normalize } from './core';
 import { Doc, Operations, operationVisible, plus } from './operations-store';
 import { Business, meta } from './trade-store';
@@ -10,14 +11,56 @@ export async function expenseBoard(x: Operations) {
   const w = x.item(x.b.warehouse, 'warehouse');
   x.right(w, 'read');
   const enabled = await trialEnabled(x.db, '32');
-  const docs = x.docs.filter(d => d.anchor === w.id && d.company === w.company && d.data.trade?.module === '32' &&
-    operationVisible(x.c, x.a, d, x.docs));
+  const docs = x.docs.filter(
+    (d) =>
+      d.anchor === w.id &&
+      d.company === w.company &&
+      d.data.trade?.module === '32' &&
+      operationVisible(x.c, x.a, d, x.docs),
+  );
   ensure(enabled || docs.length, '费用分包未启用', 403);
-  return { enabled, docs: docs.map(d => {
-    const v = meta(d);
-    return { id: d.id, code: d.code, version: d.version, stage: d.stage, kind: d.kind, project: v.project,
-      amount: v.amount, type: v.type, day: d.data.day };
-  }) };
+  const t = await new Business(x, w).init();
+  return {
+    enabled,
+    digits: t.digits,
+    currency: t.currency,
+    day: t.day,
+    docs: docs.map((d) => {
+      const v = meta(d);
+      const spend = d.kind === 't.spend' && d.stage === 'POSTED';
+      const canceled = spend && t.by('cancelSpend', d.id).length > 0;
+      const pending = t.by('expenseUndo', d.id).some((r) => r.stage === 'PENDING');
+      const undone = canceled || (d.kind === 't.disburse' && t.by('recoverSpend', d.id).length > 0);
+      const project = x.c.index.get(v.project),
+        account = x.c.index.get(v.account);
+      const canView =
+        x.c.can(x.a, 'attachment', w) &&
+        (!project || x.c.can(x.a, 'attachment', project)) &&
+        (!account || x.c.can(x.a, 'attachment', account));
+      return {
+        own: d.author === x.a.id,
+        undone,
+        pending,
+        file: canView ? d.data.file : undefined,
+        open: spend ? String(canceled ? 0n : value(d) - paidExpense(t, d)) : undefined,
+        account: v.account,
+        party: v.party,
+        category: v.category,
+        alias: v.alias,
+        issuer: v.issuer,
+        voucher: v.voucher,
+        id: d.id,
+        code: d.code,
+        version: d.version,
+        stage: d.stage,
+        kind: d.kind,
+        project: v.project,
+        amount: v.amount,
+        type: v.type,
+        day: d.data.day,
+      };
+    }),
+  };
 }
 function date(raw: unknown) {
   const v = field(raw, '业务日期');
@@ -41,7 +84,7 @@ export async function expense(ops: Operations) {
     const file = await x.file(t.w);
     const [f] = await x.db.query('SELECT content FROM r0_files WHERE id=$1', [file]);
     const digest = hash(f.content);
-    ensure(!t.by('spend').some(o => meta(o).digest === digest), '请勿复用费用票据');
+    ensure(!t.by('spend').some((o) => meta(o).digest === digest), '请勿复用费用票据');
     ensure(
       !t
         .by('beneficiary')
@@ -50,11 +93,17 @@ export async function expense(ops: Operations) {
     );
     return t.create('beneficiary', 'PENDING', { module, alias, digest }, { proof, file });
   }
+  if (task === 'rejectProfile') {
+    t.right('claimReview');
+    return t.reject(t.visibleCurrent('beneficiary', 'PENDING'), proof);
+  }
   if (task === 'verifyProfile') {
     const d = t.current('beneficiary', 'PENDING');
     t.right('claimReview');
     t.independent(d, 'claim');
-    for (const old of t.by('beneficiary').filter((o) => o.anchor === d.anchor && o.author === d.author && o.stage === 'ACTIVE')) {
+    for (const old of t
+      .by('beneficiary')
+      .filter((o) => o.anchor === d.anchor && o.author === d.author && o.stage === 'ACTIVE')) {
       ensure(
         !t
           .by('spend')
@@ -62,7 +111,8 @@ export async function expense(ops: Operations) {
             (o) =>
               meta(o).profile === old.id &&
               o.stage === 'POSTED' &&
-              t.by('disburse', o.id).reduce((s, r) => s + value(r), 0n) < value(o),
+              !t.by('cancelSpend', o.id).length &&
+              paidExpense(t, o) < value(o),
           ),
         '尚有未结报销',
       );
@@ -103,7 +153,7 @@ export async function expense(ops: Operations) {
       '收款档案未核准',
     );
     const source = field(b.source, '来源');
-    ensure(!t.by('beneficiary').some(o => meta(o).digest === digest), '请勿复用收款证明');
+    ensure(!t.by('beneficiary').some((o) => meta(o).digest === digest), '请勿复用收款证明');
     ensure(
       !t.docs.some(
         (o) =>
@@ -112,8 +162,12 @@ export async function expense(ops: Operations) {
       ),
       '已有库存成本来源，禁止重复列支',
     );
-    ensure(!t.by('spend').some(d => meta(d).digest === digest &&
-      (meta(d).issuer !== issuer || meta(d).voucher !== voucher)), '同一附件不能登记为另一张票据');
+    ensure(
+      !t
+        .by('spend')
+        .some((d) => meta(d).digest === digest && (meta(d).issuer !== issuer || meta(d).voucher !== voucher)),
+      '同一附件不能登记为另一张票据',
+    );
     const prior = t.by('spend').filter((d) => meta(d).issuer === issuer && meta(d).voucher === voucher);
     ensure(
       prior.every(
@@ -155,6 +209,83 @@ export async function expense(ops: Operations) {
       { proof, file },
     );
   }
+  if (['undoPayment', 'undoExpense', 'confirmUndo', 'rejectUndo'].includes(task)) {
+    const request = ['confirmUndo', 'rejectUndo'].includes(task) ? t.current('expenseUndo', 'PENDING') : null;
+    const money = request ? meta(request).undo === 'disburse' : task === 'undoPayment';
+    const original = request
+      ? x.get(request.data.ref, money ? 't.disburse' : 't.spend', ['POSTED'], request.data.referenceVersion)
+      : t.current(money ? 'disburse' : 'spend', 'POSTED');
+    const v = meta(original);
+    const debt = money
+      ? x.get(original.data.ref, 't.spend', ['POSTED'], original.data.referenceVersion)
+      : original;
+    ensure(original.anchor === t.w.id && debt.anchor === t.w.id && v.module === module, '费用归属错误');
+    const who = request && task !== 'rejectUndo' ? [a, x.user(request.author)] : [a];
+    for (const actor of who) {
+      t.right('reverse', actor);
+      t.item(v.project, 'project', 'reverse', actor);
+      t.right('pay', actor);
+      t.right('treasury', actor);
+      ensure(
+        operationVisible(x.c, actor, original, x.docs) && operationVisible(x.c, actor, debt, x.docs),
+        '原费用超出当前授权',
+        403,
+      );
+    }
+    if (request && task === 'rejectUndo') return t.reject(request, proof);
+    if (request) x.independent(a.id, request.author);
+    ensure(!t.by('cancelSpend', debt.id).length && !t.by('recoverSpend', original.id).length, '已冲销');
+    ensure(money || paidExpense(t, debt) === 0n, '请先逐笔退回已付金额');
+    checkExpenses(
+      t,
+      t.docs.filter((r) => r.stage === 'POSTED'),
+      t.day,
+    );
+    const account = money ? accountOf(t, v.account, v.av) : undefined;
+    if (!request) {
+      ensure(!t.by('expenseUndo', original.id).some((o) => o.stage === 'PENDING'), '已有待审冲销');
+      return t.create(
+        'expenseUndo',
+        'PENDING',
+        {
+          module,
+          type: v.type,
+          project: v.project,
+          party: v.party,
+          amount: v.amount,
+          undo: money ? 'disburse' : 'spend',
+          ...(account ? { account: account.id, av: v.av } : {}),
+        },
+        { ref: original.id, referenceVersion: original.version, proof },
+      );
+    }
+    t.item(v.project, 'project', 'attachment');
+    const undo = await t.create(
+      money ? 'recoverSpend' : 'cancelSpend',
+      'POSTED',
+      {
+        ...meta(request),
+        request: request.id,
+        ...(account ? { external: bankRef(t) } : {}),
+      },
+      { ref: original.id, referenceVersion: original.version, proof, file: await x.file(account || t.w) },
+    );
+    await t.post(undo, money ? 'CASH' : 'AP', money ? 'AP' : 'EXPENSE', value(original), {
+      account: account?.id,
+      debt: debt.id,
+      party: v.party || undefined,
+    });
+    await x.change(request, 'APPROVED', { reviewer: a.id, signProof: proof });
+    return undo;
+  }
+  if (task === 'voidDraft') {
+    const d = t.visibleCurrent('spend', 'DRAFT');
+    const claim = meta(d).type === 'claim';
+    const role = d.author === a.id ? (claim ? 'claim' : 'expense') : claim ? 'claimReview' : 'expenseReview';
+    t.right(role);
+    t.item(meta(d).project, 'project', role);
+    return d.author === a.id ? x.change(d, 'VOID', { reason: proof }) : t.reject(d, proof);
+  }
   if (['submitSpend', 'reviewSpend', 'rejectSpend', 'disburse'].includes(task)) {
     const submit = task === 'submitSpend',
       payment = task === 'disburse';
@@ -164,13 +295,15 @@ export async function expense(ops: Operations) {
       role = personal ? 'claim' : 'expense',
       approval = personal ? 'claimReview' : 'expenseReview';
     ensure(v.module === module && operationVisible(x.c, a, d, x.docs), '费用原单超出范围', 403);
-    const maker = x.user(d.author);
+
     const required = submit ? role : payment ? 'pay' : approval;
     t.right(required);
     t.item(v.project, 'project', required);
+    if (task === 'rejectSpend') return t.reject(d, proof);
+    const maker = x.user(d.author);
     if (submit) ensure(a.id === d.author, '仅本人可提交', 403);
     else x.independent(a.id, d.author);
-    if (task === 'rejectSpend') return x.change(d, 'VOID', { reviewer: a.id, signProof: proof });
+
     t.right(role, maker);
     ensure(String(t.item(v.project, 'project', role, maker).version) === v.pv, '项目已变化');
     if (personal)
@@ -211,13 +344,16 @@ export async function expense(ops: Operations) {
     t.right('treasury');
     const account = accountOf(t, b.account);
     const amount = t.amount(b.amount);
-    const paid = t.by('disburse', d.id).reduce((s, o) => s + value(o), 0n);
-    ensure(paid + amount <= value(d) && spendable(t, account.id) >= amount, '费用可付余额不足');
-    const entries = t.facts.filter(f => f.debt === d.id);
-    const approved = entries.filter(f => f.doc === d.id && f.version === d.version && f.debit === 'EXPENSE' && f.credit === 'AP');
-    ensure(approved.length === 1 && BigInt(approved[0].amount) === value(d) &&
-      entries.filter(f => f.debit === 'AP' && f.credit === 'CASH').reduce((sum,f) => sum + BigInt(f.amount),0n) === paid,
-      '费用应付与原始分录不符');
+    ensure(
+      !t.by('cancelSpend', d.id).length && !t.by('expenseUndo', d.id).some((r) => r.stage === 'PENDING'),
+      '费用已冲销或正在冲销',
+    );
+    ensure(paidExpense(t, d) + amount <= value(d) && spendable(t, account.id) >= amount, '费用可付余额不足');
+    checkExpenses(
+      t,
+      t.docs.filter((r) => r.stage === 'POSTED'),
+      t.day,
+    );
     const r = await t.create(
       task,
       'POSTED',
@@ -226,10 +362,12 @@ export async function expense(ops: Operations) {
         type: v.type,
         project: v.project,
         account: account.id,
+        av: String(account.version),
+        party: v.party,
         amount: String(amount),
         external: bankRef(t),
       },
-      { ref: d.id, proof, file: await x.file(account) },
+      { ref: d.id, referenceVersion: d.version, proof, file: await x.file(account) },
     );
     await t.post(r, 'AP', 'CASH', amount, {
       account: account.id,
