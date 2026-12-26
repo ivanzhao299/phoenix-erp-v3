@@ -1,3 +1,4 @@
+import { expenseSources } from './expense-ledger';
 import { bankRef, spendable, needsMark, debtBook, outstanding, monthEnd } from './trade-rules';
 import { reconcile } from './reconciliation';
 import { ensure, field, hash, uuid } from './core';
@@ -301,7 +302,7 @@ async function month(t: Business, proof: string) {
         !(o.kind === 't.payment' && o.stage === 'APPROVED'),
       '有未处理来源或待执行资金',
     );
-    ensure(!meta(o).module, '扩展账务须由对应版本关账');
+    ensure(!meta(o).module || (meta(o).module === '32' && expenseSources.includes(o.kind) && o.stage !== 'DRAFT'), '扩展账务须由对应版本关账');
     if (o.kind === 't.ship')
       ensure(
         ['signed', 'back'].reduce(

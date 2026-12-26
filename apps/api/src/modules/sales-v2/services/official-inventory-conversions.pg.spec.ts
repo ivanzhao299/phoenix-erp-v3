@@ -175,7 +175,10 @@ const url=process.env.OFFICIAL_INVENTORY_PG_URL;
     }
   });
   it('uses actual stock domains for mixed V1 and V2 RAW and rejects V2 SKU and warehouse drift',async()=>{
-    const earlier=(await db.query("SELECT ($1::date-1)::text AS day",[day]))[0].day;
+    // At Singapore midnight the approved Dongpeng laying calendar is still on yesterday.
+    // Both source profiles and their receipts use one site clock. The conversion keeps its posting day.
+    const [{site_day:siteDay,earlier}]=await db.query(`SELECT d::text AS site_day,(d-1)::text AS earlier
+      FROM (SELECT (clock_timestamp() AT TIME ZONE 'Asia/Vientiane')::date AS d) site_clock`);
     const site='SITE-DONGPENG-LAYER',scopeId='50000000-0000-0000-0000-000000000001';
     const oldProfile='ESP-CHANGE-'+randomUUID(),newProfile='ESP-CHANGE-'+randomUUID();
     const item={skuCode:'SKU-GRADE_1',productCode:'PRD-EGG-RAW',gradeCode:'GRADE_1',specCode:'LOOSE'};
@@ -191,14 +194,14 @@ const url=process.env.OFFICIAL_INVENTORY_PG_URL;
         await db.query(`INSERT INTO md_egg_source_profiles(profile_code,company_code,farm_code,site_code,house_code,product_mode,
           variety_code,effective_date,expire_date,created_by,updated_by)
           VALUES($1,'COMP-A','FARM-A',$3,'HOUSE-A','VARIANT','EGG_RED','2026-11-17',$4,'fixture','fixture'),
-            ($2,'COMP-A','FARM-A',$3,'HOUSE-A','VARIANT','EGG_RED',$5,NULL,'fixture','fixture')`,[oldProfile,newProfile,site,earlier,day]);
+            ($2,'COMP-A','FARM-A',$3,'HOUSE-A','VARIANT','EGG_RED',$5,NULL,'fixture','fixture')`,[oldProfile,newProfile,site,earlier,siteDay]);
         for (const [version,profile,payload,frozen] of [[1,oldProfile,{warehouseCode:'WH-A'},{...item,domainId:domain}],
           [2,newProfile,{},item]] as const) {
           await db.query(`INSERT INTO md_egg_source_changes VALUES($1,$2,'COMP-A','HOUSE-A','APPROVED',$3,$4,$5)`,
             [randomUUID(),profile,version,JSON.stringify(payload),JSON.stringify({snapshot:{items:[frozen]}})]);
         }
       });
-      const second=await issueRaw({GRADE_1:70},day,2,async open=>{
+      const second=await issueRaw({GRADE_1:70},siteDay,2,async open=>{
         await db.query("UPDATE md_egg_source_changes SET approval=jsonb_set(approval,'{snapshot,items,0,specCode}', $1::jsonb) WHERE contract_version=2",[JSON.stringify('DRIFTED')]);
         await expect(open()).rejects.toThrow('当前 SKU 与来源档案冻结的品目、等级和规格不一致');
         await db.query("UPDATE md_egg_source_changes SET approval=$1 WHERE contract_version=2",[JSON.stringify({snapshot:{items:[item]}})]);

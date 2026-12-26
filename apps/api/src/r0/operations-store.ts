@@ -234,6 +234,33 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
       ((c.can(actor, 'dispatch', source) && c.can(actor, 'post', source)) ||
         (c.can(actor, 'receive', dest) && c.can(actor, 'receive', shop) && c.can(actor, 'post', dest))));
   }
+  if (r.trade?.module === '32') {
+    const v = r.trade;
+    if (!['t.beneficiary', 't.spend', 't.disburse', 't.expenseUndo', 't.recoverSpend', 't.cancelSpend'].includes(d.kind) ||
+        ![v.project, v.account, v.party].every(read)) return false;
+    const scoped = (role: Action) => c.can(actor, role, w) &&
+      (!v.project || c.can(actor, role, c.index.get(v.project)!));
+    if (d.kind === 't.beneficiary') return (d.author === actor.id && scoped('claim')) || scoped('claimReview');
+    const personal = v.type === 'claim';
+    const payer = scoped('pay') && c.can(actor, 'treasury', w);
+    if (d.kind !== 't.spend') {
+      const source = docs.find(o => o.id === r.ref && o.version === r.referenceVersion && o.anchor === d.anchor &&
+        o.company === d.company && o.kind === (v.undo === 'disburse' ? 't.disburse' : 't.spend') && o.stage === 'POSTED');
+      return payer && (d.kind === 't.disburse' || scoped('reverse')) &&
+        (!v.account || c.can(actor,'treasury',c.index.get(v.account)!)) && !!source &&
+        source.data.trade?.project === v.project && operationVisible(c,actor,source,docs);
+    }
+    return (d.author === actor.id && scoped(personal ? 'claim' : 'expense')) ||
+      scoped(personal ? 'claimReview' : 'expenseReview') || (payer && d.stage === 'POSTED');
+  }
+  if (r.trade?.module === '36') {
+    const sensor = c.index.get(r.trade.sensor);
+    if (!sensor || sensor.kind !== 'sensor' || sensor.company !== d.company ||
+        sensor.data.house !== w.id || !read(sensor.id)) return false;
+    if (d.kind === 't.sensorBatch' && actor.id === d.author && c.can(actor, 'telemetry', w)) return true;
+    return (d.kind === 't.handle' || d.kind === 't.sensorBatch') &&
+      (c.can(actor, 'monitor', w) || c.can(actor, 'alarmReview', w));
+  }
   if (d.kind.startsWith('t.')) {
     if (
       ['t.sale', 't.reserve', 't.cancel', 't.load', 't.ship', 't.signed', 't.back'].includes(d.kind) &&
@@ -482,7 +509,7 @@ export class Operations {
     ensure(f, '附件范围无效', 403);
     if (this.c.trading) {
       const [scope] = await this.db.query('SELECT anchor FROM r2_file_scope WHERE file=$1', [id]);
-      if (this.b.op === 'trade' || this.b.op === 'retail' || scope) ensure(scope?.anchor === anchor.id, '凭据与当前作业对象不符', 403);
+      if (this.b.op === 'trade' || this.b.op === 'retail' || this.b.op === 'expense' || scope) ensure(scope?.anchor === anchor.id, '凭据与当前作业对象不符', 403);
     }
     return id;
   }

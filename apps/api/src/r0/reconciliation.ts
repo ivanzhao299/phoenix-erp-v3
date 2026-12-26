@@ -1,3 +1,4 @@
+import { checkExpenses } from './expense-ledger';
 import { debtBook } from './trade-rules';
 import { ensure, Fields } from './core';
 import { Doc } from './operations-store';
@@ -6,6 +7,7 @@ import { Business, meta } from './trade-store';
 // Rebuild balances from business sources and the physical ledger, without using journal legs.
 export async function reconcile(t: Business, sources: Doc[], end: string, books: Fields) {
   const final = sources.filter((d) => ['POSTED', 'CLOSED'].includes(d.stage));
+  checkExpenses(t, final, end);
   const movements = await t.x.db.query(
     `SELECT l.id,l.qty,v.amount,sum(e.qty)::text AS remaining
  FROM r1_lots l JOIN inv_ledger e ON e.lot=l.id JOIN r1_documents d ON d.id=l.doc
@@ -55,7 +57,32 @@ export async function reconcile(t: Business, sources: Doc[], end: string, books:
   }
   for (const d of final) {
     const v = meta(d);
-    if (d.kind === 't.open') add(v.account, BigInt(v.amount));
+    if (d.kind === 't.disburse') add(v.account,-BigInt(v.amount));
+    if (d.kind === 't.recoverSpend') add(v.account,BigInt(v.amount));
+    if (d.kind === 't.open') {
+      const opening = BigInt(v.amount);
+      add(v.account, opening);
+      // Zero openings establish an account but create no journal leg.
+      const entries = t.facts.filter((f) => f.day <= end && f.doc === d.id);
+      const f = entries[0];
+      ensure(
+        d.anchor === v.account &&
+          (opening === 0n
+            ? !entries.length
+            : entries.length === 1 &&
+              f.version === d.version &&
+              f.line === 1 &&
+              f.day === d.data.day &&
+              f.debt === d.id &&
+              f.account === d.anchor &&
+              f.amount === v.amount &&
+              f.debit === 'CASH' &&
+              f.credit === 'OPEN' &&
+              !f.party &&
+              !f.lot),
+        '资金期初分录与原债项不符',
+      );
+    }
     if (!['t.payment', 't.reversePayment'].includes(d.kind)) continue;
     const reversing = d.kind === 't.reversePayment';
     const outgoing = ['AP', 'DUE_OUT'].includes(v.book);
@@ -99,12 +126,15 @@ export async function reconcile(t: Business, sources: Doc[], end: string, books:
     [...balances.values()].every((delta) => delta === 0n),
     '逐账户资金差异',
   );
+  const expense = amount('spend') - amount('cancelSpend');
+  const payments = amount('disburse') - amount('recoverSpend');
   const computed = {
+    EXPENSE: expense,
     STOCK: stock,
     FIELD: amount('fieldReceive') - amount('consume') - amount('restore'),
     OPEN: amount('open'),
     CASH:
-      amount('open') +
+      amount('open') - payments +
       paid('AR') +
       paid('DUE_IN') -
       paid('AP') -
@@ -116,7 +146,7 @@ export async function reconcile(t: Business, sources: Doc[], end: string, books:
     SALES: sales,
     COGS: amount('signed', 'cost') - amount('return', 'cost'),
     AP:
-      amount('receipt') -
+      expense - payments + amount('receipt') -
       amount('purchaseBack') -
       paid('AP') +
       paid('DUE_IN') +
@@ -129,7 +159,7 @@ export async function reconcile(t: Business, sources: Doc[], end: string, books:
     ensure(books[key] === String(expected), '经营账与原单复算不符');
   ensure(
     BigInt(books.CASH) + BigInt(books.AR) + BigInt(books.inventory) - BigInt(books.AP) ===
-      BigInt(books.OPEN) + BigInt(books.gross) - BigInt(books.LOSS),
+      BigInt(books.OPEN) + BigInt(books.gross) - BigInt(books.LOSS) - expense,
     '经营结果不平',
   );
   return lots;

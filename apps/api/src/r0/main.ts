@@ -1,3 +1,4 @@
+import { monitorTick } from './monitor';
 import { scheduled } from './daily';
 import 'reflect-metadata';
 import { Body as JsonBody, Controller, Get, HttpCode, Module, Post, Req, Res } from '@nestjs/common';
@@ -146,6 +147,7 @@ async function main() {
         await activateDue(db);
         const c = await load(db);
         if (c.operations) await scheduled(db, c, undefined, trigger);
+        if (c.trading) await monitorTick(db, c);
       });
     } catch {
       console.error('R0_SCHEDULE_FAILED');

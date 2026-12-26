@@ -1,3 +1,4 @@
+import { expenseProofError, expenseProofScopes } from './expense-proof';
 import { registeredTrials } from './trial-registry';
 import { operations } from './operations';
 import { operationVisible } from './operations-store';
@@ -13,6 +14,8 @@ import { auditRows, decide, eligible, freeze, pendingFile, submit, view } from '
 const direct = [
   'opsBoard',
   'retailBoard',
+  'expenseBoard',
+  'monitorBoard',
   'tradeBoard',
   'opsReceipt',
   'ncrDetail',
@@ -67,6 +70,8 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
     case 'ops':
     case 'opsBoard':
     case 'retailBoard':
+    case 'expenseBoard':
+    case 'monitorBoard':
     case 'tradeBoard':
     case 'opsReceipt':
     case 'ncrDetail':
@@ -272,7 +277,11 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
           '无单据凭据权限',
           403,
         );
-      if (business?.data?.trade?.account) {
+      if (business?.data?.trade?.module === '32') {
+        const scopes = await expenseProofScopes(db, business.company, [business]);
+        const denied = expenseProofError(c, a, business, scopes);
+        ensure(!denied, denied || '无凭据权限', 403);
+      } else if (business?.data?.trade?.account) {
         const account = c.index.get(business.data.trade.account);
         ensure(
           account &&
