@@ -10,6 +10,18 @@ export type Document = {
   kind: string;
   stage: string;
   qty: number;
+  account?: string;
+  balance?: string;
+  period?: string;
+  cash?: string;
+  inventory?: string;
+  ar?: string;
+  ap?: string;
+  book?: string;
+  open?: string;
+  available?: string;
+  tickets?: { id: string; code: string; notice: string; qty: number }[];
+  allocations?: { debt: string; amount: string; project?: string }[];
   remaining?: number;
   adjustment?: string;
   day: string;
@@ -61,12 +73,14 @@ export type Context = {
   w: Row;
   batches: Batch[];
   docs: Document[];
+  recallLots: Document[];
   day: string;
 };
 export type Config = {
   collection: string;
   unit: string;
   create: string;
+  secondary?: string;
   title: Record<string, string>;
   form: (task: string, x: Context, d?: Document) => Field[];
   actions: (x: Context, d: Document) => string[];
@@ -74,6 +88,8 @@ export type Config = {
   describe: (d: Document, x: Context, money: (s: string) => string) => string[];
 };
 const status: Record<string, string> = {
+  SEALED: '已封存',
+  REOPENED: '已反结',
   PENDING: '待复核',
   APPROVED: '已核准',
   POSTED: '已过账',
@@ -165,7 +181,10 @@ function Desk({ snap, w, report, config, showHistory }: { w: Row } & Props) {
   }, [key, report, w.id, w.company, version]);
   const items = snap.items.filter((i) => i.company === w.company && i.active && i.rights.includes('read'));
   const item = (id?: string) => items.find((i) => i.id === id);
-  const name = (id?: string) => item(id)?.data.name || '受限档案';
+  const name = (id?: string) => {
+    const row = snap.items.find((i) => i.id === id && i.company === w.company && i.rights.includes('read'));
+    return row ? (row.data.name || row.code) + (row.active ? '' : '（已停用）') : '受限档案';
+  };
   const title = (key: string) => config.title[key] || key;
   const allowed = (task: string) => config.rights[task]?.every((a) => w.rights.includes(a));
   async function resolve() {
@@ -207,8 +226,22 @@ function Desk({ snap, w, report, config, showHistory }: { w: Row } & Props) {
         id: doc?.id,
         version: doc?.version,
       };
+      if (task === 'payment' && doc) {
+        const sources = [
+          doc,
+          ...state.board.settlements.filter(
+            (d) => d.id !== doc.id && d.kind === doc.kind && d.party === doc.party,
+          ),
+        ];
+        command.allocations = sources.flatMap((d) => {
+          const amount = data.get('allocate-' + d.id);
+          return amount ? [{ id: d.id, version: d.version, amount }] : [];
+        });
+      }
+      const fileScope = task === 'open' ? String(data.get('account')) : doc?.account || w.id;
       for (const [k, v] of data.entries()) {
-        if (v instanceof File) command.file = await uploadProof(v, snap.me.id, task, w.company, w.id);
+        if (k.startsWith('allocate-')) continue;
+        if (v instanceof File) command.file = await uploadProof(v, snap.me.id, task, w.company, fileScope);
         else if (k === 'batch') {
           const batch = state.batches.find((b) => b.lot + '@' + b.location === v);
           if (!batch) throw Error('请选择有效库存');
@@ -252,13 +285,14 @@ function Desk({ snap, w, report, config, showHistory }: { w: Row } & Props) {
     batches,
     w,
     docs,
+    recallLots: board.recallLots || [],
     day: board.day,
   };
   const money = (value: string) => {
-    const padded = value.padStart(board.digits + 1, '0');
+    const padded = value.replace(/^-/, '').padStart(board.digits + 1, '0');
     return (
       board.currency +
-      ' ' +
+      (value.startsWith('-') ? ' −' : ' ') +
       (board.digits ? padded.slice(0, -board.digits) + '.' + padded.slice(-board.digits) : padded)
     );
   };
@@ -273,6 +307,11 @@ function Desk({ snap, w, report, config, showHistory }: { w: Row } & Props) {
           <button disabled={busy || offline} onClick={reload}>
             刷新单据
           </button>
+          {config.secondary && allowed(config.secondary) && (
+            <button disabled={disabled} onClick={() => edit({ task: config.secondary! })}>
+              新建{title(config.secondary)}
+            </button>
+          )}
           {allowed(config.create) && (
             <button className="main" disabled={disabled} onClick={() => edit({ task: config.create })}>
               新建{title(config.create)}
@@ -295,6 +334,27 @@ function Desk({ snap, w, report, config, showHistory }: { w: Row } & Props) {
           <h3>
             {title(job.task)}　{job.doc?.code}
           </h3>
+          {job.task === 'payment' && job.doc && (
+            <fieldset>
+              <legend>按原单分配，最多 50 笔。首笔必填，其他单据留空即可。</legend>
+              {[
+                job.doc,
+                ...docs.filter(
+                  (d) =>
+                    d.id !== job.doc?.id &&
+                    d.kind === job.doc?.kind &&
+                    d.party === job.doc.party &&
+                    BigInt(d.available || '0') > BigInt(0),
+                ),
+              ].map((d, i) => (
+                <label key={d.id}>
+                  {d.code} · {name(d.party)} {d.project && ' · ' + name(d.project)} · 可核销{' '}
+                  {money(d.available!)}
+                  <input inputMode="decimal" name={'allocate-' + d.id} required={i === 0} />
+                </label>
+              ))}
+            </fieldset>
+          )}
           {[...config.form(job.task, x, job.doc), input('proof', '办理依据')].map((f) => (
             <label key={f.key}>
               {f.label}
@@ -351,7 +411,8 @@ function Desk({ snap, w, report, config, showHistory }: { w: Row } & Props) {
         {docs.map((d) => (
           <div className="line" key={d.id}>
             <span>
-              {title(d.kind.slice(2))} · {d.code}　{status[d.stage] || d.stage}
+              {d.kind === 't.payment' ? '收付款单' : title(d.kind.slice(2))} · {d.code}　
+              {status[d.stage] || d.stage}
               <small>
                 {[
                   d.day,
@@ -360,7 +421,7 @@ function Desk({ snap, w, report, config, showHistory }: { w: Row } & Props) {
                   d.party && name(d.party),
                   d.remaining !== undefined && '可办理 ' + d.remaining + ' ' + config.unit,
                   d.adjustment && title(d.adjustment),
-                  d.qty + ' ' + config.unit,
+                  d.qty !== undefined && d.qty + ' ' + config.unit,
                   d.location && name(d.location),
                   d.amount && money(d.amount),
                   d.due && '到期 ' + d.due,

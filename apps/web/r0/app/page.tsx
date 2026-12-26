@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { CommerceDesk } from './commerce';
 import { salesOrders } from './sales-orders';
+import { settlements, recalls } from './settlements';
 import { purchases } from './purchases';
 import { ValuationDesk } from './valuation';
 import { OperationsDesk } from './operations';
@@ -396,6 +397,22 @@ export default function Home() {
               Object.values(salesOrders.rights).some((set) => set.every((a) => r.rights.includes(a))),
           ) &&
           nav('销售管理', ['salesOrders'])}
+        {!admin &&
+          s.trading &&
+          [settlements, recalls].map(
+            (config) =>
+              s.items.some(
+                (r) =>
+                  r.active &&
+                  r.kind === 'warehouse' &&
+                  Object.values(config.rights).some((set) => set.every((k) => r.rights.includes(k))),
+              ) && (
+                <div key={config.collection}>
+                  {nav(config === settlements ? '财务结算' : '质量追踪', [config.collection])}
+                </div>
+              ),
+          )}
+
         {admin &&
           nav('系统设置', [
             'users',
@@ -510,6 +527,15 @@ export default function Home() {
           )}
           {!admin && s.trading && tab === 'salesOrders' && (
             <CommerceDesk key={s.me.id + org} snap={s} company={org} report={report} config={salesOrders} />
+          )}
+          {!admin && s.trading && (tab === 'settlements' || tab === 'recalls') && (
+            <CommerceDesk
+              key={tab + s.me.id + org}
+              snap={s}
+              company={org}
+              report={report}
+              config={tab === 'settlements' ? settlements : recalls}
+            />
           )}
           {!admin && s.trading && tab === 'valuation' && (
             <ValuationDesk key={s.me.id + org} snap={s} company={org} report={report} />

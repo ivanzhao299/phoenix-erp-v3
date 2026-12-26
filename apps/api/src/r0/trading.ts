@@ -1,3 +1,7 @@
+import { settlement } from './settlement';
+import { reverseSettlement } from './reverse-settlement';
+import { financeBoard } from './finance-board';
+import { recallAction } from './recall';
 import { procurement } from './procurement';
 import { adjustment } from './adjustment';
 import { ensure, field } from './core';
@@ -16,6 +20,28 @@ export async function trade(x: Operations) {
   const t = await context(x);
   const task = field(x.b.task, '业务动作', 32);
   t.requireOpen();
+  if (
+    [
+      'open',
+      'approveOpen',
+      'rejectOpen',
+      'payment',
+      'approvePayment',
+      'decline',
+      'voidPayment',
+      'execute',
+      'month',
+      'sealMonth',
+      'rejectMonth',
+      'reopen',
+      'approveReopen',
+      'rejectReopen',
+    ].includes(task)
+  )
+    return settlement(t);
+  if (['reverseApply', 'reversePayment', 'rejectReverse'].includes(task)) return reverseSettlement(t);
+  if (['notifyRecall', 'ackRecall', 'requestRecovery', 'verifyRecovery'].includes(task))
+    return recallAction(t, (viewer, d) => operationVisible(viewer.c, viewer.a, d, viewer.docs));
   if (['purchaseBack', 'approvePurchaseBack', 'rejectPurchaseBack'].includes(task))
     return adjustment(t, true);
   if (
@@ -36,6 +62,7 @@ export async function trade(x: Operations) {
   if (['return', 'discount', 'approveReturn', 'rejectAdjustment'].includes(task)) return adjustment(t, false);
   if (
     [
+      'recall',
       'count',
       'approveCount',
       'rejectCount',
@@ -288,6 +315,7 @@ export async function tradeBoard(x: Operations) {
       remaining: d.data.qty! - t.by('transferIn', d.id).reduce((s, r) => s + r.data.qty!, 0),
     }));
   return {
+    ...financeBoard(t, finance),
     salesOrders,
     day: t.day,
     currency: t.currency,

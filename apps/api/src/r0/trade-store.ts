@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { ensure, field, Item, uuid, Actor, Fields } from './core';
 import { Action } from './catalog';
-import { operationVisible, Operations, Doc, Data, Move, calendar, units } from './operations-store';
+import {
+  companyTradeScope,
+  operationVisible,
+  Operations,
+  Doc,
+  Data,
+  Move,
+  calendar,
+  units,
+} from './operations-store';
 import { leg } from './stock';
 
 export const books = [
@@ -146,37 +155,7 @@ export class Business {
     this.x.right(this.w, action, actor);
   }
   hasScope(action: Action, actor = this.x.a) {
-    return this.x.c.items
-      .filter(
-        (i) =>
-          i.company === this.w.company &&
-          [
-            'cash',
-            'warehouse',
-            'location',
-            'supplier',
-            'customer',
-            'sku',
-            'house',
-            'project',
-            'driver',
-            'vehicle',
-            'price',
-            'zone',
-            'material',
-            'farm',
-            'station',
-            'source',
-            'pack',
-            'grade',
-            'standard',
-          ].includes(i.kind),
-      )
-      .every(
-        (i) =>
-          this.x.c.can(actor, 'read', i) &&
-          (!['warehouse', 'cash'].includes(i.kind) || this.x.c.can(actor, action, i)),
-      );
+    return companyTradeScope(this.x.c, actor, this.w.company, action);
   }
   full(action: Action, actor?: Actor) {
     ensure(this.hasScope(action, actor), '公司汇总需完整范围授权', 403);
@@ -191,7 +170,12 @@ export class Business {
   }
   by(kind: string, ref?: string) {
     return this.docs.filter(
-      (d) => d.kind === 't.' + kind && (!ref || d.data.ref === ref) && d.stage !== 'VOID',
+      (d) =>
+        d.kind === 't.' + kind &&
+        (!ref ||
+          d.data.ref === ref ||
+          (kind === 'payment' && d.data.allocations?.some((line) => line.debt === ref))) &&
+        d.stage !== 'VOID',
     );
   }
   current(kind: string, ...stages: string[]) {

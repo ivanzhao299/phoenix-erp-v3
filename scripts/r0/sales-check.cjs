@@ -206,6 +206,55 @@ async function sales({
   const treasury = await member('treasury', 'treasury,post');
   const proposal = { ...ref(r), external: 'return-3', file: await upload(a, warehouse), qty: 3 };
   await assert.rejects(act(a, 'return', { ...proposal, qty: 2 }), /完整包装/);
+  if (process.argv.includes('--recall')) {
+    const { officers } = require('./settlement-check.cjs');
+    const { pay } = await officers({ act, read, seed, member, ref, warehouse, upload }, '0');
+    await pay(r, '6', 'collected');
+    const lead = await member('recall-lead', 'release,attachment,sell');
+    const peerLead = await member('recall-peer', 'release,attachment,sell');
+    const recall = await act(lead, 'recall', { lot, external: 'recall-10' });
+    const notices = (await read(lead)).recalls.find((o) => o.id === recall.id).tickets;
+    assert.equal(notices.length, 1);
+    assert.equal(
+      (await db.query("SELECT qty::text AS qty FROM inv_batches WHERE lot=$1 AND status='FROZEN'", [lot]))[0]
+        .qty,
+      '3',
+    );
+    const notice = await act(lead, 'notifyRecall', {
+      ...ref(recall),
+      ticket: r.id,
+      external: 'proof',
+      file: await upload(lead, warehouse),
+    });
+    await act(peerLead, 'ackRecall', ref(notice));
+    const hold = await act(a, 'return', proposal);
+    const result = await act(treasury, 'approveReturn', ref(hold));
+    assert.equal((await totals()).DUE_OUT, '600');
+    await pay(result, '6', 'returned');
+    const request = await act(lead, 'requestRecovery', {
+      ...ref(recall),
+      external: 'report',
+      file: await upload(lead, warehouse),
+    });
+    await assert.rejects(act(lead, 'verifyRecovery', ref(request)), /不同自然人/);
+    const done = await act(peerLead, 'verifyRecovery', ref(request));
+    assert.equal(done.stage, 'APPROVED');
+    const end = await totals();
+    assert.deepEqual([end.AR, end.DUE_OUT, end.CASH, end.COGS, end.STOCK], ['0', '0', '0', '0', '1200']);
+    await require('./period-check.cjs').periodCheck({
+      db,
+      member,
+      warehouse,
+      day,
+      ref,
+      upload,
+      proof,
+      seed,
+      location: target,
+    });
+    console.log('D4_RECALL=PASS returned=3 refused=3 frozen=3 wip=1 DUE_OUT=0 COGS=0');
+    return;
+  }
   const returned = await act(a, 'return', proposal);
   await assert.rejects(act(a, 'approveReturn', ref(returned)), /授权/);
   await act(treasury, 'approveReturn', ref(returned));
@@ -239,6 +288,51 @@ async function sales({
   assert.equal((await totals()).SALES, '500');
   assert.equal((await totals()).COGS, '72');
   console.log('D3_DISCOUNT=PASS AR=500 SALES=500 COGS=72');
+  if (process.argv.includes('--settlement')) {
+    const { officers } = require('./settlement-check.cjs');
+    const { pay, account, prepare, check, cashier, voucher } = await officers(
+      { act, read, seed, member, ref, warehouse, upload },
+      '0',
+    );
+    const request = await act(prepare, 'payment', { ...ref(sign2), account, amount: '5' });
+    const accepted = await act(check, 'approvePayment', ref(request));
+    await db.query("UPDATE r0_records SET state='FROZEN',version=version+1 WHERE id=$1", [customer]);
+    await act(cashier, 'execute', await voucher(accepted, '5', 'signed-collection'));
+    await db.query("UPDATE r0_records SET state='ACTIVE',version=version+1 WHERE id=$1", [customer]);
+    assert.equal((await totals()).AR, '0');
+    const lead = await member('recall-lead', 'release,attachment,sell');
+    const peerLead = await member('recall-peer', 'release,attachment,sell');
+    const recall = await act(lead, 'recall', { lot, external: 'recall-9' });
+    await assert.rejects(act(lead, 'recall', { lot, external: 'duplicate' }), /召回/);
+    const notices = (await read(lead)).recalls.find((d) => d.id === recall.id).tickets;
+    assert.equal(notices.length, 2);
+    await assert.rejects(act(lead, 'requestRecovery', ref(recall)), /未核验/);
+    for (const item of notices) {
+      const request = await act(lead, 'notifyRecall', {
+        ...ref(recall),
+        ticket: item.id,
+        external: 'proof-' + item.code,
+        file: await upload(lead, warehouse),
+      });
+      await assert.rejects(act(lead, 'ackRecall', ref(request)), /不同自然人/);
+      await act(peerLead, 'ackRecall', ref(request));
+    }
+    await assert.rejects(act(lead, 'requestRecovery', ref(recall)), /未收回/);
+    // This delivery already has a discount. An amount-only refund must not manufacture a stock return.
+    const next = await act(a, 'discount', {
+      ...ref(sign2),
+      amount: '5',
+      external: 'final-rebate',
+      file: await upload(a, warehouse),
+    });
+    const credit = await act(treasury, 'approveReturn', ref(next));
+    assert.equal((await totals()).DUE_OUT, '500');
+    await pay(credit, '5', 'paid-back');
+    const result = await totals();
+    assert.deepEqual([result.DUE_OUT, result.AR, result.CASH, result.COGS], ['0', '0', '0', '72']);
+    await assert.rejects(act(lead, 'requestRecovery', ref(recall)), /未收回/);
+    console.log('D4_SALES=PASS collected=5 refunded=5 DUE_OUT=0 notice=2 missing-stock=denied');
+  }
   const viewer = await member('warehouse-only', 'post');
   const seen = await read(viewer);
   assert.equal(seen.salesOrders.find((x) => x.id === d.id).amount, undefined);

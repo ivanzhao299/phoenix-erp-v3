@@ -80,7 +80,9 @@ export class WmsService {
           AND (d.data->>'from',d.data->>'to') IN (('QUARANTINE','AVAILABLE'),('QUARANTINE','DAMAGED'),
             ('AVAILABLE','FROZEN'),('FROZEN','QUARANTINE'),('DAMAGED',''))
           AND (($7=1 AND $8<0 AND $4=d.data->>'from') OR
-            ($7=2 AND $8>0 AND $4=d.data->>'to' AND ($4<>'AVAILABLE' OR l.expires>$5::text::date)
+            ($7=2 AND $8>0 AND $4=d.data->>'to' AND ($4<>'AVAILABLE' OR (l.expires>$5::text::date
+              AND NOT EXISTS(SELECT FROM r1_documents q WHERE q.kind='t.recall' AND q.stage='POSTED'
+                AND q.company=l.company AND q.data->>'ref'=l.origin->>'report')))
               AND EXISTS(SELECT FROM inv_ledger WHERE lot=l.id AND doc=d.id AND version=d.version
                 AND leg=1 AND qty=-$8 AND intent=$11 AND location=p.id))))
         OR (d.kind='reversal' AND d.stage='APPLIED' AND d.data->>'ref'=l.doc::text
@@ -92,7 +94,15 @@ export class WmsService {
           AND d.data->'moves'->($7::int-1)=jsonb_build_object('lot',l.id,'location',p.id,'status',$4::text,'qty',$8::int)
           AND EXISTS(SELECT FROM r0_migrations WHERE name='Trading1798124400000' AND timestamp=1798124400000)
           AND EXISTS(SELECT FROM r0_records k WHERE k.id=l.sku AND k.kind='sku' AND k.company=p.company AND k.state='ACTIVE')
-          AND ((d.kind IN ('t.reserve','t.cancel','t.ship','t.back') AND d.data->>'lot'=l.id::text
+          AND ((d.kind='t.recall' AND l.origin->>'report'=d.data->>'ref'
+            AND EXISTS(SELECT FROM r1_documents r WHERE r.kind='report' AND r.stage='CONFIRMED'
+              AND r.id::text=d.data->>'ref' AND r.company=d.company AND r.anchor::text=d.data->>'house')
+            AND (($7%2=1 AND $8<0 AND $4 IN ('AVAILABLE','RESERVED')
+              AND d.data->'moves'->$7::int=jsonb_build_object('lot',l.id,'location',p.id,'status','FROZEN'::text,'qty',-$8::int))
+              OR ($7%2=0 AND $8>0 AND $4='FROZEN' AND EXISTS(SELECT FROM inv_ledger
+                WHERE lot=l.id AND doc=d.id AND version=d.version AND leg=$7-1 AND location=p.id
+                AND status IN ('AVAILABLE','RESERVED') AND qty=-$8 AND intent=$11))))
+          OR (d.kind IN ('t.reserve','t.cancel','t.ship','t.back') AND d.data->>'lot'=l.id::text
             AND d.data->>'location'=p.id::text AND d.data->>'sku'=l.sku::text AND abs($8)=(d.data->>'qty')::int
             AND z.data->>'purpose'='成品' AND l.origin->>'parent' IS NOT NULL AND l.origin->>'wip'='false'
             AND (d.kind IN ('t.cancel','t.back') OR l.expires>$5::text::date)
