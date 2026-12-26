@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
+import { ValuationDesk } from './valuation';
 import { OperationsDesk } from './operations';
 import { watchSession, caption, download, request, Row, Snapshot, Task, title, when } from './client';
 import Login from './login';
@@ -373,7 +374,7 @@ export default function Home() {
         {!admin &&
           s.operations &&
           s.items.some((r) => ['house', 'warehouse'].includes(r.kind)) &&
-          nav('场站作业', ['production', 'handover', 'inventory'])}
+          nav('场站作业', ['production', 'handover', 'inventory', ...(s.trading ? ['valuation'] : [])])}
         {admin &&
           nav('系统设置', [
             'users',
@@ -476,6 +477,9 @@ export default function Home() {
               </button>
             )}
           </header>
+          {!admin && s.trading && tab === 'valuation' && (
+            <ValuationDesk key={s.me.id + org} snap={s} company={org} report={report} />
+          )}
           {!admin && s.operations && ['production', 'handover', 'inventory'].includes(tab) && (
             <OperationsDesk key={tab + org} snap={s} tab={tab} company={org} report={report} />
           )}

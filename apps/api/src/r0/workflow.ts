@@ -51,8 +51,8 @@ export async function load(db: Db) {
   const history: { snapshot: Item }[] = await db.query(
     "SELECT snapshot FROM r0_versions WHERE snapshot->>'kind'='policy' ORDER BY version DESC",
   );
-  const [{ installed }] = await db.query(
-    "SELECT EXISTS(SELECT FROM r0_migrations WHERE name='Operations1798120800000' AND timestamp=1798120800000) AS installed",
+  const [{ installed, trading }] = await db.query(
+    "SELECT EXISTS(SELECT FROM r0_migrations WHERE name='Operations1798120800000' AND timestamp=1798120800000) AS installed, EXISTS(SELECT FROM r0_migrations WHERE name='Trading1798124400000' AND timestamp=1798124400000) AS trading",
   );
   const safe: { anchor: string }[] = installed
     ? await db.query(
@@ -65,6 +65,7 @@ export async function load(db: Db) {
     Date.now(),
     new Set(safe.map((r) => r.anchor)),
     installed,
+    trading,
   );
 }
 const person = async (db: Db, id: string): Promise<Actor> => {
@@ -136,6 +137,17 @@ export async function protectStock(db: Db, c: Catalog, r: Item) {
     [ids, r.id, ids],
   );
   ensure(!used, '须先处理在库批次或在栏鸡群');
+  if (c.trading) {
+    const [inFlight] = await db.query(
+      `SELECT FROM r1_documents
+      WHERE ((kind='t.transferOut' AND stage='POSTED') OR
+        (kind IN ('t.count','t.work','t.transfer','t.cost') AND stage='PENDING'))
+      AND (company::text=$2 OR anchor=ANY($1::uuid[]) OR data->>'sku'=ANY($3::text[]) OR
+        data->>'target'=ANY($3::text[]) OR data->>'location'=ANY($3::text[]) OR data->>'house'=ANY($3::text[])) LIMIT 1`,
+      [ids, r.id, ids],
+    );
+    ensure(!inFlight, '须先处理待复核或在途交易');
+  }
 }
 async function check(db: Db, c: Catalog, a: Actor, r: Entry, review = false) {
   ensure(allowed(c, a, r, review) && !hasPrivate(c, a, r), '档案或字段超出授权', 403);
@@ -255,6 +267,12 @@ async function check(db: Db, c: Catalog, a: Actor, r: Entry, review = false) {
       uuid(r.data.attachment),
       r.company,
     ]);
+    if (c.trading)
+      ensure(
+        !(await db.query('SELECT FROM r2_file_scope WHERE file=$1', [r.data.attachment])).length,
+        '业务凭据不可用作档案附件',
+        403,
+      );
     ensure(file && (review || file.owner_id === a.id), '附件未授权', 403);
   }
   if (!managed(r.kind)) {

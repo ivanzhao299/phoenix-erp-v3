@@ -19,6 +19,7 @@ export type Line = {
 };
 export type Move = { lot: string; location: string; status: string; qty: number };
 export type Data = {
+  trade?: Record<string, string>;
   moves?: Move[];
   measures?: { id: string; version: number; value: number }[];
   openingLots?: {
@@ -179,6 +180,23 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
     const p = c.index.get(id);
     return !!p && c.can(actor, 'read', p);
   };
+  if (d.kind.startsWith('t.')) {
+    const rights: Record<string, Action[]> = {
+      't.count': ['stock', 'confirm'],
+      't.loss': ['stock', 'post'],
+      't.transfer': ['dispatch', 'confirm'],
+      't.transferOut': ['dispatch', 'post'],
+      't.transferIn': ['receive', 'post'],
+      't.issue': ['post', 'consume'],
+      't.fieldReceive': ['post', 'consume'],
+      't.restore': ['consume', 'post'],
+      't.consume': ['consume', 'cost'],
+      't.cost': ['cost'],
+      't.work': ['packaging', 'confirm'],
+      't.pack': ['packaging', 'post'],
+    };
+    if (!c.trading || !rights[d.kind]?.some((k) => c.can(actor, k, w)) || !read(r.house)) return false;
+  }
   if (d.kind === 'admission') return c.can(actor, 'close', w) && wholeInventory(c, actor, w);
   if ((d.kind === 'close' || (d.kind === 'inspection' && !r.sku)) && !wholeInventory(c, actor, w))
     return false;
@@ -319,6 +337,10 @@ export class Operations {
       id,
     ]);
     ensure(f, '附件范围无效', 403);
+    if (this.c.trading) {
+      const [scope] = await this.db.query('SELECT anchor FROM r2_file_scope WHERE file=$1', [id]);
+      if (this.b.op === 'trade' || scope) ensure(scope?.anchor === anchor.id, '凭据与当前作业对象不符', 403);
+    }
     return id;
   }
 }

@@ -56,8 +56,8 @@ export class WmsService {
     if (!db.queryRunner?.isTransactionActive || !Number.isSafeInteger(row.qty) || !row.qty)
       throw new Error('Invalid inventory transaction');
     await db.query('SELECT src.id FROM r1_lots l JOIN r1_documents src ON src.id=l.doc WHERE l.id=$1 FOR UPDATE OF src', [row.lot]);
-    const [eligible] = await db.query(`SELECT l.id FROM r1_lots l JOIN r1_documents d ON d.id=$2
-      AND d.anchor=l.warehouse AND d.company=l.company AND d.version=$6 AND d.data->>'location'=$3::uuid::text
+    const [eligible] = await db.query(`SELECT l.id,d.kind,d.id=l.doc AS fresh FROM r1_lots l JOIN r1_documents d ON d.id=$2
+      AND d.anchor=l.warehouse AND d.company=l.company AND d.version=$6
       JOIN r1_steps a ON a.doc=d.id AND a.version=d.version AND a.actor=$9
         AND a.snapshot->'data'=d.data AND a.snapshot->>'stage'=d.stage
       JOIN r0_records p ON p.id=$3 AND p.kind='location' AND p.company=l.company::text AND p.state='ACTIVE'
@@ -68,7 +68,11 @@ export class WmsService {
         AND s.data->>'value'=$4
       WHERE l.id=$1 AND NOT EXISTS(SELECT 1 FROM r1_documents c WHERE c.anchor=l.warehouse
         AND c.kind='close' AND c.stage='SEALED' AND c.data->>'day'>=$5)
-      AND ((d.kind IN ('opening','handover') AND d.stage='POSTED' AND d.id=l.doc AND l.line=$7
+      AND NOT EXISTS(SELECT FROM r1_documents c WHERE c.kind='t.count' AND c.stage='PENDING'
+        AND c.company=l.company AND c.data->>'location'=p.id::text)
+      AND NOT EXISTS(SELECT FROM r1_documents c WHERE c.kind='t.month' AND c.stage='SEALED'
+        AND c.company=l.company AND c.data->'trade'->>'period'>=left($5,7))
+      AND ((d.data->>'location'=$3::uuid::text AND ((d.kind IN ('opening','handover') AND d.stage='POSTED' AND d.id=l.doc AND l.line=$7
           AND $8::int=l.qty AND $4='QUARANTINE' AND $10::bigint IS NULL
           AND NOT EXISTS(SELECT FROM inv_ledger WHERE lot=l.id))
         OR (d.kind='inspection' AND d.stage='APPLIED' AND d.data->>'lot'=l.id::text
@@ -83,10 +87,40 @@ export class WmsService {
           AND EXISTS(SELECT FROM inv_ledger e JOIN r1_documents h ON h.id=e.doc AND h.kind='handover'
             AND h.stage='POSTED' AND h.version=e.version AND h.version=(d.data->>'referenceVersion')::int
             WHERE e.seq=$10 AND e.doc=l.doc AND e.lot=l.id AND e.location=p.id AND e.status=$4
-              AND e.qty>0 AND e.qty=-$8 AND NOT EXISTS(SELECT FROM inv_ledger WHERE lot=l.id AND seq<>e.seq))))
+              AND e.qty>0 AND e.qty=-$8 AND NOT EXISTS(SELECT FROM inv_ledger WHERE lot=l.id AND seq<>e.seq)))))
+        OR (d.stage='POSTED' AND $10 IS NULL AND d.data->>'inventoryDay'=$5
+          AND d.data->'moves'->($7::int-1)=jsonb_build_object('lot',l.id,'location',p.id,'status',$4::text,'qty',$8::int)
+          AND EXISTS(SELECT FROM r0_migrations WHERE name='Trading1798124400000' AND timestamp=1798124400000)
+          AND EXISTS(SELECT FROM r0_records k WHERE k.id=l.sku AND k.kind='sku' AND k.company=p.company AND k.state='ACTIVE')
+          AND ((d.kind IN ('t.issue','t.loss','t.transferOut','t.restore','t.transferIn') AND $7=1
+            AND jsonb_array_length(d.data->'moves')=1 AND d.data->>'lot'=l.id::text
+            AND d.data->>'sku'=l.sku::text AND d.data->>'location'=p.id::text AND abs($8)=(d.data->>'qty')::int
+            AND l.origin->>'unit'='g' AND (
+              (d.kind IN ('t.issue','t.loss','t.transferOut') AND $8<0 AND $4='AVAILABLE'
+                AND (d.kind='t.loss' OR l.expires>$5::text::date))
+              OR (d.kind='t.restore' AND $8>0 AND $4='QUARANTINE')
+              OR (d.kind='t.transferIn' AND l.doc=d.id AND $8=l.qty AND l.line=1
+                AND $4=CASE WHEN l.expires>$5::text::date THEN 'AVAILABLE' ELSE 'QUARANTINE' END)))
+          OR (d.kind='t.pack' AND l.expires>$5::text::date AND
+            (($7=1 AND d.data->>'location'=p.id::text AND d.data->>'lot'=l.id::text
+              AND $8=-(d.data->>'qty')::int AND $4=CASE WHEN l.origin->>'wip'='true' THEN 'QUARANTINE' ELSE 'AVAILABLE' END)
+            OR ($7 IN (2,3) AND d.data->>'target'=p.id::text AND d.data->>'sku'=l.sku::text
+              AND l.doc=d.id AND $8=l.qty AND $4='QUARANTINE' AND l.origin->>'parent'=d.data->>'lot'
+              AND ((l.line=1 AND l.id::text=d.data->'trade'->>'child') OR (l.line=2 AND l.id::text=d.data->'trade'->>'wipLot'))
+              AND EXISTS(SELECT FROM inv_ledger WHERE doc=d.id AND version=d.version AND leg=1 AND intent=$11)))))))
       FOR UPDATE OF d`, [row.lot,row.doc,row.location,row.status,row.inventory,row.version,row.leg,row.qty,
         row.actor,row.reversal ?? null,row.intent]);
     if (!eligible) throw new Error('Invalid inventory source or sealed day');
+    if (eligible.kind==='reversal' || (eligible.kind==='inspection' && row.status==='DAMAGED' && row.qty<0)) {
+      const [enabled] = await db.query("SELECT FROM r0_migrations WHERE name='Trading1798124400000'");
+      if (enabled && (await db.query('SELECT FROM r2_values WHERE lot=$1',[row.lot])).length)
+        throw new Error('Valued inventory requires a financial adjustment');
+    }
+    if (eligible.kind.startsWith('t.')) {
+      const [valuation] = await db.query(`SELECT lot FROM r2_values WHERE lot=$1
+        AND (NOT $2::boolean OR (doc=$3 AND version=$4))`, [row.lot,eligible.fresh,row.doc,row.version]);
+      if (!valuation) throw new Error('Missing inventory valuation');
+    }
     await db.query(`INSERT INTO inv_ledger(lot,location,doc,version,leg,actor,inventory,policy,intent,qty,status,reversal,at_time)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,clock_timestamp())`,
       [row.lot,row.location,row.doc,row.version,row.leg,row.actor,row.inventory,row.policy,row.intent,row.qty,row.status,row.reversal ?? null]);

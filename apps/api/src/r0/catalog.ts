@@ -198,6 +198,10 @@ export const actions = [
   'stock',
   'audit',
   'sell',
+  'cost',
+  'consume',
+  'packaging',
+  'financeView',
 ] as const;
 export type Action = (typeof actions)[number];
 export function fieldRight(key: string): Action {
@@ -306,6 +310,7 @@ export class Catalog {
     private readonly now = Date.now(),
     public readonly safeHouses = new Set<string>(),
     public readonly operations = false,
+    public readonly trading = false,
   ) {
     this.index = new Map(items.map((r) => [r.id, r]));
     ensure(this.index.size === items.length && Number.isFinite(now), '档案标识重复或核验时刻无效');

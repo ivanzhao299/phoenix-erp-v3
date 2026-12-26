@@ -1,3 +1,4 @@
+import { uploadProof } from './evidence';
 import { useEffect, useState, FormEvent } from 'react';
 import { pendingRequest, reserveRequest, releaseRequest } from './intent-store';
 import { resolveIntent, request, useOffline, Snapshot, Fields, title, when, download } from './client';
@@ -450,27 +451,14 @@ export function OperationsDesk({
       reserved = id;
       const file = fd.get('file');
       if (file instanceof File && file.size) {
-        if (file.size > 2097152) throw Error('附件不得超过 2 MB');
-        const content = await new Promise<string>((resolve, reject) => {
-          const r = new FileReader();
-          r.onload = () => resolve(String(r.result).split(',')[1]);
-          r.onerror = () => reject(Error('无法读取附件'));
-          r.readAsDataURL(file);
-        });
-        const upload = {
-          company: context || item(action.house || action.location)?.company,
-          anchor: action.house || action.location,
-          content,
-        };
-        // Only the digest and a separate opaque request ID survive a lost upload response.
-        // A different user, scope, action or file cannot consume the pending upload.
-        const bytes = new TextEncoder().encode(JSON.stringify([snap.me.id, op, upload]));
-        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-        const slot = 'pilot-upload-' + Array.from(digest, (n) => n.toString(16).padStart(2, '0')).join('');
-        const uploadId = await reserveRequest(slot, crypto.randomUUID());
         uploading = true;
-        action.file = (await request('upload', { ...upload, key: uploadId })).id;
-        await releaseRequest(slot, uploadId);
+        action.file = await uploadProof(
+          file,
+          snap.me.id,
+          op,
+          context || item(action.house || action.location)?.company,
+          action.house || action.location,
+        );
         uploading = false;
       }
       sent = true;

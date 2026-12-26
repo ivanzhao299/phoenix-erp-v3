@@ -11,6 +11,7 @@ import { auditRows, decide, eligible, freeze, pendingFile, submit, view } from '
 
 const direct = [
   'opsBoard',
+  'tradeBoard',
   'opsReceipt',
   'ncrDetail',
   'ncrExport',
@@ -62,13 +63,14 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
   switch (b.action) {
     case 'ops':
     case 'opsBoard':
+    case 'tradeBoard':
     case 'opsReceipt':
     case 'ncrDetail':
     case 'ncrExport':
     case 'inspectionExport':
       return operations(db, c, a, b, trace);
     case 'view':
-      return { ...(await view(db, a, c)), operations: c.operations };
+      return { ...(await view(db, a, c)), operations: c.operations, trading: c.trading };
     case 'draft':
     case 'submit':
     case 'preflight':
@@ -228,6 +230,8 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
         content,
         company,
       ]);
+      if (c.trading && b.anchor && c.index.get(uuid(b.anchor))?.kind !== 'supplier')
+        await db.query('INSERT INTO r2_file_scope(file,anchor) VALUES($1,$2)', [id, b.anchor]);
       return { id };
     }
     case 'convert': {

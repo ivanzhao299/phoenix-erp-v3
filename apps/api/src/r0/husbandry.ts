@@ -204,6 +204,16 @@ export async function husbandry(x: Operations) {
       };
       if (data.broken || data.abnormal) data.proof = field(b.proof, '破损及异常处置凭据');
       Object.assign(data, production(x, h, data));
+      ensure(
+        !x.docs.some(
+          (d) =>
+            d.kind === 't.cost' &&
+            d.data.flock === f.id &&
+            d.data.trade?.production === data.day &&
+            d.stage !== 'VOID',
+        ),
+        '已有成本申请，请先处理成本差异',
+      );
       return x.create('report', b.draft === true ? 'DRAFT' : 'PENDING', h, data);
     }
     case 'submitReport':
@@ -244,6 +254,16 @@ export async function husbandry(x: Operations) {
       const sku = x.item(r.data.sku, 'sku', h.company);
       x.right(sku, 'read');
       x.right(sku, 'read', x.user(d.author));
+      ensure(
+        !x.docs.some(
+          (o) =>
+            o.kind === 't.cost' &&
+            o.data.flock === r.data.flock &&
+            o.data.trade?.production === r.data.day &&
+            o.stage !== 'VOID',
+        ),
+        '成本已核认或待核认，禁止直接更正',
+      );
       const q = x.quantity(r.id),
         qty = d.data.qty!;
       ensure(qty >= q.held + q.posted && !q.held, '不可低于已分配数，请先退回在途交接');

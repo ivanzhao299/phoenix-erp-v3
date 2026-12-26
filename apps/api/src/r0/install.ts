@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import { EntityManager, MigrationExecutor } from 'typeorm';
 import {
+  booksRead,
   stockLogs,
   stockRead,
   appendOnly,
@@ -87,9 +88,10 @@ async function seed(db: EntityManager, input: Settings) {
 }
 
 // Explicit operator action only. No Nest startup hook, application datasource or legacy migrations.
-export async function install(settings: Settings, operations = false) {
+export async function install(settings: Settings, operations = false, trading = false) {
+  operations = operations || trading;
   const input = Object.fromEntries(Object.entries(settings).filter(([key]) => key.startsWith('R0_')));
-  const source = await connection(input, true, operations).initialize();
+  const source = await connection(input, true, operations, trading).initialize();
   try {
     const role = setting(input, 'RUNTIME_ROLE');
     const name = setting(input, 'DATABASE');
@@ -113,12 +115,20 @@ export async function install(settings: Settings, operations = false) {
         GRANT INSERT ON ${stockLogs.join(',')} TO "${role}";
         GRANT INSERT,UPDATE ON r1_documents TO "${role}"`);
       };
+      const grantTrading = () => db.query(`GRANT SELECT,INSERT ON ${booksRead.join(',')} TO "${role}"`);
       if (shape.marker) {
         await db.query('SELECT pg_advisory_xact_lock(1798117200)');
         const ready = await verifyGovernance(db, input, false);
-        if (!operations || ready) return 'UNCHANGED';
+        if (
+          !operations ||
+          (ready &&
+            (!trading ||
+              (await db.query("SELECT 1 FROM r0_migrations WHERE name='Trading1798124400000'")).length))
+        )
+          return 'UNCHANGED';
         await new MigrationExecutor(source, db.queryRunner).executePendingMigrations();
-        await grantOperations();
+        if (!ready) await grantOperations();
+        if (trading) await grantTrading();
         await verifyGovernance(db, input, false);
         return 'UPGRADED';
       }
@@ -139,6 +149,7 @@ export async function install(settings: Settings, operations = false) {
         GRANT INSERT ON ${appendOnly.join(',')} TO "${role}";
         GRANT INSERT,UPDATE ON ${mutable.join(',')} TO "${role}"`);
       if (operations) await grantOperations();
+      if (trading) await grantTrading();
       await verifyGovernance(db, input, false);
       return 'CREATED';
     });
@@ -149,11 +160,12 @@ export async function install(settings: Settings, operations = false) {
 
 if (require.main === module) {
   const operations = process.argv.length === 3 && process.argv[2] === '--operations';
-  if (process.argv.length !== 2 && !operations) {
+  const trading = process.argv.length === 3 && process.argv[2] === '--trading';
+  if (process.argv.length !== 2 && !operations && !trading) {
     console.error('R0_INSTALL=UNSUPPORTED_MODE');
     process.exitCode = 1;
   } else {
-    install(process.env, operations)
+    install(process.env, operations, trading)
       .then((result) => console.log('R0_INSTALL=' + result))
       .catch(() => {
         // Driver errors can contain query values. Do not log them.

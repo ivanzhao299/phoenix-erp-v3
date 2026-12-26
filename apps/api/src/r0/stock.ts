@@ -27,6 +27,22 @@ export async function leg(
   reversal?: string,
 ) {
   const policy = calendar(x.c, x.item(d.anchor, 'warehouse'), x.now);
+  if (x.c.trading) {
+    ensure(
+      !x.docs.some(
+        (o) =>
+          o.company === d.company &&
+          o.kind === 't.month' &&
+          o.stage === 'SEALED' &&
+          o.data.trade!.period >= policy.inventory.slice(0, 7),
+      ),
+      '财务期间已封存',
+    );
+    ensure(
+      !x.docs.some((o) => o.kind === 't.count' && o.stage === 'PENDING' && o.data.location === location),
+      '库位盘点冻结中',
+    );
+  }
   await WmsService.postPilotLeg(x.db, {
     lot,
     location,
@@ -233,7 +249,12 @@ export async function stock(x: Operations) {
       '该批次的不合格报告尚未结案',
     );
   }
-  if (!to) ensure(r.cost_state === 'UNKNOWN', '计价批须先核认损失');
+  if (!to)
+    ensure(
+      r.cost_state === 'UNKNOWN' &&
+        (!x.c.trading || !(await x.db.query('SELECT FROM r2_values WHERE lot=$1', [lot])).length),
+      '计价批须先核认损失',
+    );
   const [balance] = await x.db.query(
     'SELECT qty FROM inv_batches WHERE lot=$1 AND location=$2 AND status=$3',
     [lot, loc.id, from],
@@ -241,6 +262,7 @@ export async function stock(x: Operations) {
   ensure(Number(balance?.qty) >= qty, '对应状态实存不足');
   const standard = type === '放行' ? x.standard(sku) : undefined;
   if (standard) {
+    ensure(!r.origin.wip, '在制批仅可续包');
     ensure(r.until > calendar(x.c, w, x.now).inventory, '过期不得放行');
     if (r.origin.report) {
       const report = x.get(r.origin.report, 'report', ['CONFIRMED']);
@@ -465,6 +487,12 @@ export async function handover(x: Operations) {
       lines.every((l) => l.extra === l.returned),
       '请先结清差额',
     );
+    if (x.c.trading)
+      ensure(
+        !(await x.db.query('SELECT FROM r1_lots l JOIN r2_values v ON l.id=v.lot WHERE l.doc=$1', [d.id]))
+          .length,
+        '已计价来源不可直接冲销',
+      );
     const entries: {
       seq: string;
       doc: string;
