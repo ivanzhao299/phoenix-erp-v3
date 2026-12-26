@@ -1,3 +1,5 @@
+import { monitor, monitorBoard } from './monitor';
+import { trialEnabled, installed } from './trial-registry';
 import { Actor, Db, ensure, event, uuid } from './core';
 import { Catalog } from './catalog';
 import { Body } from './identity';
@@ -13,6 +15,16 @@ export async function operations(db: Db, c: Catalog, a: Actor, b: Body, trace: s
   ensure(c.operations, '作业模块尚未安装', 403);
   ensure(a.office === 'MEMBER', '管理身份不可代办业务', 403);
   const x = await new Operations(db, c, a, b, trace).init();
+  if (b.action === 'monitorBoard') {
+    ensure(await installed(db), '监测未安装', 403);
+    const on = await trialEnabled(db, '36');
+    if (!on) {
+      const history = await db.query("SELECT 1 FROM r3_trial WHERE module='36' AND NOT enabled");
+      ensure(history.length && x.docs.some(d => d.data.trade?.module === '36' && d.company === b.company &&
+        operationVisible(c, a, d, x.docs)), '监测未启用', 403);
+    }
+    return monitorBoard(x, on);
+  }
   if (b.action === 'ncrDetail' || b.action === 'ncrExport') return reportRead(x);
   if (b.action === 'inspectionExport') {
     // Recheck the complete displayed selection. A stale, mixed or revoked selection fails as a unit.
@@ -248,6 +260,9 @@ export async function operations(db: Db, c: Catalog, a: Actor, b: Body, trace: s
   }
   let d;
   switch (b.op) {
+    case 'monitor':
+      d = await monitor(x);
+      break;
     case 'trade':
       d = await trade(x);
       break;

@@ -1,3 +1,4 @@
+import { registeredTrials } from './trial-registry';
 import { operations } from './operations';
 import { operationVisible } from './operations-store';
 import { checkedAttachment } from './attachments';
@@ -11,6 +12,7 @@ import { auditRows, decide, eligible, freeze, pendingFile, submit, view } from '
 
 const direct = [
   'opsBoard',
+  'monitorBoard',
   'tradeBoard',
   'opsReceipt',
   'ncrDetail',
@@ -64,6 +66,7 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
   switch (b.action) {
     case 'ops':
     case 'opsBoard':
+    case 'monitorBoard':
     case 'tradeBoard':
     case 'opsReceipt':
     case 'ncrDetail':
@@ -71,7 +74,8 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
     case 'inspectionExport':
       return operations(db, c, a, b, trace);
     case 'view':
-      return { ...(await view(db, a, c)), operations: c.operations, trading: c.trading };
+      return { ...(await view(db, a, c)), operations: c.operations, trading: c.trading,
+        trials: c.trading && a.office === 'MEMBER' ? await registeredTrials(db) : [] };
     case 'draft':
     case 'submit':
     case 'preflight':

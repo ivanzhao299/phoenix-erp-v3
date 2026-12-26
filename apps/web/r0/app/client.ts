@@ -55,6 +55,7 @@ export type User = {
 export type Snapshot = {
   operations: boolean;
   trading?: boolean;
+  trials?: string[];
   delayed: number;
   trend: { id: string; version: number; changed_at: string }[];
   reset?: { approved: boolean };
@@ -172,6 +173,18 @@ export async function request<T = Record<string, string>>(action: string, body: 
 export const when = (date?: string) =>
   date ? new Date(date).toLocaleString('zh-CN', { hour12: false }) : '—';
 export const title: Fields = {
+  shop: '门店与终端',
+  shelf: '门店价目',
+  sensor: '环境监测通道',
+  pos: '门店收银办理',
+  shopLead: '门店独立复核',
+  claim: '个人报销办理',
+  claimReview: '报销复核',
+  expense: '供应商费用办理',
+  expenseReview: '费用复核',
+  monitor: '环境告警处置',
+  alarmReview: '告警独立复核',
+  telemetry: '设备采集',
   active: '有效档案',
   overview: '工作概览',
   house: '鸡舍',
@@ -188,6 +201,7 @@ export const title: Fields = {
   consume: '耗用签收',
   packaging: '包装',
   treasury: '核销与冲减复核',
+  environment: '环境监测',
   settlements: '收付与关账',
   recalls: '召回与追收',
   pay: '资金执行',
