@@ -1,12 +1,74 @@
 import { ensure, field } from './core';
 import { Business, allocation, freshLot, grams, meta, move, n, total } from './trade-store';
 import { withdrawal } from './conversion';
-import { calendar } from './operations-store';
+import { calendar, operationVisible } from './operations-store';
 
 export async function warehouseOps(t: Business) {
   const { x, w } = t,
     { a, b } = x,
     proof = field(b.proof, '核验凭据');
+  if (b.task === 'recall') {
+    t.right('release');
+    const l = t.lot(b.lot, false);
+    ensure(l.origin.report, '只开放有来源报告的蛋品召回');
+    const report = x.get(l.origin.report, 'report', ['CONFIRMED']);
+    t.item(report.anchor, 'house', 'release');
+    ensure(!t.by('recall', report.id).length, '该来源已进入召回');
+    const lots = t.lots.filter((v) => v.origin.report === report.id);
+    const scopes = new Map<string, Business>();
+    for (const id of new Set(lots.map((o) => o.warehouse))) {
+      const target = id === w.id ? t : await new Business(x, t.item(id, 'warehouse', 'release')).init();
+      target.requireOpen();
+      scopes.set(id, target);
+    }
+    const ids = lots.map((v) => v.id);
+    const stock = await x.db.query(
+      "SELECT * FROM inv_batches WHERE lot=ANY($1::uuid[]) AND status IN ('AVAILABLE','RESERVED') ORDER BY lot,location,status",
+      [ids],
+    );
+    const groups = new Map<string, ReturnType<typeof move>[]>();
+    for (const row of stock) {
+      const id = lots.find((o) => o.id === row.lot)!.warehouse;
+      scopes.get(id)!.location(row.location, 'release');
+      const moves = groups.get(id) || [];
+      moves.push(
+        move(row.lot, row.location, -row.qty, row.status),
+        move(row.lot, row.location, Number(row.qty), 'FROZEN'),
+      );
+      groups.set(id, moves);
+    }
+    const sales = t.by('signed').filter((d) => ids.includes(d.data.lot!));
+    const shipped = t.by('ship').filter((d) => ids.includes(d.data.lot!));
+    const outstanding =
+      total(shipped) - total(sales) - total(t.by('back').filter((d) => ids.includes(d.data.lot!)));
+    const sold = total(sales) - total(t.by('return').filter((d) => ids.includes(d.data.lot!)));
+    for (const lot of lots) t.item(lot.sku, 'sku');
+    ensure(
+      sales.every((d) => operationVisible(x.c, x.a, d, x.docs)),
+      '需要全部销售去向权限',
+      403,
+    );
+    for (const [id, scope] of scopes) {
+      if (id === w.id) continue;
+      await scope.move(
+        'recall',
+        { linked: '1' },
+        { ref: report.id, house: report.anchor, lot: lots.find((o) => o.warehouse === id)!.id, proof },
+        groups.get(id) || [],
+      );
+    }
+    return t.move(
+      'recall',
+      {
+        sold: String(sold),
+        transit: String(outstanding),
+        affected: String(lots.length),
+        external: field(b.external, '召回编号'),
+      },
+      { ref: report.id, house: report.anchor, lot: l.id, proof, qty: total([report]) },
+      groups.get(w.id) || [],
+    );
+  }
   if (b.task === 'count') {
     t.right('stock');
     const l = t.lot(b.lot, false),

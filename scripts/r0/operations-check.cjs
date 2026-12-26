@@ -20,7 +20,7 @@ async function browserBoard(runtime, appDb, company, seed, proof, document, valu
   try {
     const login = 'inventory-reader';
     const { id: uid, credential: ticket } = await invite(appDb.manager, login, login, login, 'MEMBER', proof);
-    const set = await seed('set', { actions: 'read,stock,close,inspect'+(valuation?',attachment,cost,financeView,buy,sell':'') }, 'ROOT');
+    const set = await seed('set', { actions: 'read,stock,close,inspect'+(valuation?.settlement?',treasury':'')+(valuation?',attachment,cost,financeView,buy,sell':'') }, 'ROOT');
     const role = await seed('role', { set }, 'ROOT');
     const grant = await seed(
       'grant',
@@ -52,7 +52,8 @@ async function browserBoard(runtime, appDb, company, seed, proof, document, valu
     if (valuation) await valuation({page,button});
     else assert.equal(await button('成本与调拨').count(), 0);
     await button('库存与质检').click();
-    const summary = page.locator('summary').filter({ hasText: /出入库流水.*3 笔/ });
+    const ledgerCount=valuation?.settlement ? 5 : 3;
+    const summary = page.locator('summary').filter({ hasText: new RegExp('出入库流水.*'+ledgerCount+' 笔') });
     await summary.click();
     await page
       .getByText(/原批 .*流水/)
@@ -71,7 +72,7 @@ async function browserBoard(runtime, appDb, company, seed, proof, document, valu
     const { me, operations } = await call(peer, 'view', {}, auth);
     assert.equal(operations, true);
     auth.sid = me.sid;
-    assert.equal((await call(peer, 'opsBoard', { company }, auth)).ledger.length, 3);
+    assert.equal((await call(peer, 'opsBoard', { company }, auth)).ledger.length, ledgerCount);
     await appDb.query("UPDATE r0_records SET state='FROZEN' WHERE id=$1", [grant]);
     assert.equal((await call(base, 'opsBoard', { company }, auth)).ledger.length, 0);
     await page.reload();

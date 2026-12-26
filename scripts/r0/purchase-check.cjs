@@ -9,6 +9,7 @@ const { Business } = require('../../apps/api/dist/r0/trade-store');
 async function purchase(
   { appDb: db, args },
   { company, warehouse, location, member, seed, proof, op, ref, peer, call, upload, outside, browser },
+  settlement,
 ) {
   await install(args, true, true);
   const a = await member('buyer', 'buy,receive,confirm,attachment'),
@@ -17,7 +18,11 @@ async function purchase(
     raw = await seed('location', { zone: await seed('zone', { warehouse, purpose: '原料' }) });
   const project = await seed('project', {}),
     foreign = await seed('project', {}, id()),
-    party = await seed('supplier', { term: '30', currency: 'CNY' });
+    party = await seed('supplier', {
+      term: '30',
+      currency: 'CNY',
+      ...(settlement ? { bank: 'fixture-ref' } : {}),
+    });
   const material = await seed('material', {
       type: '饲料',
       unit: 'kg',
@@ -30,7 +35,7 @@ async function purchase(
   const act = (u, task, data = {}, ds) => op(u, 'trade', { warehouse, task, proof, ...data }, ds);
   const { day: production } = await read(c);
   const form = { project, sku, quantity: '10', key: id() };
-  if (process.argv.includes('--browser')) {
+  if (!settlement && process.argv.includes('--browser')) {
     await browser(async ({ page, button }) => {
       await button('采购与验收').click();
       await button('新建采购申请').click();
@@ -160,6 +165,26 @@ async function purchase(
   assert.equal(result.totals.STOCK, '10000');
   assert.equal(result.purchases.filter((d) => d.kind === 't.receipt').length, 2);
   const first = result.purchases.find((d) => d.kind === 't.receipt' && d.qty === 60000);
+  if (settlement)
+    return settlement({
+      db,
+      act,
+      read,
+      seed,
+      member,
+      warehouse,
+      upload,
+      ref,
+      project,
+      party,
+      peer,
+      proof,
+      browser,
+      call,
+      a,
+      first,
+      second: result.purchases.find((d) => d.kind === 't.receipt' && d.qty === 40000),
+    });
   const treasury = await member('treasury', 'treasury,post');
   const reversal = { ...ref(first), kg: '5', external: 'PR5', file: await upload(a, warehouse) };
   await db.query("UPDATE r0_records SET state='FROZEN' WHERE id=$1", [party]);
@@ -177,13 +202,15 @@ async function purchase(
   await assert.rejects(act(a, 'postPayment'), /未知经营动作/);
   console.log('D2_PURCHASE=PASS accepted_g=100000 AP=10000 returned_g=2000 retry=1 rollback=1');
 }
-withDatabase((ctx) => exercise(ctx, (f) => purchase(ctx, f)), true).catch((e) => {
-  console.error(
-    e.message?.slice(0, 220),
-    e.stack
-      ?.split('\n')
-      .filter((l) => l.includes('/r0/'))
-      .slice(0, 5),
-  );
-  process.exitCode = 1;
-});
+module.exports = { purchase };
+if (require.main === module)
+  withDatabase((ctx) => exercise(ctx, (f) => purchase(ctx, f)), true).catch((e) => {
+    console.error(
+      e.message?.slice(0, 220),
+      e.stack
+        ?.split('\n')
+        .filter((l) => l.includes('/r0/'))
+        .slice(0, 5),
+    );
+    process.exitCode = 1;
+  });

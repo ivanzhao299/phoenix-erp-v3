@@ -205,6 +205,8 @@ export const actions = [
   'packaging',
   'deliver',
   'treasury',
+  'pay',
+  'settle',
   'financeView',
 ] as const;
 export type Action = (typeof actions)[number];

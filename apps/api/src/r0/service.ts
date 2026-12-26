@@ -50,7 +50,8 @@ function attachmentCompany(c: Catalog, a: Actor, b: Body) {
           (anchor.kind === 'supplier' ||
             (c.operations &&
               a.office === 'MEMBER' &&
-              ['house', 'warehouse', 'location'].includes(anchor.kind))) &&
+              (['house', 'warehouse', 'location'].includes(anchor.kind) ||
+                (c.trading && anchor.kind === 'cash' && c.can(a, 'treasury', anchor))))) &&
           c.active(anchor))) &&
       c.can(a, 'attachment', owner) &&
       c.can(a, 'read', owner),
@@ -267,6 +268,20 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
           '无单据凭据权限',
           403,
         );
+      if (business?.data?.trade?.account) {
+        const account = c.index.get(business.data.trade.account);
+        ensure(
+          account &&
+            account.kind === 'cash' &&
+            account.company === business.company &&
+            c.can(a, 'read', account) &&
+            c.can(a, 'attachment', account) &&
+            (await db.query('SELECT 1 FROM r2_file_scope WHERE file=$1 AND anchor=$2', [id, account.id]))
+              .length,
+          '无资金凭据权限',
+          403,
+        );
+      }
       if (business) {
         const data = business.data as import('./operations-store').Data;
         const refs = [
@@ -288,7 +303,10 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
       const anchor = business && c.index.get(business.anchor);
       const parent = b.document
         ? anchor &&
-          c.active(anchor) &&
+          (c.active(anchor) ||
+            (business.kind === 't.open' &&
+              anchor.kind === 'cash' &&
+              business.data.trade?.account === anchor.id)) &&
           c.can(a, 'read', anchor) &&
           c.can(a, 'attachment', anchor) &&
           (!business.location ||

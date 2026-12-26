@@ -18,8 +18,9 @@ export type Line = {
   standardVersion: number;
 };
 export type Move = { lot: string; location: string; status: string; qty: number };
+export type Allocation = { debt: string; version: number; amount: string; project?: string };
 export type Data = {
-  allocations?: { debt: string; version: number; amount: string; project?: string }[];
+  allocations?: Allocation[];
   trade?: Record<string, string>;
   moves?: Move[];
   measures?: { id: string; version: number; value: number }[];
@@ -141,6 +142,38 @@ export function qualityRight(c: Catalog, actor: Actor, d: Doc, action: 'inspect'
   });
 }
 
+export function companyTradeScope(c: Catalog, actor: Actor, company: string, action: Action) {
+  return c.items
+    .filter(
+      (i) =>
+        i.company === company &&
+        [
+          'cash',
+          'warehouse',
+          'location',
+          'supplier',
+          'customer',
+          'sku',
+          'house',
+          'project',
+          'driver',
+          'vehicle',
+          'price',
+          'zone',
+          'material',
+          'farm',
+          'station',
+          'source',
+          'pack',
+          'grade',
+          'standard',
+        ].includes(i.kind),
+    )
+    .every(
+      (i) => c.can(actor, 'read', i) && (!['warehouse', 'cash'].includes(i.kind) || c.can(actor, action, i)),
+    );
+}
+
 export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] = []): boolean {
   if (d.kind === 'ncr') {
     const src = docs.find(
@@ -188,6 +221,15 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
     )
       return false;
     const rights: Record<string, Action[]> = {
+      't.open': ['treasury', 'financeView'],
+      't.payment': ['treasury', 'financeView'],
+      't.reverseApply': ['treasury', 'financeView'],
+      't.reversePayment': ['treasury', 'financeView'],
+      't.month': ['settle', 'financeView'],
+      't.reopen': ['settle', 'financeView'],
+      't.recall': ['release'],
+      't.recallNotice': ['release'],
+      't.recovery': ['release'],
       't.request': ['buy', 'confirm'],
       't.order': ['buy', 'receive'],
       't.arrival': ['receive', 'inspect', 'accept'],
@@ -230,6 +272,52 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
       ![r.trade?.party, r.trade?.priceId, r.trade?.project].every(read)
     )
       return false;
+    if (['t.open', 't.payment', 't.reverseApply', 't.reversePayment'].includes(d.kind)) {
+      const account = c.index.get(r.trade?.account || '');
+      if (
+        !account ||
+        account.kind !== 'cash' ||
+        account.company !== d.company ||
+        !read(account.id) ||
+        !read(r.trade?.party) ||
+        !read(r.trade?.project) ||
+        !(['treasury', 'financeView'] as const).some((k) => c.can(actor, k, w) && c.can(actor, k, account))
+      )
+        return false;
+      if (
+        d.kind !== 't.open' &&
+        (!r.allocations?.length ||
+          !r.allocations.every((line) => {
+            const debt = docs.find((o) => o.id === line.debt);
+            return (
+              debt &&
+              ['t.receipt', 't.signed', 't.return', 't.discount', 't.purchaseBack'].includes(debt.kind) &&
+              debt.anchor === d.anchor &&
+              debt.company === d.company &&
+              debt.stage === 'POSTED' &&
+              debt.version === line.version &&
+              debt.data.trade?.party === r.trade?.party &&
+              debt.data.trade?.project === line.project &&
+              operationVisible(c, actor, debt, docs)
+            );
+          }))
+      )
+        return false;
+    }
+    if (
+      ['t.month', 't.reopen'].includes(d.kind) &&
+      !companyTradeScope(c, actor, d.company, 'financeView') &&
+      !(
+        companyTradeScope(c, actor, d.company, 'settle') && companyTradeScope(c, actor, d.company, 'treasury')
+      )
+    )
+      return false;
+    if (d.kind === 't.recallNotice') {
+      const signed = docs.find(
+        (o) => o.id === r.trade?.ticket && o.kind === 't.signed' && o.company === d.company,
+      );
+      if (!signed || !operationVisible(c, actor, signed, docs)) return false;
+    }
     if (!c.trading || !rights[d.kind]?.some((k) => c.can(actor, k, w)) || !read(r.house)) return false;
   }
   if (d.kind === 'admission') return c.can(actor, 'close', w) && wholeInventory(c, actor, w);
