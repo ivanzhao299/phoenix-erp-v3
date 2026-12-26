@@ -9,6 +9,33 @@ const { install } = require('../../apps/api/dist/r0/install');
 const { connection, verifyGovernance } = require('../../apps/api/dist/r0/storage');
 const { trialModules, configureTrial, suspendRestoredTrials } = require('../../apps/api/dist/r0/trials');
 
+const { Expansion1798128000000 } = require('../../apps/api/dist/database/migrations/r0/1798128000000-Expansion');
+
+async function checkRollback(owner, registered) {
+  const qr = owner.createQueryRunner();
+  await qr.connect();
+  try {
+    await qr.startTransaction();
+    const migration = new Expansion1798128000000();
+    if (registered) {
+      await assert.rejects(migration.down(qr), /前向修复/);
+      const locks = await qr.query(`SELECT c.relname FROM pg_locks l JOIN pg_class c ON l.relation=c.oid
+        WHERE pid=pg_backend_pid() AND mode='AccessExclusiveLock' AND granted`);
+      for (const table of ['r0_records','r1_documents','r2_journal','r3_trial','r3_merchant','r3_channel','r3_lease','r3_readings'])
+        assert.ok(locks.some(r => r.relname === table), table);
+    } else {
+      const journal = () => qr.query('SELECT to_jsonb(j) AS row FROM r2_journal j ORDER BY 1');
+      const before = await journal();
+      await migration.down(qr);
+      assert.deepEqual(await journal(), before);
+      assert.deepEqual(await qr.query("SELECT to_regclass('r3_trial') AS trial"), [{trial:null}]);
+      assert.equal((await qr.query("SELECT enum_range(null::r2_book)::text AS books"))[0].books.includes('EXPENSE'),false);
+    }
+  } finally {
+    if (qr.isTransactionActive) await qr.rollbackTransaction();
+    await qr.release();
+  }
+}
 async function examine(ctx) {
   const { args, runtime, appDb } = ctx;
   const owner = await connection(args, true).initialize();
@@ -46,6 +73,8 @@ async function examine(ctx) {
       }
     }
     await verify();
+    await checkRollback(owner, false);
+    await verify();
     // Wrong instance and unrecognised candidate never enable a package. The operator can suspend both.
     const stale = owner.createQueryRunner();
     await stale.connect();
@@ -82,7 +111,9 @@ async function examine(ctx) {
     assert.deepEqual(await configureTrial(args, 'all', false), []);
     assert.deepEqual(await appDb.query('SELECT enabled FROM r3_trial'), [{ enabled: false }]);
     assert.equal((await appDb.query("SELECT 1 FROM r0_events WHERE verb='trial-disable'")).length, 1);
+    await checkRollback(owner, true);
     await verify();
+    console.log("E0_DOWN=PASS guarded=8 reversible=empty history=unchanged");
   } finally {
     await owner.destroy();
   }

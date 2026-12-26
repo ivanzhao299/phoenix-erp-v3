@@ -30,8 +30,9 @@ export class Expansion1798128000000 implements MigrationInterface {
  FROM r3_latest WHERE quality='VALID' GROUP BY 1,3;`);
   }
   async down(db: QueryRunner) {
-    // Keep trial registration stable between the guard and DROP, including disabled candidates.
-    await db.query('LOCK TABLE r3_trial IN ACCESS EXCLUSIVE MODE');
+    // Hold every source of the empty-state check until DROP and enum conversion commit.
+    await db.query(`LOCK TABLE r0_records,r1_documents,r2_journal,r3_trial,
+      r3_merchant,r3_channel,r3_lease,r3_readings IN ACCESS EXCLUSIVE MODE`);
     const [guard] = await db.query(`SELECT EXISTS(SELECT 1 FROM r3_trial)
  OR EXISTS(SELECT 1 FROM r3_lease) OR EXISTS(SELECT 1 FROM r3_merchant)
  OR EXISTS(SELECT 1 FROM r0_records WHERE kind IN ('shop','sensor','shelf'))
