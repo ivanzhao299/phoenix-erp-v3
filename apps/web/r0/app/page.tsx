@@ -376,7 +376,7 @@ export default function Home() {
           </button>
         </div>
         {nav('工作台', common)}
-        {!admin && s.trials?.includes('31') && scoped.some(r=>r.kind==='warehouse' && ['pos','shopLead'].some(k=>r.rights.includes(k))) && nav('门店及 POS', ['retail'])}
+        {!admin && s.trials?.includes('31') && scoped.some(r=>r.kind==='warehouse' && (['pos','shopLead'].some(k=>r.rights.includes(k)) || (r.rights.includes('post') && ['dispatch','receive'].some(k=>r.rights.includes(k)) && scoped.some(h=>h.kind==='shop' && [h.data.warehouse,h.data.supply].includes(r.id))))) && nav('门店及 POS', ['retail'])}
 
         {!admin &&
           s.operations &&

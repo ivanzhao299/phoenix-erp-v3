@@ -780,7 +780,8 @@ export class Catalog {
       case 'shop': {
         const zone = this.index.get(this.index.get(d.location)!.data.zone)!;
         ensure(
-          d.warehouse !== d.supply && this.index.get(d.supply)?.data.purpose === '成品' &&
+          // D1 packs in a finished-goods zone of the originating warehouse.
+          d.warehouse !== d.supply && ['原料', '成品'].includes(this.index.get(d.supply)?.data.purpose || '') &&
             zone.data.warehouse === d.warehouse &&
             zone.data.purpose === '成品' &&
             this.index.get(d.warehouse)?.data.purpose === '成品',

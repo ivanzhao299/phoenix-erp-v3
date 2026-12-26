@@ -216,9 +216,23 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
   };
   if (r.trade?.module === '31') {
     const shop = c.index.get(r.trade.shop);
-    if (!shop || shop.kind !== 'shop' || shop.company !== d.company || shop.data.warehouse !== w.id ||
-        ![shop.id, r.trade.shelf, r.sku, r.location, r.trade.supply, r.trade.pack].every(read)) return false;
-    return (['pos', 'shopLead'] as const).some(k => c.can(actor, k, w) && c.can(actor, k, shop));
+    const dest = shop && c.index.get(shop.data.warehouse);
+    if (!shop || shop.kind !== 'shop' || shop.company !== d.company || !dest || dest.company !== d.company ||
+        ![shop.id, dest.id, r.trade.shelf, r.sku, r.location, r.target, r.trade.supply, r.trade.pack].every(read)) return false;
+    const retail = (['pos', 'shopLead'] as const).some(k => c.can(actor, k, dest) && c.can(actor, k, shop));
+    if (['t.shopExcess', 't.excessBack'].includes(d.kind))
+      return dest.id === w.id && r.location === shop.data.location && r.trade.supply === shop.data.supply &&
+        ((c.can(actor, 'shopLead', dest) && c.can(actor, 'shopLead', shop)) ||
+          (c.can(actor, 'receive', dest) && c.can(actor, 'receive', shop) && c.can(actor, 'post', dest)));
+    if (!['t.restock', 't.restockOut', 't.restockIn'].includes(d.kind)) return dest.id === w.id && retail;
+    const source = c.index.get(shop.data.supply);
+    const out = d.kind === 't.restockOut';
+    if (!source || source.id !== r.trade.supply || source.company !== d.company ||
+        (out ? source.id !== w.id || r.trade.dest !== dest.id || r.target !== shop.data.location
+          : dest.id !== w.id || r.location !== shop.data.location)) return false;
+    return retail || (d.stage !== 'PENDING' && d.stage !== 'VOID' &&
+      ((c.can(actor, 'dispatch', source) && c.can(actor, 'post', source)) ||
+        (c.can(actor, 'receive', dest) && c.can(actor, 'receive', shop) && c.can(actor, 'post', dest))));
   }
   if (d.kind.startsWith('t.')) {
     if (

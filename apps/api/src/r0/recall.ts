@@ -22,6 +22,7 @@ export function exposures(t: Business, recall: Doc, readable: Readable, viewer =
     };
   });
   const transit = affected('ship').map((d) => n(d) - total(t.by('signed', d.id)) - total(t.by('back', d.id)));
+  for (const d of affected('restockOut')) transit.push(n(d) - total(t.by('restockIn', d.id)));
   const packagingLoss = affected('pack')
     .filter((d) => d.stage === 'POSTED')
     .reduce((sum, p) => sum + Number(meta(p).loss), 0);

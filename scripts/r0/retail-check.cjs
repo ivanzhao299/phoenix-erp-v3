@@ -59,6 +59,8 @@ async function run(ctx, f) {
   await enable(true);
   await assert.rejects(run(cashier, 'openShift', { float: '100', terminal: 'OTHER' }), /终端/);
   await assert.rejects(run(cashier, 'openShift', { float: '10' }), /备用金/);
+  if (process.argv.includes('--restock') || process.argv.includes('--restock-browser'))
+    return require('./restock-check.cjs').exerciseRestock(ctx, f, {lot,cashier,lead,till,clearing,enable});
   const application = { qty: 3, sku: f.sku, date: f.day, external: 'SHOP-REQ' };
   await assert.rejects(run(cashier, 'restock', { ...application, qty: 2 }), /整包/);
   await assert.rejects(run(cashier, 'restock', { ...application, date: '2026-02-30' }), /日期/);
