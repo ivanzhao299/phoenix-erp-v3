@@ -11,7 +11,7 @@ async function purchase(
   { company, warehouse, location, member, seed, proof, op, ref, peer, call, upload, outside, browser },
   settlement,
 ) {
-  await install(args, true, true);
+  await install(args, true, true, process.argv.includes('--expansion'));
   const a = await member('buyer', 'buy,receive,confirm,attachment'),
     b = await member('checker-buy', 'buy,confirm,inspect,attachment'),
     c = await member('collector', 'accept,post,financeView'),

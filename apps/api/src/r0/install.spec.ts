@@ -28,6 +28,8 @@ const config = {
 
 test('only explicit install mode registers the independent migration', () => {
   expect(connection(config, true).options.migrations).toHaveLength(1);
+  expect(connection(config, true, false, false, true).options.migrations).toHaveLength(4);
+  expect(connection(config, true, false, true).options.migrations).toHaveLength(3);
   const runtime = connection({ ...config, R0_USER: config.R0_RUNTIME_ROLE });
   expect(runtime.options).toMatchObject({ synchronize: false, migrationsRun: false, migrations: [] });
   expect(() => connection(config)).toThrow('隔离');

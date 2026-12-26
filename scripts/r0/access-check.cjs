@@ -15,7 +15,8 @@ const docker = (...a) =>
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, POSTGRES_PASSWORD: admin },
   }).trim();
-async function withDatabase(run, operations=false,trading=false) {
+async function withDatabase(run, operations=false,trading=false, expansion=false) {
+  const database = expansion ? 'phoenix_r0_preview' : 'phoenix_r0_business';
   const id = docker(
     'run',
     '--rm',
@@ -51,13 +52,13 @@ async function withDatabase(run, operations=false,trading=false) {
     try {
       await ds.query(`CREATE ROLE installer LOGIN PASSWORD '${owner}'`);
       await ds.query(`CREATE ROLE r0_runtime LOGIN PASSWORD '${app}'`);
-      await ds.query('CREATE DATABASE phoenix_r0_business TEMPLATE template0 OWNER installer');
+      await ds.query(`CREATE DATABASE ${database} TEMPLATE template0 OWNER installer`);
     } finally {
       await ds.destroy();
     }
     const args = {
       R0_HOST: '127.0.0.1',
-      R0_DATABASE: 'phoenix_r0_business',
+      R0_DATABASE: database,
       R0_PORT: String(port),
       R0_USER: 'installer',
       R0_PASSWORD: owner,
@@ -69,8 +70,8 @@ async function withDatabase(run, operations=false,trading=false) {
     for (const office of ['CONFIG', 'CONTROL'])
       for (const k of ['LOGIN', 'ROSTER', 'INVITE', 'LABEL'])
         args['R0_' + office + '_' + k] = k === 'INVITE' ? password() : office.toLowerCase();
-    assert.equal(await install(args, operations,trading), 'CREATED');
-    assert.equal(await install(args, operations,trading), 'UNCHANGED');
+    assert.equal(await install(args, operations,trading,expansion), 'CREATED');
+    assert.equal(await install(args, operations,trading,expansion), 'UNCHANGED');
     const runtime = Object.fromEntries(
       Object.entries(args).filter(([k]) => !/^R0_(CONFIG_|CONTROL_|VERIFICATION)/.test(k)),
     );
@@ -78,7 +79,17 @@ async function withDatabase(run, operations=false,trading=false) {
     const appDb = await connection(runtime).initialize();
     try {
       await verifyGovernance(appDb.manager, runtime);
-      await run({ args, runtime, appDb });
+      // Logical restore stays inside this disposable, loopback-only container.
+      const restoreCopy = () => {
+        assert.equal(database, 'phoenix_r0_preview');
+        docker('exec', id, 'createdb', '-U', 'postgres', '-O', 'installer', 'phoenix_r0_restore');
+        docker('exec', id, 'psql', '-U', 'postgres', '-c',
+          'REVOKE CONNECT ON DATABASE phoenix_r0_restore FROM PUBLIC,r0_runtime');
+        docker('exec', id, 'sh', '-ec',
+          'pg_dump -U postgres -Fc phoenix_r0_preview > /tmp/preview.dump && pg_restore -U postgres -e -d phoenix_r0_restore /tmp/preview.dump');
+        return { ...args, R0_DATABASE: 'phoenix_r0_restore' };
+      };
+      await run({ args, runtime, appDb, restoreCopy });
     } finally {
       await appDb.destroy();
     }
