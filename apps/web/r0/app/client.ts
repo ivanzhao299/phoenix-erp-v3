@@ -1,3 +1,21 @@
+import { useSyncExternalStore } from 'react';
+
+function listenForNetwork(sync: () => void) {
+  window.addEventListener('online', sync);
+  window.addEventListener('offline', sync);
+  return () => {
+    window.removeEventListener('online', sync);
+    window.removeEventListener('offline', sync);
+  };
+}
+export function useOffline() {
+  return useSyncExternalStore(
+    listenForNetwork,
+    () => !navigator.onLine,
+    () => false,
+  );
+}
+
 export type Fields = Record<string, string>;
 export type Row = {
   id: string;
@@ -35,6 +53,7 @@ export type User = {
   needs_reset: boolean;
 };
 export type Snapshot = {
+  operations: boolean;
   delayed: number;
   trend: { id: string; version: number; changed_at: string }[];
   reset?: { approved: boolean };
@@ -93,6 +112,26 @@ function notifyTabs() {
     return;
   }
 }
+type Receipt = { found: boolean; stage?: string; code?: string; retired?: boolean };
+export async function resolveIntent(intent: string) {
+  let receipt = await request<Receipt>('opsReceipt', { intent });
+  if (
+    !receipt.found &&
+    !receipt.retired &&
+    window.confirm('尚无回执。确认停止此请求？服务器将阻止迟到的原请求；如已入账则返回原单。')
+  )
+    receipt = await request<Receipt>('opsReceipt', { intent, retireMissing: true });
+  const message = receipt.found
+    ? '已确认回执 ' + receipt.code
+    : receipt.retired
+      ? '原请求已作废，可重新办理'
+      : '尚未确认，已保留请求号';
+  return {
+    stage: receipt.found ? receipt.stage : undefined,
+    resolved: receipt.found || receipt.retired === true,
+    message,
+  };
+}
 export async function request<T = Record<string, string>>(action: string, body: object = {}): Promise<T> {
   if (!navigator.onLine) throw new Error('网络已断开，已暂停提交');
   const current = generation;
@@ -138,9 +177,24 @@ export const title: Fields = {
   standard: '检验标准',
   tenure: '任职截止',
   successor: '管理人交接',
+  production: '养殖与报产',
+  inventory: '库存与质检',
+  handover: '生产交接',
   submit: '提交复核',
+  breed: '舍群登记',
+  record: '报产',
+  confirm: '业务核准',
+  dispatch: '发出交接',
+  receive: '签收保管',
+  sign: '独立核签',
+  post: '库存过账',
+  inspect: '送检处置',
+  release: '质检复核',
+  reverse: '冲销',
+  close: '日结',
   admissionBusiness: '准入业务签认',
   admissionFinance: '准入财务签认',
+  stock: '库存实盘',
   approvals: '申请与复核',
   quality: '数据质量',
   users: '用户管理',

@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
+import { OperationsDesk } from './operations';
 import { watchSession, caption, download, request, Row, Snapshot, Task, title, when } from './client';
 import Login from './login';
 import { Editor } from './editor';
@@ -369,6 +370,10 @@ export default function Home() {
           </button>
         </div>
         {nav('工作台', common)}
+        {!admin &&
+          s.operations &&
+          s.items.some((r) => ['house', 'warehouse'].includes(r.kind)) &&
+          nav('场站作业', ['production', 'handover', 'inventory'])}
         {admin &&
           nav('系统设置', [
             'users',
@@ -471,6 +476,9 @@ export default function Home() {
               </button>
             )}
           </header>
+          {!admin && s.operations && ['production', 'handover', 'inventory'].includes(tab) && (
+            <OperationsDesk key={tab + org} snap={s} tab={tab} company={org} report={report} />
+          )}
           {tab === 'overview' && (
             <>
               <section className="metrics">
@@ -546,7 +554,7 @@ export default function Home() {
               </div>
             </>
           )}
-          {!['overview', 'profile'].includes(tab) && (
+          {!['overview', 'profile', 'production', 'handover', 'inventory'].includes(tab) && (
             <div className="box">
               <header>
                 <SearchBox value={filter} update={setFilter} />
