@@ -59,7 +59,30 @@ export async function reconcile(t: Business, sources: Doc[], end: string, books:
     const v = meta(d);
     if (d.kind === 't.disburse') add(v.account,-BigInt(v.amount));
     if (d.kind === 't.recoverSpend') add(v.account,BigInt(v.amount));
-    if (d.kind === 't.open') add(v.account, BigInt(v.amount));
+    if (d.kind === 't.open') {
+      const opening = BigInt(v.amount);
+      add(v.account, opening);
+      // Zero openings establish an account but create no journal leg.
+      const entries = t.facts.filter((f) => f.day <= end && f.doc === d.id);
+      const f = entries[0];
+      ensure(
+        d.anchor === v.account &&
+          (opening === 0n
+            ? !entries.length
+            : entries.length === 1 &&
+              f.version === d.version &&
+              f.line === 1 &&
+              f.day === d.data.day &&
+              f.debt === d.id &&
+              f.account === d.anchor &&
+              f.amount === v.amount &&
+              f.debit === 'CASH' &&
+              f.credit === 'OPEN' &&
+              !f.party &&
+              !f.lot),
+        '资金期初分录与原债项不符',
+      );
+    }
     if (!['t.payment', 't.reversePayment'].includes(d.kind)) continue;
     const reversing = d.kind === 't.reversePayment';
     const outgoing = ['AP', 'DUE_OUT'].includes(v.book);

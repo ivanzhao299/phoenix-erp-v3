@@ -56,11 +56,18 @@ async function periodCheck({ mixed, db, member, warehouse, day, ref, upload, pro
     const t = await new Business(x, cat.index.get(warehouse)).init();
     const rows = t.docs.filter((d) => d.kind.startsWith('t.') && d.data.day <= end);
     const original = statement(t.facts);
-    const firstCash = t.facts.find((r) => r.debit === 'CASH' || r.credit === 'CASH');
-    const debt = firstCash.debt;
-    firstCash.debt = id();
-    await assert.rejects(reconcile(t, rows, end, original), /债项/);
-    firstCash.debt = debt;
+    const cashRows = t.facts.filter((r) => r.debit === 'CASH' || r.credit === 'CASH');
+    assert.ok(cashRows.length);
+    if (mixed) assert.ok(cashRows.some((r) => r.credit === 'OPEN'));
+    for (const entry of cashRows) {
+      const debt = entry.debt;
+      // Use another real debt to preserve foreign keys and all account balances.
+      const other = rows.find((d) => d.id !== debt && d.kind === 't.receipt');
+      assert.ok(other);
+      entry.debt = other.id;
+      await assert.rejects(reconcile(t, rows, end, original), /债项/, '漏检现金债项 ' + entry.debit + '/' + entry.credit);
+      entry.debt = debt;
+    }
     if (mixed) {
       // Select the deliberately equal supplier invoices regardless of journal order.
       const bills = t.facts.filter(r => r.debit === 'EXPENSE');
@@ -71,7 +78,8 @@ async function periodCheck({ mixed, db, member, warehouse, day, ref, upload, pro
       [receipt.debt,other.debt] = [other.debt,receipt.debt];
       await assert.rejects(reconcile(t, rows, end, original), /费用分录/);
       [receipt.debt,other.debt] = [other.debt,receipt.debt];
-      const payment = t.facts.find(r=>r.debit==='AP' && r.credit==='CASH');
+      const payment = t.facts.find(r=>rows.some(d=>d.id===r.doc && d.kind==='t.disburse'));
+      assert.ok(payment);
       const account = payment.account;
       payment.account = id();
       await assert.rejects(reconcile(t, rows, end, original), /费用分录/);
@@ -96,7 +104,7 @@ async function periodCheck({ mixed, db, member, warehouse, day, ref, upload, pro
     assert.equal(again.data.digest, sealed.data.digest);
     assert.equal((await run(reviewer, 'sealMonth', ref(again))).stage, 'SEALED');
     console.log(
-      'D4_PERIOD=PASS simulation=1 missing-days=denied cash-difference=denied wrong-debt=denied resealed=1',
+      'D4_PERIOD=PASS cash-rows=' + cashRows.length + ' simulation=1 missing-days=denied cash-difference=denied wrong-debt=denied resealed=1',
     );
   });
 }
