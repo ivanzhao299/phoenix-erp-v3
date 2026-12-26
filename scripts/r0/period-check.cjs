@@ -9,7 +9,19 @@ const { trade } = require('../../apps/api/dist/r0/trading');
 const { reconcile } = require('../../apps/api/dist/r0/reconciliation');
 const { Business, statement } = require('../../apps/api/dist/r0/trade-store');
 
-async function periodCheck({ mixed, db, member, warehouse, day, ref, upload, proof, seed, location }) {
+async function periodCheck({
+  retail = false,
+  mixed,
+  db,
+  member,
+  warehouse,
+  day,
+  ref,
+  upload,
+  proof,
+  seed,
+  location,
+}) {
   const roles = 'settle,treasury,close,reverse,attachment';
   const author = await member('month-origin', roles);
   const reviewer = await member('month-reviewer', roles);
@@ -40,16 +52,20 @@ async function periodCheck({ mixed, db, member, warehouse, day, ref, upload, pro
       x.now = when;
       return op === 'trade' ? trade(x) : daily(x);
     };
-    const preview = { period, cash: mixed ? '80' : '0', file };
+    const preview = { period, cash: retail ? (mixed ? '180' : '100') : mixed ? '80' : '0', file };
     await assert.rejects(run(author, 'month', preview), /日结/);
     await scheduled(tx, cat, next);
-    const [{ first }] = await tx.query(
-      "SELECT min(data->>'day') AS first FROM r1_documents WHERE kind='opening' AND anchor=$1",
+    const openings = await tx.query(
+      `SELECT anchor, min(data->>'day') AS first FROM r1_documents
+        WHERE kind='opening' AND stage='POSTED' AND company::text=(SELECT company FROM r0_records WHERE id=$1)
+        GROUP BY anchor`,
       [warehouse],
     );
-    for (let date = first; date <= end; date = plus(date, 1)) {
-      const proposal = await run(author, 'preview', { day: date });
-      await run(reviewer, 'seal', ref(proposal));
+    for (const { anchor, first } of openings) {
+      for (let date = first; date <= end; date = plus(date, 1)) {
+        const proposal = await run(author, 'preview', { warehouse: anchor, day: date });
+        await run(reviewer, 'seal', { warehouse: anchor, ...ref(proposal) });
+      }
     }
     await assert.rejects(run(author, 'month', { ...preview, cash: '1' }), /现金对账/);
     const x = await new Operations(tx, cat, author, { warehouse }, id()).init();
@@ -65,25 +81,98 @@ async function periodCheck({ mixed, db, member, warehouse, day, ref, upload, pro
       const other = rows.find((d) => d.id !== debt && d.kind === 't.receipt');
       assert.ok(other);
       entry.debt = other.id;
-      await assert.rejects(reconcile(t, rows, end, original), /债项/, '漏检现金债项 ' + entry.debit + '/' + entry.credit);
+      await assert.rejects(
+        reconcile(t, rows, end, original),
+        /债项/,
+        '漏检现金债项 ' + entry.debit + '/' + entry.credit,
+      );
       entry.debt = debt;
     }
     if (mixed) {
       // Select the deliberately equal supplier invoices regardless of journal order.
-      const bills = t.facts.filter(r => r.debit === 'EXPENSE');
-      const receipt = bills.find(r => bills.some(s => s.doc !== r.doc && s.amount === r.amount));
+      const bills = t.facts.filter((r) => r.debit === 'EXPENSE');
+      const receipt = bills.find((r) => bills.some((s) => s.doc !== r.doc && s.amount === r.amount));
       assert.ok(receipt);
-      const other = t.facts.find(r => r.debit === 'EXPENSE' && r.doc !== receipt.doc && r.amount === receipt.amount);
+      const other = t.facts.find(
+        (r) => r.debit === 'EXPENSE' && r.doc !== receipt.doc && r.amount === receipt.amount,
+      );
       assert.ok(other);
-      [receipt.debt,other.debt] = [other.debt,receipt.debt];
+      [receipt.debt, other.debt] = [other.debt, receipt.debt];
       await assert.rejects(reconcile(t, rows, end, original), /费用分录/);
-      [receipt.debt,other.debt] = [other.debt,receipt.debt];
-      const payment = t.facts.find(r=>rows.some(d=>d.id===r.doc && d.kind==='t.disburse'));
+      [receipt.debt, other.debt] = [other.debt, receipt.debt];
+      const payment = t.facts.find((r) => rows.some((d) => d.id === r.doc && d.kind === 't.disburse'));
       assert.ok(payment);
       const account = payment.account;
       payment.account = id();
       await assert.rejects(reconcile(t, rows, end, original), /费用分录/);
       payment.account = account;
+    }
+    if (retail) {
+      const entries = t.facts.filter((f) => rows.some((d) => d.id === f.doc && d.data.trade.module === '31'));
+      assert.ok(entries.length >= 4);
+      for (const f of entries) {
+        const originalLot = f.lot;
+        f.lot = id();
+        await assert.rejects(reconcile(t, rows, end, original), /门店分录/);
+        f.lot = originalLot;
+      }
+      const shopShift = rows.find((d) => d.kind === 't.shift');
+      if (shopShift) {
+        const shift = shopShift.data.trade;
+        const electronic = shift.electronic;
+        shift.electronic = '1';
+        await assert.rejects(reconcile(t, rows, end, original), /电子渠道对账/);
+        shift.electronic = electronic;
+        const account = shift.account;
+        const receipts = entries.filter(
+          (f) =>
+            f.account === account && rows.some((d) => d.id === f.doc && d.data.trade.shift === shopShift.id),
+        );
+        assert.ok(receipts.length);
+        shift.account = shift.clearing;
+        for (const r of receipts) r.account = shift.clearing;
+        await assert.rejects(reconcile(t, rows, end, original), /收银账户/);
+        shift.account = account;
+        for (const r of receipts) r.account = account;
+        const sale = rows.find((d) => d.kind === 't.retail');
+        const back = rows.find((d) => d.kind === 't.retailBack');
+        const req = rows.find((d) => d.kind === 't.shopReturn' && d.stage === 'APPROVED');
+        const values = [sale, back, req].map((d) => d.data.trade);
+        const costs = entries.filter((f) => f.credit === 'COGS' || f.debit === 'COGS');
+        assert.equal(costs.length, 2);
+        const cost = sale.data.trade.cost;
+        for (const v of values) v.cost = String(Number(cost) + 1);
+        for (const f of costs) f.amount = String(Number(cost) + 1);
+        await assert.rejects(reconcile(t, rows, end, original), /源批次复算/);
+        for (const v of values) v.cost = cost;
+        for (const f of costs) f.amount = cost;
+      }
+      const child = rows.find((d) => d.kind === 't.restockIn');
+      if (child) {
+        for (const kind of ['t.restockIn', 't.excessBack']) {
+          const excluded = rows.find((d) => d.kind === kind);
+          assert.ok(excluded);
+          const earlier = rows.filter((d) => d !== excluded);
+          await assert.rejects(reconcile(t, earlier, end, original), /门店|在途/);
+        }
+        const custody = rows.find((d) => d.kind === 't.shopExcess');
+        custody.stage = 'CUSTODY';
+        await assert.rejects(reconcile(t, rows, end, original), /未结/);
+        custody.stage = 'CLOSED';
+        const batch = t.lots.find((l) => l.id === child.data.lot);
+        const amount = batch.amount;
+        batch.amount = String(Number(amount) + 1);
+        await assert.rejects(reconcile(t, rows, end, original), /门店签收|门店分录/);
+        batch.amount = amount;
+      }
+      console.log(
+        'R31_MONTH_DETAIL=PASS entries=' +
+          entries.length +
+          ' wrong-lot=denied ' +
+          (child
+            ? 'missing-receipt=denied excess=denied split-drift=denied'
+            : 'till=denied pricing=denied electronic=blocked'),
+      );
     }
     const request = await run(author, 'month', preview);
     assert.equal(operationVisible(cat, limited, request, x.docs), false);
@@ -91,7 +180,7 @@ async function periodCheck({ mixed, db, member, warehouse, day, ref, upload, pro
     await assert.rejects(run(limited, 'sealMonth', ref(request)), /完整范围/);
     assert.equal(request.data.summary.inventory, '1200');
     assert.equal(request.data.summary.AP, mixed ? '3700' : '1200');
-    if(mixed) assert.equal(request.data.summary.EXPENSE,'4500');
+    if (mixed) assert.equal(request.data.summary.EXPENSE, '4500');
     await assert.rejects(run(author, 'month', preview), /待复核/);
     await assert.rejects(run(author, 'sealMonth', ref(request)), /不同自然人/);
     const sealed = await run(reviewer, 'sealMonth', ref(request));
@@ -104,7 +193,9 @@ async function periodCheck({ mixed, db, member, warehouse, day, ref, upload, pro
     assert.equal(again.data.digest, sealed.data.digest);
     assert.equal((await run(reviewer, 'sealMonth', ref(again))).stage, 'SEALED');
     console.log(
-      'D4_PERIOD=PASS cash-rows=' + cashRows.length + ' simulation=1 missing-days=denied cash-difference=denied wrong-debt=denied resealed=1',
+      'D4_PERIOD=PASS cash-rows=' +
+        cashRows.length +
+        ' simulation=1 missing-days=denied cash-difference=denied wrong-debt=denied resealed=1',
     );
   });
 }

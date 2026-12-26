@@ -60,7 +60,14 @@ async function run(ctx, f) {
   await assert.rejects(run(cashier, 'openShift', { float: '100', terminal: 'OTHER' }), /终端/);
   await assert.rejects(run(cashier, 'openShift', { float: '10' }), /备用金/);
   if (process.argv.includes('--restock') || process.argv.includes('--restock-browser'))
-    return require('./restock-check.cjs').exerciseRestock(ctx, f, {lot,cashier,lead,till,clearing,enable});
+    return require('./restock-check.cjs').exerciseRestock(ctx, f, {
+      lot,
+      cashier,
+      lead,
+      till,
+      clearing,
+      enable,
+    });
   const application = { qty: 3, sku: f.sku, date: f.day, external: 'SHOP-REQ' };
   await assert.rejects(run(cashier, 'restock', { ...application, qty: 2 }), /整包/);
   await assert.rejects(run(cashier, 'restock', { ...application, date: '2026-02-30' }), /日期/);
@@ -75,9 +82,10 @@ async function run(ctx, f) {
   assert.equal(info.pieces, '3');
   assert.equal(info.date, f.day);
   assert.ok(info.product && info.supply);
-  const [[product]] = await db.query('UPDATE r0_records SET version=version+1 WHERE id=$1 RETURNING version', [
-    f.sku,
-  ]);
+  const [[product]] = await db.query(
+    'UPDATE r0_records SET version=version+1 WHERE id=$1 RETURNING version',
+    [f.sku],
+  );
   await assert.rejects(run(lead, 'approveRestock', ref(req), peer), /资料已变/);
   await run(lead, 'rejectRestock', ref(req), peer);
   await assert.rejects(run(cashier, 'restock', application), /编号已使用/);
@@ -91,6 +99,10 @@ async function run(ctx, f) {
   await run(lead, 'approveRestock', ref(live), peer);
   await assert.rejects(run(lead, 'rejectRestock', ref(live)), /单据|状态|版本/);
   assert.equal((await read(cashier)).docs.find((d) => d.id === live.id).stage, 'APPROVED');
+  if (process.argv.includes('--retail-period')) {
+    const approved = (await read(lead)).docs.find((d) => d.id === live.id);
+    await run(lead, 'cancelRestock', ref(approved));
+  }
   console.log('R31_RESTOCK_REVIEW=PASS duplicate=denied revoked=denied stale=denied independent=approved');
   if (process.argv.includes('--retail-browser')) {
     await require('./trial-browser.cjs').browserTrial(
@@ -290,6 +302,17 @@ async function run(ctx, f) {
   });
   assert.equal((await call(inspector, 'opsReceipt', { intent: noticeKey }, peer)).code, notice.code);
   assert.ok((await call(inspector, 'tradeBoard', { warehouse })).recalls.some((d) => d.id === notice.id));
+  if (process.argv.includes('--retail-period')) {
+    const peerInspector = await member('peer31', 'release,shopLead,attachment');
+    const recallAction = (actor, task, data) => op(actor, 'trade', { task, warehouse, proof, ...data });
+    await recallAction(peerInspector, 'ackRecall', ref(notice));
+    const request = await recallAction(inspector, 'requestRecovery', {
+      ...ref(recalled),
+      external: 'CLOSE31',
+      file: await upload(inspector, warehouse),
+    });
+    await recallAction(peerInspector, 'verifyRecovery', ref(request));
+  }
   const diff = await run(cashier, 'countShift', {
     ...ref(open2),
     actual: '99',

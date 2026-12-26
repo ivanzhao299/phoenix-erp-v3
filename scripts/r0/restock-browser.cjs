@@ -1,6 +1,75 @@
 const assert = require('node:assert/strict');
 const { browserTrial } = require('./trial-browser.cjs');
 
+// Lose the response after the API commit, then recover from a different tab.
+// Only the opaque pending key is shared. An offline click cannot enqueue a sale.
+async function lostReceipt(receiver, shop, position, proof) {
+  const { page, button } = receiver;
+  const pending = '查回上一笔请求';
+  const submit = button('确认签收补货');
+  await page.getByLabel('办理依据').fill(proof);
+  await page.context().setOffline(true);
+  try {
+    await page.getByText(/网络已断开，恢复连接后/).waitFor();
+    assert.ok(await submit.isDisabled());
+    assert.deepEqual(await position(), [3, 0, 0, 0, 144]);
+  } finally {
+    await page.context().setOffline(false);
+  }
+  await page.getByText(/网络已断开，恢复连接后/).waitFor({ state: 'hidden' });
+  let posts = 0,
+    key,
+    code;
+  const intercept = async (route) => {
+    const input = route.request().postDataJSON();
+    if (input.action !== 'ops') return route.fallback();
+    posts++;
+    if (input.task !== 'receiveStock' || posts !== 1) return route.abort();
+    key = input.key;
+    const response = await route.fetch({ timeout: 10000 });
+    if (response.status() === 200) code = (await response.json()).code;
+    await route.abort('connectionreset');
+  };
+  await page.route('**/api/r0/command', intercept);
+  try {
+    await submit.click();
+    await button(pending).waitFor();
+    assert.ok(key && code);
+    assert.deepEqual(await position(), [3, 3, 0, 0, 72]);
+    const fresh = await page.context().newPage();
+    const lookups = [];
+    fresh.setDefaultTimeout(12000);
+    fresh.on('request', (request) => {
+      if (!request.url().endsWith('/api/r0/command')) return;
+      const input = request.postDataJSON();
+      if (input.action === 'ops') posts++;
+      if (input.action === 'opsReceipt') lookups.push(input.intent);
+    });
+    try {
+      await fresh.goto(page.url());
+      await fresh.getByRole('button', { name: '门店收银', exact: true }).click();
+      await fresh.getByLabel('门店与终端').selectOption(shop);
+      await fresh.getByRole('button', { name: pending, exact: true }).click();
+      await fresh.getByText('已确认回执 ' + code, { exact: true }).waitFor();
+      assert.deepEqual(lookups, [key]);
+      assert.equal(posts, 1);
+    } finally {
+      await fresh.close();
+    }
+    await page.reload();
+    await button('门店收银').click();
+    await page.getByLabel('门店与终端').selectOption(shop);
+    await page.getByText('待签收 3 枚', { exact: false }).waitFor();
+    assert.equal(await button(pending).count(), 0);
+    assert.deepEqual(await position(), [3, 3, 0, 0, 72]);
+    console.log(
+      'R31_RECOVER=PASS offline=disabled commit=1 reply=lost lookup=1 fresh_tab=confirmed remaining=3',
+    );
+  } finally {
+    await page.unroute('**/api/r0/command', intercept);
+  }
+}
+
 async function check(ctx, f, { shop, position, recallFinal }) {
   const proof = async (actor, color) => {
     const sharp = require('../../apps/api/node_modules/sharp');
@@ -28,7 +97,8 @@ async function check(ctx, f, { shop, position, recallFinal }) {
       await receiver.button('签收补货').click();
       await receiver.page.getByLabel('实收数量（枚）').fill('3');
       await receiver.page.getByLabel('外部凭据号').fill('UI-IN-' + q);
-      await receiver.submit('签收补货');
+      if (q === 3) await lostReceipt(receiver, shop, position, f.proof);
+      else await receiver.submit('签收补货');
       await receiver.page.getByText('待签收 ' + q + ' 枚', { exact: false }).waitFor();
       assert.deepEqual(await position(), [3, 6 - q, 0, 0, q * 24]);
       if (q) {
