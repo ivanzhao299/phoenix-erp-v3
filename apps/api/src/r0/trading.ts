@@ -1,3 +1,5 @@
+import { procurement } from './procurement';
+import { adjustment } from './adjustment';
 import { ensure, field } from './core';
 import { Operations, operationVisible } from './operations-store';
 import { Business, statement, meta } from './trade-store';
@@ -13,6 +15,23 @@ export async function trade(x: Operations) {
   const t = await context(x);
   const task = field(x.b.task, '业务动作', 32);
   t.requireOpen();
+  if (['purchaseBack', 'approvePurchaseBack', 'rejectPurchaseBack'].includes(task))
+    return adjustment(t, true);
+  if (
+    [
+      'request',
+      'approveRequest',
+      'order',
+      'approveOrder',
+      'arrival',
+      'inspectBuy',
+      'accept',
+      'returnCustody',
+      'rejectRequest',
+      'rejectOrder',
+    ].includes(task)
+  )
+    return procurement(t);
   if (
     [
       'count',
@@ -48,8 +67,80 @@ export async function tradeBoard(x: Operations) {
   const t = await context(x),
     { w } = t;
   const finance = t.hasScope('financeView');
+  const purchases = t.docs
+    .filter(
+      (d) =>
+        d.anchor === w.id &&
+        (['t.request', 't.order', 't.arrival', 't.custodyBack', 't.receipt', 't.purchaseBack'].includes(
+          d.kind,
+        ) ||
+          (d.kind === 't.adjust' && meta(d).task === 'purchaseBack')) &&
+        operationVisible(x.c, x.a, d, x.docs),
+    )
+    .map((d) => {
+      const v = meta(d);
+      const { id, code, version, kind, stage } = d,
+        { qty, sku, day, location, file } = d.data;
+      return {
+        id,
+        code,
+        version,
+        kind,
+        stage,
+        qty,
+        sku,
+        day,
+        location,
+        ref:
+          d.data.ref && t.docs.some((r) => r.id === d.data.ref && operationVisible(x.c, x.a, r, x.docs))
+            ? d.data.ref
+            : undefined,
+        ...(x.c.can(x.a, 'attachment', w) &&
+        (!location || x.c.can(x.a, 'attachment', x.c.index.get(location)!))
+          ? { file }
+          : {}),
+        remaining:
+          d.stage !== 'APPROVED'
+            ? undefined
+            : d.kind === 't.request'
+              ? qty! - t.by('order', d.id).reduce((s, o) => s + o.data.qty!, 0)
+              : d.kind === 't.order'
+                ? qty! -
+                  t
+                    .by('arrival', d.id)
+                    .reduce(
+                      (s, o) => s + Number(o.stage === 'POSTED' ? meta(o).accepted : meta(o).expected),
+                      0,
+                    )
+                : undefined,
+        project: v.project,
+        adjustment: d.kind === 't.adjust' ? v.task : undefined,
+        party: v.party,
+        production: v.production,
+        expected: v.expected,
+        accepted: v.accepted,
+        extra: v.extra,
+        unit: v.unit,
+        quantity: v.quantity,
+        ratio: v.ratio,
+        ...(finance || (d.kind === 't.adjust' && x.c.can(x.a, 'treasury', w)) || x.c.can(x.a, 'buy', w)
+          ? { amount: v.amount, gross: v.gross, tax: v.tax, freight: v.freight, price: v.price, due: v.due }
+          : {}),
+      };
+    });
   const docs = t.docs
-    .filter((d) => d.anchor === w.id && d.kind.startsWith('t.') && operationVisible(x.c, x.a, d, x.docs))
+    .filter(
+      (d) =>
+        d.anchor === w.id &&
+        d.kind.startsWith('t.') &&
+        !(
+          ['t.request', 't.order', 't.arrival', 't.custodyBack', 't.receipt', 't.purchaseBack'].includes(
+            d.kind,
+          ) ||
+          (d.kind === 't.adjust' && meta(d).task === 'purchaseBack')
+        ) &&
+        operationVisible(x.c, x.a, d, x.docs),
+    )
     .map((d) => {
       const { qty, sku, location, house, target, lot, ref, flock, file, day } = d.data;
       const { production, good, loss, packs, wip, bookQty, status, zero, amount } = meta(d);
@@ -113,6 +204,7 @@ export async function tradeBoard(x: Operations) {
     day: t.day,
     currency: t.currency,
     digits: t.digits,
+    purchases,
     docs,
     inbox,
     ...(finance ? { facts: t.facts, totals: statement(t.facts) } : {}),

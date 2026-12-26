@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Actor, Db, employed, ensure, event, field, Item, uuid } from './core';
-import { Action, Catalog } from './catalog';
+import { Action, actions, Catalog } from './catalog';
 import { Body } from './identity';
 import { policyAt } from './calendar';
 
@@ -19,6 +19,7 @@ export type Line = {
 };
 export type Move = { lot: string; location: string; status: string; qty: number };
 export type Data = {
+  allocations?: { debt: string; version: number; amount: string; project?: string }[];
   trade?: Record<string, string>;
   moves?: Move[];
   measures?: { id: string; version: number; value: number }[];
@@ -182,6 +183,16 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
   };
   if (d.kind.startsWith('t.')) {
     const rights: Record<string, Action[]> = {
+      't.request': ['buy', 'confirm'],
+      't.order': ['buy', 'receive'],
+      't.arrival': ['receive', 'inspect', 'accept'],
+      't.custodyBack': ['receive', 'accept'],
+      't.receipt': ['buy', 'accept', 'financeView', 'treasury'],
+      't.purchaseBack': ['buy', 'treasury', 'financeView'],
+      't.adjust': [
+        ...actions.filter((k) => k === (r.trade?.task === 'purchaseBack' ? 'buy' : 'sell')),
+        'treasury',
+      ],
       't.count': ['stock', 'confirm'],
       't.loss': ['stock', 'post'],
       't.transfer': ['dispatch', 'confirm'],
@@ -195,6 +206,16 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
       't.work': ['packaging', 'confirm'],
       't.pack': ['packaging', 'post'],
     };
+    if (
+      ['t.request', 't.order', 't.arrival', 't.receipt', 't.custodyBack'].includes(d.kind) &&
+      ![r.trade?.project, r.trade?.party, r.trade?.material].every(read)
+    )
+      return false;
+    if (
+      ['t.adjust', 't.purchaseBack', 't.return', 't.discount'].includes(d.kind) &&
+      ![r.trade?.party, r.trade?.priceId, r.trade?.project].every(read)
+    )
+      return false;
     if (!c.trading || !rights[d.kind]?.some((k) => c.can(actor, k, w)) || !read(r.house)) return false;
   }
   if (d.kind === 'admission') return c.can(actor, 'close', w) && wholeInventory(c, actor, w);

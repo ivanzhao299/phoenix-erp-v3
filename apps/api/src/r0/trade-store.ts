@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ensure, field, Item, uuid, Actor, Fields } from './core';
 import { Action } from './catalog';
-import { Operations, Doc, Data, Move, calendar, units } from './operations-store';
+import { operationVisible, Operations, Doc, Data, Move, calendar, units } from './operations-store';
 import { leg } from './stock';
 
 export const books = [
@@ -197,6 +197,11 @@ export class Business {
   current(kind: string, ...stages: string[]) {
     const d = this.x.current('t.' + kind, ...stages);
     ensure(d.anchor === this.w.id, '原单仓库不匹配', 403);
+    return d;
+  }
+  visibleCurrent(kind: string, ...stages: string[]) {
+    const d = this.current(kind, ...stages);
+    ensure(operationVisible(this.x.c, this.x.a, d, this.x.docs), '原单超出当前授权', 403);
     return d;
   }
   async reject(d: Doc, proof: string) {

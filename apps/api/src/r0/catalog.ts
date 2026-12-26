@@ -198,9 +198,12 @@ export const actions = [
   'stock',
   'audit',
   'sell',
+  'buy',
+  'accept',
   'cost',
   'consume',
   'packaging',
+  'treasury',
   'financeView',
 ] as const;
 export type Action = (typeof actions)[number];

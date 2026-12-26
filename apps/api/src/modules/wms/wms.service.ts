@@ -101,6 +101,36 @@ export class WmsService {
               OR (d.kind='t.restore' AND $8>0 AND $4='QUARANTINE')
               OR (d.kind='t.transferIn' AND l.doc=d.id AND $8=l.qty AND l.line=1
                 AND $4=CASE WHEN l.expires>$5::text::date THEN 'AVAILABLE' ELSE 'QUARANTINE' END)))
+          OR (d.kind='t.purchaseBack' AND $7=1 AND jsonb_array_length(d.data->'moves')=1
+            AND d.data->>'lot'=l.id::text AND d.data->>'sku'=l.sku::text AND d.data->>'location'=p.id::text
+            AND abs($8)=(d.data->>'qty')::int AND $8<0 AND $4='AVAILABLE'
+            AND EXISTS(SELECT FROM r1_documents r JOIN r1_documents u ON u.data->>'ref'=r.id::text
+              WHERE r.id::text=d.data->>'ref' AND r.kind='t.receipt' AND r.stage='POSTED'
+              AND r.company=d.company AND r.anchor=d.anchor AND r.data->>'lot'=l.id::text
+              AND r.data->>'location'=p.id::text AND u.id::text=d.data->'trade'->>'request'
+              AND u.kind='t.adjust' AND u.stage='POSTED' AND u.data->'trade'->>'task'='purchaseBack'
+              AND u.company=d.company AND u.anchor=d.anchor AND u.data->>'qty'=d.data->>'qty'
+              AND u.data->>'reviewer'=$9::text AND u.data->>'lot'=l.id::text
+              AND u.data->>'location'=p.id::text AND u.data->>'referenceVersion'=r.version::text
+              AND (SELECT sum((v.data->>'qty')::int) FROM r1_documents v WHERE v.kind=d.kind
+                AND v.stage='POSTED' AND v.data->>'ref'=r.id::text)<=(r.data->>'qty')::int
+              AND NOT EXISTS(SELECT FROM r1_documents v WHERE v.kind=d.kind AND v.stage='POSTED'
+                AND v.id<>d.id AND v.data->'trade'->>'request'=u.id::text)))
+          OR (d.kind='t.receipt' AND d.id=l.doc AND l.line=1 AND $7=1 AND $8=l.qty
+            AND jsonb_array_length(d.data->'moves')=1 AND d.data->>'lot'=l.id::text
+            AND d.data->>'sku'=l.sku::text AND d.data->>'location'=p.id::text AND $8=(d.data->>'qty')::int
+            AND z.data->>'purpose'='原料' AND l.origin->>'unit'='g' AND $4='AVAILABLE'
+            AND l.expires>$5::text::date AND NOT EXISTS(SELECT FROM inv_ledger WHERE lot=l.id)
+            AND EXISTS(SELECT FROM r1_documents r JOIN r1_documents o ON o.id::text=r.data->>'ref'
+              WHERE r.id::text=d.data->'trade'->>'arrival' AND r.kind='t.arrival' AND r.stage='POSTED'
+              AND o.kind='t.order' AND o.stage='APPROVED' AND o.id::text=d.data->>'ref'
+              AND r.company=d.company AND o.company=d.company AND r.anchor=d.anchor AND o.anchor=d.anchor
+              AND r.data->>'location'=p.id::text AND r.data->>'sku'=l.sku::text
+              AND r.data->'trade'->>'accepted'=$8::text AND r.data->>'signer'=$9::text
+              AND o.data->>'sku'=l.sku::text AND o.data->'trade'->>'party'=d.data->'trade'->>'party'
+              AND o.data->'trade'->>'project'=d.data->'trade'->>'project'
+              AND NOT EXISTS(SELECT FROM r1_documents z WHERE z.kind='t.receipt' AND z.stage='POSTED'
+                AND z.id<>d.id AND z.data->'trade'->>'arrival'=r.id::text)))
           OR (d.kind='t.pack' AND l.expires>$5::text::date AND
             (($7=1 AND d.data->>'location'=p.id::text AND d.data->>'lot'=l.id::text
               AND $8=-(d.data->>'qty')::int AND $4=CASE WHEN l.origin->>'wip'='true' THEN 'QUARANTINE' ELSE 'AVAILABLE' END)
