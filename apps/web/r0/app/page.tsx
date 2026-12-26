@@ -22,6 +22,7 @@ import {
   Users,
 } from 'lucide-react';
 import { ExpenseDesk } from './expenses';
+import { MonitorDesk } from './environment';
 import { CommerceDesk } from './commerce';
 import { salesOrders } from './sales-orders';
 import { settlements, recalls } from './settlements';
@@ -377,6 +378,7 @@ export default function Home() {
         </div>
         {nav('工作台', common)}
         {!admin && s.trials?.includes('32') && scoped.some(r=>r.kind==='warehouse' && ['claim','claimReview','expense','expenseReview','pay'].some(k=>r.rights.includes(k))) && nav('费用管理', ['expenses'])}
+        {!admin && s.trials?.includes('36') && scoped.some(r=>r.kind==='house' && ['monitor','alarmReview','telemetry'].some(k=>r.rights.includes(k))) && nav('场站环境', ['environment'])}
 
         {!admin &&
           s.operations &&
@@ -519,6 +521,7 @@ export default function Home() {
             )}
           </header>
           {!admin && s.trials?.includes('32') && tab === 'expenses' && <ExpenseDesk key={s.me.id + org} snap={s} company={org} report={report} />}
+          {!admin && s.trials?.includes('36') && tab === 'environment' && <MonitorDesk key={s.me.id + org} snap={s} company={org} report={report} />}
           {!admin && s.trading && tab === 'purchases' && (
             <CommerceDesk
               key={s.me.id + org}

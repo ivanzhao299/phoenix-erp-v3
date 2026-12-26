@@ -233,6 +233,14 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
     return (d.author === actor.id && scoped(personal ? 'claim' : 'expense')) ||
       scoped(personal ? 'claimReview' : 'expenseReview') || (payer && d.stage === 'POSTED');
   }
+  if (r.trade?.module === '36') {
+    const sensor = c.index.get(r.trade.sensor);
+    if (!sensor || sensor.kind !== 'sensor' || sensor.company !== d.company ||
+        sensor.data.house !== w.id || !read(sensor.id)) return false;
+    if (d.kind === 't.sensorBatch' && actor.id === d.author && c.can(actor, 'telemetry', w)) return true;
+    return (d.kind === 't.handle' || d.kind === 't.sensorBatch') &&
+      (c.can(actor, 'monitor', w) || c.can(actor, 'alarmReview', w));
+  }
   if (d.kind.startsWith('t.')) {
     if (
       ['t.sale', 't.reserve', 't.cancel', 't.load', 't.ship', 't.signed', 't.back'].includes(d.kind) &&
