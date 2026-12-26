@@ -182,6 +182,11 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
     return !!p && c.can(actor, 'read', p);
   };
   if (d.kind.startsWith('t.')) {
+    if (
+      ['t.sale', 't.reserve', 't.cancel', 't.load', 't.ship', 't.signed', 't.back'].includes(d.kind) &&
+      ![r.trade?.party, r.trade?.priceId, r.trade?.driver, r.trade?.vehicle].every(read)
+    )
+      return false;
     const rights: Record<string, Action[]> = {
       't.request': ['buy', 'confirm'],
       't.order': ['buy', 'receive'],
@@ -203,6 +208,15 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
       't.restore': ['consume', 'post'],
       't.consume': ['consume', 'cost'],
       't.cost': ['cost'],
+      't.sale': ['sell', 'confirm', 'post'],
+      't.reserve': ['post', 'deliver'],
+      't.cancel': ['post'],
+      't.load': ['post', 'deliver'],
+      't.ship': ['deliver', 'post', 'sell'],
+      't.signed': ['deliver', 'sell', 'financeView', 'treasury'],
+      't.return': ['sell', 'treasury', 'financeView'],
+      't.discount': ['sell', 'treasury', 'financeView'],
+      't.back': ['deliver', 'post'],
       't.work': ['packaging', 'confirm'],
       't.pack': ['packaging', 'post'],
     };

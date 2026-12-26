@@ -166,7 +166,14 @@ export async function operations(db: Db, c: Catalog, a: Actor, b: Body, trace: s
           expired,
           restricted,
           available: available ? Number(r.qty) : 0,
-          saleable: 0,
+          saleable:
+            available &&
+            r.cost_state === 'CONFIRMED' &&
+            r.origin.parent &&
+            !r.origin.wip &&
+            Number(r.origin.ratio) > 0
+              ? Math.floor(Number(r.qty) / Number(r.origin.ratio)) * Number(r.origin.ratio)
+              : 0,
         };
       });
     const runs = await db.query(

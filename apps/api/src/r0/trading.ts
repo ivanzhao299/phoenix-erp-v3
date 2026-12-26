@@ -4,6 +4,7 @@ import { ensure, field } from './core';
 import { Operations, operationVisible } from './operations-store';
 import { Business, statement, meta } from './trade-store';
 import { warehouseOps } from './warehouse';
+import { fulfilment, remaining } from './fulfilment';
 import { conversion } from './conversion';
 
 async function context(x: Operations) {
@@ -32,6 +33,7 @@ export async function trade(x: Operations) {
     ].includes(task)
   )
     return procurement(t);
+  if (['return', 'discount', 'approveReturn', 'rejectAdjustment'].includes(task)) return adjustment(t, false);
   if (
     [
       'count',
@@ -44,6 +46,21 @@ export async function trade(x: Operations) {
     ].includes(task)
   )
     return warehouseOps(t);
+  if (
+    [
+      'sale',
+      'approveSale',
+      'rejectSale',
+      'reserve',
+      'cancel',
+      'load',
+      'cancelLoad',
+      'ship',
+      'signed',
+      'back',
+    ].includes(task)
+  )
+    return fulfilment(t);
   ensure(
     [
       'issue',
@@ -137,7 +154,19 @@ export async function tradeBoard(x: Operations) {
           ['t.request', 't.order', 't.arrival', 't.custodyBack', 't.receipt', 't.purchaseBack'].includes(
             d.kind,
           ) ||
-          (d.kind === 't.adjust' && meta(d).task === 'purchaseBack')
+          (d.kind === 't.adjust' && meta(d).task === 'purchaseBack') ||
+          [
+            't.sale',
+            't.reserve',
+            't.cancel',
+            't.load',
+            't.ship',
+            't.signed',
+            't.back',
+            't.return',
+            't.discount',
+          ].includes(d.kind) ||
+          (d.kind === 't.adjust' && ['return', 'discount'].includes(meta(d).task))
         ) &&
         operationVisible(x.c, x.a, d, x.docs),
     )
@@ -175,6 +204,64 @@ export async function tradeBoard(x: Operations) {
         ...(finance || x.c.can(x.a, 'cost', w) ? { amount } : {}),
       };
     });
+  const salesOrders = t.docs
+    .filter(
+      (d) =>
+        d.anchor === w.id &&
+        ([
+          't.sale',
+          't.reserve',
+          't.cancel',
+          't.load',
+          't.ship',
+          't.signed',
+          't.back',
+          't.return',
+          't.discount',
+        ].includes(d.kind) ||
+          (d.kind === 't.adjust' && ['return', 'discount'].includes(meta(d).task))) &&
+        operationVisible(x.c, x.a, d, x.docs),
+    )
+    .map((d) => {
+      const v = meta(d);
+      const { id, code, version, kind, stage } = d,
+        { qty, sku, day, location, file } = d.data;
+      return {
+        id,
+        code,
+        version,
+        kind,
+        stage,
+        qty,
+        sku,
+        day,
+        location,
+        ref:
+          d.data.ref && t.docs.some((r) => r.id === d.data.ref && operationVisible(x.c, x.a, r, x.docs))
+            ? d.data.ref
+            : undefined,
+        ...(x.c.can(x.a, 'attachment', w) &&
+        (!location || x.c.can(x.a, 'attachment', x.c.index.get(location)!))
+          ? { file }
+          : {}),
+        remaining: remaining(t, d),
+        adjustment: d.kind === 't.adjust' ? v.task : undefined,
+        party: v.party,
+        driver: v.driver,
+        vehicle: v.vehicle,
+        external: v.external,
+        exception: v.exception,
+        pieces: v.pieces,
+        ...(finance ||
+        (d.kind === 't.adjust' && x.c.can(x.a, 'treasury', w)) ||
+        (x.c.can(x.a, 'sell', w) &&
+          v.priceId &&
+          x.c.index.has(v.priceId) &&
+          x.c.can(x.a, 'sell', x.c.index.get(v.priceId)!))
+          ? { amount: v.amount, price: v.price, due: v.due }
+          : {}),
+      };
+    });
   // A receiver may not have any access to the sending warehouse.
   const inbox = t
     .by('transferOut')
@@ -201,6 +288,7 @@ export async function tradeBoard(x: Operations) {
       remaining: d.data.qty! - t.by('transferIn', d.id).reduce((s, r) => s + r.data.qty!, 0),
     }));
   return {
+    salesOrders,
     day: t.day,
     currency: t.currency,
     digits: t.digits,

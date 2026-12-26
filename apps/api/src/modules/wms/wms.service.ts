@@ -92,7 +92,45 @@ export class WmsService {
           AND d.data->'moves'->($7::int-1)=jsonb_build_object('lot',l.id,'location',p.id,'status',$4::text,'qty',$8::int)
           AND EXISTS(SELECT FROM r0_migrations WHERE name='Trading1798124400000' AND timestamp=1798124400000)
           AND EXISTS(SELECT FROM r0_records k WHERE k.id=l.sku AND k.kind='sku' AND k.company=p.company AND k.state='ACTIVE')
-          AND ((d.kind IN ('t.issue','t.loss','t.transferOut','t.restore','t.transferIn') AND $7=1
+          AND ((d.kind IN ('t.reserve','t.cancel','t.ship','t.back') AND d.data->>'lot'=l.id::text
+            AND d.data->>'location'=p.id::text AND d.data->>'sku'=l.sku::text AND abs($8)=(d.data->>'qty')::int
+            AND z.data->>'purpose'='成品' AND l.origin->>'parent' IS NOT NULL AND l.origin->>'wip'='false'
+            AND (d.kind IN ('t.cancel','t.back') OR l.expires>$5::text::date)
+            AND EXISTS(SELECT FROM r1_documents r WHERE r.id::text=d.data->>'ref'
+              AND r.company=d.company AND r.anchor=d.anchor AND r.data->>'sku'=l.sku::text
+              AND ((d.kind IN ('t.reserve','t.ship') AND r.kind='t.sale' AND r.stage='APPROVED')
+                OR (r.stage='POSTED' AND r.data->>'lot'=l.id::text AND r.data->>'location'=p.id::text
+                  AND ((d.kind='t.back' AND r.kind='t.ship' AND
+                    (SELECT sum((v.data->>'qty')::int) FROM r1_documents v WHERE v.kind IN ('t.back','t.signed')
+                      AND v.stage='POSTED' AND v.data->>'ref'=r.id::text)<=(r.data->>'qty')::int) OR (d.kind='t.cancel' AND r.kind='t.reserve')))))
+            AND ((d.kind IN ('t.reserve','t.cancel') AND jsonb_array_length(d.data->'moves')=2
+              AND (($7=1 AND $8<0 AND $4=CASE WHEN d.kind='t.reserve' THEN 'AVAILABLE' ELSE 'RESERVED' END)
+                OR ($7=2 AND $8>0 AND ((d.kind='t.reserve' AND $4='RESERVED') OR
+                   (d.kind='t.cancel' AND ($4='QUARANTINE' OR ($4='AVAILABLE' AND l.expires>$5::text::date))))
+                  AND EXISTS(SELECT FROM inv_ledger WHERE lot=l.id AND doc=d.id AND version=d.version
+                    AND leg=1 AND qty=-$8 AND intent=$11 AND location=p.id))))
+              OR ($7=1 AND jsonb_array_length(d.data->'moves')=1 AND (
+                (d.kind='t.back' AND $8>0 AND $4='QUARANTINE') OR (d.kind='t.ship' AND $8<0 AND $4='RESERVED'
+                  AND EXISTS(SELECT FROM r1_documents h WHERE h.id::text=d.data->'trade'->>'load'
+                  AND h.kind='t.load' AND h.stage='DISPATCHED' AND h.anchor=d.anchor AND h.company=d.company
+                  AND h.data->>'ref'=d.data->'trade'->>'reserve' AND h.data->>'lot'=l.id::text
+                  AND h.data->>'location'=p.id::text AND h.data->>'qty'=d.data->>'qty'))))))
+          OR (d.kind='t.return' AND $7=1 AND jsonb_array_length(d.data->'moves')=1
+            AND d.data->>'lot'=l.id::text AND d.data->>'sku'=l.sku::text AND d.data->>'location'=p.id::text
+            AND abs($8)=(d.data->>'qty')::int AND $8>0 AND $4='QUARANTINE'
+            AND EXISTS(SELECT FROM r1_documents r JOIN r1_documents u ON u.data->>'ref'=r.id::text
+              WHERE r.id::text=d.data->>'ref' AND r.kind='t.signed' AND r.stage='POSTED'
+              AND r.company=d.company AND r.anchor=d.anchor AND r.data->>'lot'=l.id::text
+              AND r.data->>'location'=p.id::text AND u.id::text=d.data->'trade'->>'request'
+              AND u.kind='t.adjust' AND u.stage='POSTED' AND u.data->'trade'->>'task'='return'
+              AND u.company=d.company AND u.anchor=d.anchor AND u.data->>'qty'=d.data->>'qty'
+              AND u.data->>'reviewer'=$9::text AND u.data->>'lot'=l.id::text
+              AND u.data->>'location'=p.id::text AND u.data->>'referenceVersion'=r.version::text
+              AND (SELECT sum((v.data->>'qty')::int) FROM r1_documents v WHERE v.kind=d.kind
+                AND v.stage='POSTED' AND v.data->>'ref'=r.id::text)<=(r.data->>'qty')::int
+              AND NOT EXISTS(SELECT FROM r1_documents v WHERE v.kind=d.kind AND v.stage='POSTED'
+                AND v.id<>d.id AND v.data->'trade'->>'request'=u.id::text)))
+          OR (d.kind IN ('t.issue','t.loss','t.transferOut','t.restore','t.transferIn') AND $7=1
             AND jsonb_array_length(d.data->'moves')=1 AND d.data->>'lot'=l.id::text
             AND d.data->>'sku'=l.sku::text AND d.data->>'location'=p.id::text AND abs($8)=(d.data->>'qty')::int
             AND l.origin->>'unit'='g' AND (
