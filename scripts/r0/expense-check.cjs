@@ -36,6 +36,9 @@ async function run(ctx, f) {
   const desk = (a) => call(a, 'expenseBoard', { warehouse });
   await assert.rejects(run(maker, 'profile', { alias: '1234' }), /未启用/);
   await enable(true);
+  if (process.argv.includes('--journey')) {
+    return require('./expense-browser.cjs').journey(ctx, f, { account, project });
+  }
   if (process.argv.includes('--browser')) {
     await require('./trial-browser.cjs').browserTrial(
       ctx,
@@ -104,7 +107,10 @@ async function run(ctx, f) {
   await assert.rejects(run(maker, 'claim', { ...data, project: blocked }), /授权|权限/);
   const claim = await run(maker, 'claim', data);
   await call(checker, 'file', { id: data.file, document: claim.id });
+  const displayed = async (who, d) => (await desk(who)).docs.find((row) => row.id === d.id)?.file;
+  assert.equal(await displayed(checker, claim), data.file);
   await denyEvidence(checker, project);
+  assert.equal(await displayed(checker, claim), undefined);
   await assert.rejects(call(checker, 'file', { id: data.file, document: claim.id }), /项目凭据权限/);
   await assert.rejects(run(maker, 'profile', { alias: '8848', file: data.file }), /复用费用票据/);
   await assert.rejects(run(maker, 'claim', { ...data, voucher: 'Ｊ01' }), /额度/);
@@ -121,6 +127,22 @@ async function run(ctx, f) {
       file: await upload(cashier, account),
     });
   const firstPaid = await pay('8', 'E-8');
+  // Keep the visible bill but prevent disclosure of a receipt mapped to another account.
+  const receiptId = await displayed(cashier, firstPaid);
+  assert.ok(receiptId);
+  await call(cashier, 'file', { id: receiptId, document: firstPaid.id });
+  const { connection } = require('../../apps/api/dist/r0/storage');
+  const installer = await connection(ctx.args, true).initialize();
+  try {
+    const otherAccount = await seed('cash', { currency: 'CNY', type: '银行', bank: 'cross-scope-fixture' });
+    await installer.query('UPDATE r2_file_scope SET anchor=$1 WHERE file=$2', [otherAccount, receiptId]);
+    assert.equal(await displayed(cashier, firstPaid), undefined);
+    await assert.rejects(call(cashier, 'file', { id: receiptId, document: firstPaid.id }), /范围不符/);
+    await installer.query('UPDATE r2_file_scope SET anchor=$1 WHERE file=$2', [account, receiptId]);
+  } finally {
+    await installer.destroy();
+  }
+  assert.equal(await displayed(cashier, firstPaid), receiptId);
   await assert.rejects(pay('7', 'ｅ-8'), /回执/);
   await assert.rejects(pay('13', 'E-13'), /余额/);
   await pay('12', 'E-12');

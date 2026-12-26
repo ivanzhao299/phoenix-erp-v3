@@ -1,3 +1,4 @@
+import { expenseProofError, expenseProofScopes } from './expense-proof';
 import { registeredTrials } from './trial-registry';
 import { operations } from './operations';
 import { operationVisible } from './operations-store';
@@ -272,16 +273,11 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
           '无单据凭据权限',
           403,
         );
-      if (business?.data?.trade?.module === '32' && business.kind !== 't.beneficiary') {
-        const project = c.index.get(business.data.trade.project);
-        ensure(
-          project && project.kind === 'project' && project.company === business.company &&
-          c.active(project) && c.can(a, 'read', project) && c.can(a, 'attachment', project),
-          '无项目凭据权限',
-          403,
-        );
-      }
-      if (business?.data?.trade?.account) {
+      if (business?.data?.trade?.module === '32') {
+        const scopes = await expenseProofScopes(db, business.company, [business]);
+        const denied = expenseProofError(c, a, business, scopes);
+        ensure(!denied, denied || '无凭据权限', 403);
+      } else if (business?.data?.trade?.account) {
         const account = c.index.get(business.data.trade.account);
         ensure(
           account &&

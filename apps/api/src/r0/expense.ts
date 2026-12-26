@@ -1,3 +1,4 @@
+import { expenseProofError, expenseProofScopes } from './expense-proof';
 import { paidExpense, checkExpenses } from './expense-ledger';
 import { ensure, field, hash, normalize } from './core';
 import { Doc, Operations, operationVisible, plus } from './operations-store';
@@ -20,6 +21,7 @@ export async function expenseBoard(x: Operations) {
   );
   ensure(enabled || docs.length, '费用分包未启用', 403);
   const t = await new Business(x, w).init();
+  const scopes = await expenseProofScopes(x.db, w.company, docs);
   return {
     enabled,
     digits: t.digits,
@@ -31,12 +33,7 @@ export async function expenseBoard(x: Operations) {
       const canceled = spend && t.by('cancelSpend', d.id).length > 0;
       const pending = t.by('expenseUndo', d.id).some((r) => r.stage === 'PENDING');
       const undone = canceled || (d.kind === 't.disburse' && t.by('recoverSpend', d.id).length > 0);
-      const project = x.c.index.get(v.project),
-        account = x.c.index.get(v.account);
-      const canView =
-        x.c.can(x.a, 'attachment', w) &&
-        (!project || x.c.can(x.a, 'attachment', project)) &&
-        (!account || x.c.can(x.a, 'attachment', account));
+      const canView = !expenseProofError(x.c, x.a, d, scopes);
       return {
         own: d.author === x.a.id,
         undone,
