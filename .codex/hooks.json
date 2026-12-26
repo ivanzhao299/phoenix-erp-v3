@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "root=$(git rev-parse --show-toplevel) && test -f \"$root/scripts/maintenance/stop.py\" && /usr/bin/python3 -IB \"$root/scripts/maintenance/stop.py\" || true",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

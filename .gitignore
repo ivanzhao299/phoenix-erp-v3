@@ -1,4 +1,5 @@
 # Phoenix ERP V3 — .gitignore
+/.phoenix-maintenance/
 
 # Node
 node_modules/

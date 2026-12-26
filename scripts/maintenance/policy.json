@@ -1,0 +1,11 @@
+{
+  "reviewDays": {
+    "build": 0, "environment": 3, "worktree": 7, "history": 7,
+    "log": 14, "intermediate": 7, "database": null, "backup": null,
+    "virtualDisk": null, "evidence": null
+  },
+  "gib": {
+    "project": [80, 120], ".worktrees": [40, 60], "tmp": [30, 50],
+    ".tmp": [10, 20], "windowsFree": [50, 20]
+  }
+}
