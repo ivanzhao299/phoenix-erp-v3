@@ -1,3 +1,4 @@
+import { scheduled } from './daily';
 import 'reflect-metadata';
 import { Body as JsonBody, Controller, Get, HttpCode, Module, Post, Req, Res } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -137,19 +138,23 @@ async function main() {
     console.log('R0_BOUND=' + origin.origin);
   }
   let running = false;
-  const tick = async () => {
+  const tick = async (trigger: 'STARTUP' | 'INTERVAL') => {
     if (running) return;
     running = true;
     try {
-      await locked(ds, activateDue);
+      await locked(ds, async (db) => {
+        await activateDue(db);
+        const c = await load(db);
+        if (c.operations) await scheduled(db, c, undefined, trigger);
+      });
     } catch {
-      console.error('R0_ACTIVATION_FAILED');
+      console.error('R0_SCHEDULE_FAILED');
     } finally {
       running = false;
     }
   };
-  setInterval(() => void tick(), 60000).unref();
-  void tick();
+  setInterval(() => void tick('INTERVAL'), 30000).unref();
+  void tick('STARTUP');
   console.log('R0_READY');
 }
 main().catch(() => {

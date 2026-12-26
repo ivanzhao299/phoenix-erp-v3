@@ -216,26 +216,31 @@ async function exercise({ runtime, args, appDb }) {
     );
   } finally {
     await browser?.close();
-    await Promise.all(
-      children.map(async (p) => {
-        if (p.exitCode === null && p.signalCode === null) {
-          const exited = once(p, 'exit');
-          p.kill('SIGTERM');
-          await exited;
-        }
-      }),
-    );
+    await stopNodes();
   }
 }
-withDatabase(exercise).catch((e) => {
-  console.error(
-    'ENTRY_HOLD',
-    step,
-    e.name,
-    e.code || '',
-    String(e.stack)
-      .split('\n')
-      .find((l) => l.includes('entry-check.cjs')),
+async function stopNodes() {
+  await Promise.all(
+    children.map(async (p) => {
+      if (p.exitCode === null && p.signalCode === null) {
+        const exited = once(p, 'exit');
+        p.kill('SIGTERM');
+        await exited;
+      }
+    }),
   );
-  process.exitCode = 1;
-});
+}
+module.exports = { start, call, stopNodes };
+if (require.main === module)
+  withDatabase(exercise).catch((e) => {
+    console.error(
+      'ENTRY_HOLD',
+      step,
+      e.name,
+      e.code || '',
+      String(e.stack)
+        .split('\n')
+        .find((l) => l.includes('entry-check.cjs')),
+    );
+    process.exitCode = 1;
+  });

@@ -1,3 +1,5 @@
+import { operations } from './operations';
+import { operationVisible } from './operations-store';
 import { checkedAttachment } from './attachments';
 import { dates, policyAt } from './calendar';
 export { dates } from './calendar';
@@ -8,6 +10,11 @@ import { Body, sessionCommand } from './identity';
 import { auditRows, decide, eligible, freeze, pendingFile, submit, view } from './workflow';
 
 const direct = [
+  'opsBoard',
+  'opsReceipt',
+  'ncrDetail',
+  'ncrExport',
+  'inspectionExport',
   'factorBegin',
   'factorFinish',
   'factorRequest',
@@ -37,7 +44,13 @@ function attachmentCompany(c: Catalog, a: Actor, b: Body) {
   ensure(
     owner &&
       owner.company === supplier.company &&
-      (!b.anchor || (anchor && anchor.kind === 'supplier' && c.active(anchor))) &&
+      (!b.anchor ||
+        (anchor &&
+          (anchor.kind === 'supplier' ||
+            (c.operations &&
+              a.office === 'MEMBER' &&
+              ['house', 'warehouse', 'location'].includes(anchor.kind))) &&
+          c.active(anchor))) &&
       c.can(a, 'attachment', owner) &&
       c.can(a, 'read', owner),
     '无附件权限',
@@ -47,8 +60,15 @@ function attachmentCompany(c: Catalog, a: Actor, b: Body) {
 }
 async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, checkOnly = false) {
   switch (b.action) {
+    case 'ops':
+    case 'opsBoard':
+    case 'opsReceipt':
+    case 'ncrDetail':
+    case 'ncrExport':
+    case 'inspectionExport':
+      return operations(db, c, a, b, trace);
     case 'view':
-      return view(db, a, c);
+      return { ...(await view(db, a, c)), operations: c.operations };
     case 'draft':
     case 'submit':
     case 'preflight':
@@ -225,13 +245,60 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
     }
     case 'file': {
       const id = uuid(b.id);
-      ensure(!b.document, '单据附件尚未开放', 403);
-      const parent = b.request
-        ? await pendingFile(db, c, a, uuid(b.request), id)
-        : c.items.find(
-            (x) =>
-              x.data.attachment === id && c.active(x) && c.can(a, 'read', x) && c.can(a, 'attachment', x),
-          );
+      ensure(!b.document || (a.office === 'MEMBER' && c.operations && !b.request), '单据附件未开放', 403);
+      const [business] = b.document
+        ? await db.query(
+            "SELECT *,data->>'location' AS location FROM r1_documents WHERE id=$1 AND data->>'file'=$2",
+            [uuid(b.document), id],
+          )
+        : [];
+      if (business)
+        ensure(
+          operationVisible(
+            c,
+            a,
+            business,
+            await db.query('SELECT * FROM r1_documents WHERE company=$1', [business.company]),
+          ),
+          '无单据凭据权限',
+          403,
+        );
+      if (business) {
+        const data = business.data as import('./operations-store').Data;
+        const refs = [
+          data.sku,
+          data.standard,
+          data.location,
+          data.target,
+          data.house,
+          ...(data.openingLots || []).flatMap((l) => [l.sku, l.standard]),
+          ...(data.lines || []).flatMap((l) => [l.sku, l.standard]),
+          ...(data.measures || []).map((l) => l.id),
+        ];
+        ensure(
+          refs.every((id) => !id || c.active(c.index.get(id))),
+          '凭据关联档案已失效',
+          403,
+        );
+      }
+      const anchor = business && c.index.get(business.anchor);
+      const parent = b.document
+        ? anchor &&
+          c.active(anchor) &&
+          c.can(a, 'read', anchor) &&
+          c.can(a, 'attachment', anchor) &&
+          (!business.location ||
+            (c.active(c.index.get(business.location)) &&
+              c.can(a, 'read', c.index.get(business.location)!) &&
+              c.can(a, 'attachment', c.index.get(business.location)!)))
+          ? anchor
+          : undefined
+        : b.request
+          ? await pendingFile(db, c, a, uuid(b.request), id)
+          : c.items.find(
+              (x) =>
+                x.data.attachment === id && c.active(x) && c.can(a, 'read', x) && c.can(a, 'attachment', x),
+            );
       ensure(parent, '无附件权限', 403);
       const [file] = await db.query('SELECT content,mime FROM r0_files WHERE id=$1 AND company=$2', [
         id,
@@ -305,6 +372,10 @@ export async function command(db: Db, c: Catalog, a: Actor, b: Body, trace: stri
   if (prev) {
     ensure(prev.fingerprint !== 'retired', '原请求已作废，请重新核对后再办理');
     ensure(prev.fingerprint === fingerprint, '相同请求号的内容不一致');
+    if (verb === 'ops') {
+      const receipt = await operations(db, c, a, { action: 'opsReceipt', intent: idem }, trace);
+      ensure('found' in receipt && receipt.found, '作业请求已作废', 403);
+    }
     if (verb === 'upload') attachmentCompany(c, a, b);
     if (verb === 'number') {
       ensure(a.office === 'CONFIG', '权限已变更', 403);
