@@ -214,6 +214,19 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
     const p = c.index.get(id);
     return !!p && c.can(actor, 'read', p);
   };
+  if (r.trade?.module === '32') {
+    const v = r.trade;
+    if (!['t.beneficiary', 't.spend', 't.disburse'].includes(d.kind) ||
+        ![v.project, v.account, v.party].every(read)) return false;
+    const scoped = (role: Action) => c.can(actor, role, w) &&
+      (!v.project || c.can(actor, role, c.index.get(v.project)!));
+    if (d.kind === 't.beneficiary') return (d.author === actor.id && scoped('claim')) || scoped('claimReview');
+    const personal = v.type === 'claim';
+    const payer = scoped('pay') && c.can(actor, 'treasury', w);
+    if (d.kind === 't.disburse') return payer && !!v.account && c.can(actor, 'treasury', c.index.get(v.account)!);
+    return (d.author === actor.id && scoped(personal ? 'claim' : 'expense')) ||
+      scoped(personal ? 'claimReview' : 'expenseReview') || (payer && d.stage === 'POSTED');
+  }
   if (d.kind.startsWith('t.')) {
     if (
       ['t.sale', 't.reserve', 't.cancel', 't.load', 't.ship', 't.signed', 't.back'].includes(d.kind) &&
@@ -462,7 +475,7 @@ export class Operations {
     ensure(f, '附件范围无效', 403);
     if (this.c.trading) {
       const [scope] = await this.db.query('SELECT anchor FROM r2_file_scope WHERE file=$1', [id]);
-      if (this.b.op === 'trade' || scope) ensure(scope?.anchor === anchor.id, '凭据与当前作业对象不符', 403);
+      if (this.b.op === 'trade' || this.b.op === 'expense' || scope) ensure(scope?.anchor === anchor.id, '凭据与当前作业对象不符', 403);
     }
     return id;
   }

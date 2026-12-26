@@ -11,6 +11,7 @@ import { auditRows, decide, eligible, freeze, pendingFile, submit, view } from '
 
 const direct = [
   'opsBoard',
+  'expenseBoard',
   'tradeBoard',
   'opsReceipt',
   'ncrDetail',
@@ -64,6 +65,7 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
   switch (b.action) {
     case 'ops':
     case 'opsBoard':
+    case 'expenseBoard':
     case 'tradeBoard':
     case 'opsReceipt':
     case 'ncrDetail':
@@ -268,6 +270,15 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
           '无单据凭据权限',
           403,
         );
+      if (business?.data?.trade?.module === '32' && business.kind !== 't.beneficiary') {
+        const project = c.index.get(business.data.trade.project);
+        ensure(
+          project && project.kind === 'project' && project.company === business.company &&
+          c.active(project) && c.can(a, 'read', project) && c.can(a, 'attachment', project),
+          '无项目凭据权限',
+          403,
+        );
+      }
       if (business?.data?.trade?.account) {
         const account = c.index.get(business.data.trade.account);
         ensure(
