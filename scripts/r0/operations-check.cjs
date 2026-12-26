@@ -20,7 +20,7 @@ async function browserBoard(runtime, appDb, company, seed, proof, document, valu
   try {
     const login = 'inventory-reader';
     const { id: uid, credential: ticket } = await invite(appDb.manager, login, login, login, 'MEMBER', proof);
-    const set = await seed('set', { actions: 'read,stock,close,inspect'+(valuation?',attachment,cost,financeView,buy':'') }, 'ROOT');
+    const set = await seed('set', { actions: 'read,stock,close,inspect'+(valuation?',attachment,cost,financeView,buy,sell':'') }, 'ROOT');
     const role = await seed('role', { set }, 'ROOT');
     const grant = await seed(
       'grant',

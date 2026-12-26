@@ -22,6 +22,7 @@ import {
   Users,
 } from 'lucide-react';
 import { CommerceDesk } from './commerce';
+import { salesOrders } from './sales-orders';
 import { purchases } from './purchases';
 import { ValuationDesk } from './valuation';
 import { OperationsDesk } from './operations';
@@ -386,6 +387,15 @@ export default function Home() {
               Object.values(purchases.rights).some((set) => set.every((a) => r.rights.includes(a))),
           ) &&
           nav('采购管理', ['purchases'])}
+        {!admin &&
+          s.trading &&
+          s.items.some(
+            (r) =>
+              r.kind === 'warehouse' &&
+              r.active &&
+              Object.values(salesOrders.rights).some((set) => set.every((a) => r.rights.includes(a))),
+          ) &&
+          nav('销售管理', ['salesOrders'])}
         {admin &&
           nav('系统设置', [
             'users',
@@ -497,6 +507,9 @@ export default function Home() {
               config={purchases}
               showHistory={showHistory}
             />
+          )}
+          {!admin && s.trading && tab === 'salesOrders' && (
+            <CommerceDesk key={s.me.id + org} snap={s} company={org} report={report} config={salesOrders} />
           )}
           {!admin && s.trading && tab === 'valuation' && (
             <ValuationDesk key={s.me.id + org} snap={s} company={org} report={report} />

@@ -203,6 +203,7 @@ export const actions = [
   'cost',
   'consume',
   'packaging',
+  'deliver',
   'treasury',
   'financeView',
 ] as const;
