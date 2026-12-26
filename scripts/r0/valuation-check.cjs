@@ -42,7 +42,7 @@ async function check(context, fixture, sales) {
     const read = (u, w = warehouse) => call(u, 'tradeBoard', { warehouse: w });
     const act = (u, task, data = {}, ds) => op(u, 'trade', { task, warehouse, proof, ...data }, ds);
     await assert.rejects(read(a), /尚未安装/);
-    assert.equal(await install(args, true, true), 'UPGRADED');
+    assert.equal(await install(args, true, true, process.argv.includes('--expansion')), 'UPGRADED');
     assert.equal(await install(args, true, true), 'UNCHANGED');
     await verifyGovernance(db.manager, runtime);
     const { day } = await read(a);
