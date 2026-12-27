@@ -157,6 +157,47 @@ async function channel(t: Business, shop: Item, d: Doc, amount: bigint, directio
   ensure(r.currency === t.currency && BigInt(r.amount) === amount, '渠道金额或币种不一致，保持待核');
   return r as { reference: string; outcome: string };
 }
+// Only the channel can attest collection. An existing reversal prevents a
+// sale, and a later refund must bind to the exact collection posted at sale.
+async function receiptEvidence(t: Business, ticket: Doc, reference: string, sale?: Doc): Promise<Fields> {
+  const [row] = await t.x.db.query(
+    `SELECT p.merchant AS "paymentMerchant",p.reference AS "paymentReference",
+       (extract(epoch FROM p.verified_at)*1000000)::bigint::text AS "paidAt",
+       (extract(epoch FROM r.verified_at)*1000000)::bigint::text AS "refundedAt"
+     FROM r3_channel p JOIN r3_merchant m ON m.merchant=p.merchant
+     JOIN r1_documents d ON d.id=p.ticket AND d.kind='t.ticket' AND d.data->'trade'->>'shop'=m.shop::text
+     JOIN r1_steps v ON v.doc=p.ticket AND v.version=2 AND v.actor=d.author
+       AND v.snapshot->>'stage'='VERIFY' AND v.snapshot->'data'->'trade'=d.data->'trade'
+     LEFT JOIN r3_channel r ON r.ticket=p.ticket AND r.direction='REFUND'
+     LEFT JOIN r1_steps s ON s.doc=$3 AND s.version=1
+     WHERE p.ticket=$1 AND p.direction='PAY' AND p.outcome='CONFIRMED'
+       AND p.verified_at BETWEEN v.at_time AND clock_timestamp()
+       AND p.currency=d.data->'trade'->>'currency' AND p.amount::text=d.data->'trade'->>'electronic'
+       AND btrim(p.merchant)<>'' AND btrim(p.reference)<>''
+       AND (($3::uuid IS NULL AND r.ticket IS NULL AND p.reference=$2)
+         OR ($3 IS NOT NULL AND r.reference=$2 AND r.outcome='CONFIRMED' AND btrim(r.reference)<>''
+           AND r.merchant=p.merchant AND p.amount=r.amount AND p.currency=r.currency
+           AND s.snapshot->>'kind'='t.retail' AND s.snapshot->'data'->>'ref'=d.id::text
+           AND s.snapshot->'data'->'trade'->>'providerRef'=p.reference
+           AND s.snapshot->'data'->'trade'->>'paymentMerchant'=p.merchant
+           AND s.snapshot->'data'->'trade'->>'paidAt'=(extract(epoch FROM p.verified_at)*1000000)::bigint::text
+           AND s.snapshot->'data'->'trade'->>'electronic'=p.amount::text
+           AND s.snapshot->'data'->'trade'->>'currency'=p.currency
+           AND p.verified_at<=s.at_time AND r.verified_at BETWEEN s.at_time AND clock_timestamp()))
+       AND NOT EXISTS(SELECT FROM unnest(ARRAY['public.r3_merchant','public.r3_channel']) rel
+         WHERE has_any_column_privilege(current_user,rel,'INSERT,UPDATE')
+           OR has_table_privilege(current_user,rel,'DELETE,TRUNCATE'))`,
+    [ticket.id, reference, sale?.id ?? null],
+  );
+  ensure(
+    row && (!sale || (row.paymentReference === meta(sale).providerRef &&
+      row.paymentMerchant === meta(sale).paymentMerchant && row.paidAt === meta(sale).paidAt)),
+    '支付凭据已变化、时间异常或已有退款，请核对原票',
+  );
+  return sale
+    ? { ...row, providerRef: reference }
+    : { paymentMerchant: row.paymentMerchant, paidAt: row.paidAt, providerRef: reference };
+}
 export function shiftTotals(t: Business, s: Doc) {
   const sum = (kind: string, k: string) =>
     t
@@ -390,6 +431,7 @@ export async function retail(ops: Operations) {
       ]);
     }
     ensure(!recalled && (!result || result.outcome === 'CONFIRMED'), '已召回或渠道失败');
+    const receipt = result ? await receiptEvidence(t, d, result.reference) : {};
     const shelf = t.item(v.shelf, 'shelf', 'pos');
     ensure(
       shelf.data.shop === shop.id &&
@@ -402,7 +444,7 @@ export async function retail(ops: Operations) {
     const cost = await outgoingCost(t, l, qty);
     const sale = await t.move(
       'retail',
-      { ...v, external: d.code, cost: String(cost), ...(result ? { providerRef: result.reference } : {}) },
+      { ...v, external: d.code, cost: String(cost), ...receipt },
       { ref: d.id, location: loc.id, sku: l.sku, lot: l.id, qty, proof },
       [move(l.id, loc.id, -qty, 'RESERVED')],
     );
@@ -536,6 +578,7 @@ export async function retail(ops: Operations) {
       '原路退款待核',
     );
   }
+  const receipt = result ? await receiptEvidence(t, ticket, result.reference, sale) : {};
   ensure(cash <= spendable(t, s.till) && electronic <= spendable(t, s.clearing), '账户可退余额不足');
   const r = await t.create(
     'retailRefund',
@@ -546,7 +589,7 @@ export async function retail(ops: Operations) {
       cash: v.cash,
       electronic: v.electronic,
       external: bankRef(t),
-      ...(result ? { providerRef: result.reference } : {}),
+      ...receipt,
     },
     {
       ref: d.id,
