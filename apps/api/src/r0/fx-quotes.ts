@@ -2,6 +2,7 @@ import { ensure, field, type Db, type Actor } from './core';
 import type { Catalog } from './catalog';
 import { type Operations, operationVisible, type Doc } from './operations-store';
 import { Business, meta } from './trade-store';
+import { previewRates } from './fx-preview';
 import { purposes, quoteTime, validateQuote, lockAmount } from './fx-rates';
 import { registeredTrials, trialEnabled } from './trial-registry';
 
@@ -139,9 +140,16 @@ export async function fxBoard(x: Operations) {
     403,
   );
   const enabled = await trialEnabled(x.db, '33');
-  const visible = t.docs
-    .filter((d) => d.kind === 't.fxQuote')
-    .filter((d) => d.anchor === t.w.id && operationVisible(x.c, x.a, d, x.docs));
+  const scoped = t.docs.filter((d) => d.kind === 't.fxQuote' && operationVisible(x.c, x.a, d, x.docs));
+  // Quote approval enforces a company-wide interval. Check both the source
+  // warehouse and this desk; no foreign proofs or approval controls are exposed.
+  const prices = enabled ? scoped.filter((d) => {
+    const unit = x.c.index.get(meta(d).unitId);
+    const source = x.c.index.get(d.anchor);
+    return d.stage === 'ACTIVE' && unit && source && x.c.active(source) && x.c.active(unit) &&
+      (['fx','fxReview'] as const).some(k => x.c.can(x.a,k,t.w) && x.c.can(x.a,k,unit) && x.c.can(x.a,k,source));
+  }).map((d) => ({ ...quote(d), code:d.code, stage:d.stage, precision:meta(d).precision, unitId:meta(d).unitId })) : [];
+  const visible = scoped.filter((d) => d.anchor === t.w.id);
   const proofs = await fxProofs(x.db, x.c, x.a, visible);
   const rows = visible.map((d) => {
     const v = meta(d);
@@ -174,7 +182,14 @@ export async function fxBoard(x: Operations) {
             : '',
     };
   });
-  return { enabled, rows, purposes, currency: t.currency };
+  if (x.b.preview !== undefined) {
+    ensure(enabled && x.b.preview === 'settlement', '报价试算未启用', 403);
+    const unit = t.item(x.b.unitId, 'fxUnit');
+    ensure((['fx','fxReview'] as const).some(k => x.c.can(x.a,k,t.w) && x.c.can(x.a,k,unit)),
+      '无该币种报价权限', 403);
+    return { preview: previewRates(prices, t.w.company, t.currency, t.digits, unit, x.b) };
+  }
+  return { enabled, rows, prices, purposes, currency: t.currency };
 }
 
 export async function fx(x: Operations) {

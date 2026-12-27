@@ -1,6 +1,7 @@
+import { FxPreview, type Rate } from './fx-preview';
 import { useState } from 'react';
 import { Choice, TrialPanel, type Source, type TrialProps } from './trial-panel';
-import { download, request } from './client';
+import { download, request, useOffline } from './client';
 
 type Price = Source & {
   own: boolean;
@@ -23,10 +24,11 @@ type Price = Source & {
   from: string;
   until: string;
 };
-type Board = { enabled: boolean; rows: Price[]; purposes: string[]; currency: string };
+type Board = { enabled: boolean; rows: Price[]; prices: Rate[]; purposes: string[]; currency: string };
 
 export function QuoteDesk(props: TrialProps) {
   const { snap, company, report } = props;
+  const offline = useOffline();
   const [selected, choose] = useState('');
   const warehouses = snap.items.filter(
     (r) =>
@@ -70,7 +72,7 @@ export function QuoteDesk(props: TrialProps) {
         </select>
       </label>
       <TrialPanel<Board> key={w.id} {...props} company={w.company} scope={{ warehouse: w.id }} op="fx">
-        {({ enabled, rows, purposes, currency }, edit) => (
+        {({ enabled, rows, prices, purposes, currency }, edit) => (
           <>
             <p>每 1 单位原币折合的 {currency} 金额。生效时刻含起点，不含终点。核准报价不会自动记账。</p>
             {enabled &&
@@ -124,6 +126,7 @@ export function QuoteDesk(props: TrialProps) {
                   </div>
                 )
               ))}
+            {enabled && !offline && <FxPreview key={JSON.stringify(prices)} warehouse={w.id} rows={prices} report={report} />}
             {rows.map((d) => (
               <article className="box" key={d.id}>
                 <header>
