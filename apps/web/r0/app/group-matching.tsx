@@ -2,15 +2,20 @@ import { useState } from 'react';
 import { TrialPanel, money, type Source, type TrialProps } from './trial-panel';
 
 type Value = Source & { amount: string; digits: number; currency: string };
-type ReviewHold = { hold: '' | 'PENDING' | 'CHANGED' };
-type Offer = Value &
+type ReviewHold = { hold: '' | 'PENDING' | 'CHANGED' | 'SOURCE_CHANGED' };
+type Evidence = { sourceCode: string; sourceDay: string; sourceLine: string; sourceQty: string; sourceUnit: string };
+const evidence = (d: Evidence) => d.sourceCode
+  ? `${d.sourceCode} · ${d.sourceDay} · 分录 ${d.sourceLine} · 原单 ${d.sourceQty} ${d.sourceUnit}`
+  : '原单依据待补';
+const warning = (difference: string) => `${difference ? difference + '，' : ''}仅核对金额，货物关系待核。`;
+type Offer = Value & Evidence &
   ReviewHold & {
     internal: string;
     book: string;
     own: boolean;
     used: boolean;
     canRetire: boolean;
-    links: (Source & { amount: string })[];
+    links: (Source & Evidence & { amount: string; differences: string })[];
   };
 type Pair = Value &
   ReviewHold & {
@@ -22,6 +27,7 @@ type Pair = Value &
     returnedReverse: boolean;
     sale: string;
     buy: string;
+    differences: string;
   };
 type Board = {
   enabled: boolean;
@@ -117,7 +123,11 @@ export function GroupDesk(props: TrialProps) {
                 <p>
                   可配 {money(d.amount, d.digits)} {d.currency}
                 </p>
+                <p>
+                  {evidence(d)}
+                </p>
                 {d.hold === 'PENDING' && <p>原单冲减待复核，暂停配对。</p>}
+                {d.hold === 'SOURCE_CHANGED' && <p>原单依据已变，请撤销占用后重新申报。</p>}
                 {d.hold === 'CHANGED' && <p>原单净额已变，请先退回或撤销占用，再撤回申报并按净额重报。</p>}
                 {enabled && d.own && maker && !d.used && (
                   <button onClick={() => edit({ task: 'withdraw', doc: d, label: '撤回申报' })}>
@@ -136,6 +146,9 @@ export function GroupDesk(props: TrialProps) {
                   <div key={other.id}>
                     <p>
                       对方申报 {other.code} · 可配 {money(other.amount, d.digits)} {d.currency}
+                    </p>
+                    <p>
+                      {evidence(other)} · {warning(other.differences)}
                     </p>
                     {enabled && maker && !d.own && d.book === 'AR' && d.amount !== '0' && (
                       <button
@@ -173,8 +186,9 @@ export function GroupDesk(props: TrialProps) {
                 <p>
                   销售 {d.sale} · 采购 {d.buy} · {money(d.amount, d.digits)} {d.currency}
                 </p>
+                <p>{warning(d.differences)}</p>
                 {d.hold && (
-                  <p>{d.hold === 'PENDING' ? '原单冲减待复核' : '原单净额已变'}，不可作为配对依据。</p>
+                  <p>{d.hold === 'PENDING' ? '原单冲减待复核' : d.hold === 'SOURCE_CHANGED' ? '原单依据已变' : '原单净额已变'}，不可作为配对依据。</p>
                 )}
                 {d.returnedReverse && <p>撤销已退回，原配对仍有效。</p>}
                 {enabled && d.origin && (

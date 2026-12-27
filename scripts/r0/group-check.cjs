@@ -186,10 +186,39 @@ exports.checkGroup = async (ctx, f) => {
   };
   assert.equal((await read(clerk, hub)).offers[0].links.length, 1);
   const match = link(right, '5.98');
+  const declaration = async () => (await read(clerk)).offers.find((q) => q.id === left.id);
+  const evidence = await declaration();
+  assert.equal(evidence.sourceUnit, '枚');
+  assert.equal(evidence.sourceQty, '3');
+  assert.equal(evidence.links[0].sourceUnit, 'g');
+  assert.match(evidence.links[0].differences, /单位不同/);
+  assert.equal(evidence.links[0].sourceLot, undefined);
+  const perturb = async (act) => {
+    const change = (by) => db.query(
+      "UPDATE r1_documents SET data=jsonb_set(data,'{qty}',to_jsonb((data->>'qty')::int+$2::int)) WHERE id=$1",
+      [signed.id, by],
+    );
+    await change(1);
+    try {
+      const held = await declaration();
+      assert.equal(held.hold, 'SOURCE_CHANGED');
+      assert.equal(held.amount, '0');
+      assert.deepEqual(held.links, []);
+      await assert.rejects(act(), /原单行/);
+    } finally {
+      await change(-1);
+    }
+  };
+  await perturb(() => run(clerk, 'match', match));
   const both = await Promise.allSettled([run(clerk, 'match', match), run(clerk, 'match', match, peer)]);
   assert.equal(both.filter((r) => r.status === 'fulfilled').length, 1);
   const first = both.find((r) => r.status === 'fulfilled').value;
   await checkAP('PENDING', first);
+  await perturb(() => run(reviewer, 'approve', ref(first)));
+  const pair = (await read(reviewer)).pairs.find((q) => q.id === first.id);
+  assert.match(pair.differences, /单位不同/);
+  assert.equal(pair.stage, 'PENDING');
+  console.log('R33_BASIS=PASS units=distinct changed=held match=denied approve=denied');
   await assert.rejects(run(alias, 'approve', ref(first)), /不同自然人/);
   await assert.rejects(run(alias, 'reject', ref(first)), /独立/);
   await assert.rejects(run(seller, 'withdraw', ref(left)), /占用/);
