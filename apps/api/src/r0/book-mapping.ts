@@ -300,12 +300,36 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
         typeof at === 'string' && /^[1-9]\d{0,17}$/.test(at) && BigInt(at) <= BigInt(now),
         '映射回放时点无效',
       );
+      // A contact edit is harmless. A changed legal identity requires a fresh
+      // decision, even after a subsequent rename back. Never change an old
+      // edition for a later customer revision or trust an incomplete history.
       const rows: Mapping[] = await tx.query(
         `SELECT p.company,p.book,p.stable,p.customer,p.id AS revision,
-        p.since::text,COALESCE(r.stop_date,p.until_date)::text AS until,d.verdict AS status,
+        p.since::text,COALESCE(r.stop_date,p.until_date)::text AS until,
+        CASE WHEN (
+          customer.version>=p.version AND original.id IS NOT NULL
+          AND EXISTS(SELECT FROM r0_versions last_revision
+             WHERE last_revision.id=p.customer AND last_revision.version=customer.version
+             AND last_revision.snapshot->'data'=customer.data)
+          AND (SELECT count(*) FROM r0_versions h
+               WHERE h.id=p.customer AND h.version BETWEEN p.version AND customer.version)
+                =customer.version-p.version+1
+          AND NOT EXISTS(SELECT FROM r0_versions h
+             WHERE h.id=p.customer AND h.version BETWEEN p.version AND customer.version
+             AND extract(epoch FROM h.changed_at)*1000000<=$4::numeric
+             AND (h.snapshot->>'kind' IS DISTINCT FROM 'customer'
+               OR h.snapshot->>'company' IS DISTINCT FROM customer.company
+               OR h.snapshot->>'id' IS DISTINCT FROM customer.id::text
+               OR h.snapshot->>'code' IS DISTINCT FROM customer.code
+               OR h.snapshot->>'version' IS DISTINCT FROM h.version::text
+               OR h.snapshot->'data'->>'registration' IS DISTINCT FROM original.snapshot->'data'->>'registration'
+               OR h.snapshot->'data'->>'name' IS DISTINCT FROM original.snapshot->'data'->>'name'))
+        ) THEN d.verdict ELSE 'PENDING' END AS status,
         p.person AS maker,d.person AS reviewer,p.proof,
         floor(extract(epoch FROM d.decided)*1000)::float8 AS "approvedAt"
         FROM r34.proposal p JOIN r34.decision d ON p.id=d.id
+        JOIN r0_records customer ON customer.id=p.customer
+        LEFT JOIN r0_versions original ON original.id=p.customer AND original.version=p.version
         LEFT JOIN r34.stopped s ON s.proposal=p.id AND extract(epoch FROM s.decided)*1000000<=$4::numeric
         LEFT JOIN r34.stop_request r ON r.id=s.id
         WHERE p.company=$1 AND p.book=$2 AND d.verdict='APPROVED' AND p.since<=$3

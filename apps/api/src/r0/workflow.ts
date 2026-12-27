@@ -45,6 +45,17 @@ type RequestRow = {
   submitted: Date;
 };
 const flow = 'independent-v1';
+
+// The transaction may have started before waiting for the governance lock.
+// Timestamp the write inside that lock so a later revision cannot predate
+// the cursor returned by a reader who held the lock first.
+export async function recordVersion(db: Db, saved: Item, request: string) {
+  await db.query(
+    'INSERT INTO r0_versions(id,version,snapshot,request_id,changed_at) VALUES($1,$2,$3,$4,clock_timestamp())',
+    [saved.id, saved.version, saved, request],
+  );
+}
+
 export async function load(db: Db) {
   const records: Item[] = await db.query(
     'SELECT id,kind,company,code,data,version,state FROM r0_records ORDER BY code',
@@ -419,12 +430,7 @@ async function apply(db: Db, c: Catalog, q: RequestRow, reviewer: Actor, trace: 
       ],
     );
     ensure(saved, '版本已变化');
-    await db.query('INSERT INTO r0_versions(id,version,snapshot,request_id) VALUES($1,$2,$3,$4)', [
-      id,
-      saved.version,
-      saved,
-      q.id,
-    ]);
+    await recordVersion(db, saved, q.id);
     if (kind === 'company' && !c.items.some((item) => item.kind === 'company')) {
       const [[claimed]] = await db.query(
         'UPDATE r0_installation SET first_company=$1 WHERE first_company IS NULL RETURNING singleton',
@@ -662,12 +668,7 @@ export async function freeze(db: Db, a: Actor, c: Catalog, b: Body, trace: strin
   await db.query("UPDATE r0_records SET state='FROZEN',version=version+1,changed_at=now() WHERE id=$1", [
     r.id,
   ]);
-  await db.query('INSERT INTO r0_versions(id,version,snapshot,request_id) VALUES($1,$2,$3,$4)', [
-    r.id,
-    r.version + 1,
-    { ...r, version: r.version + 1, state: 'FROZEN' },
-    trace,
-  ]);
+  await recordVersion(db, { ...r, version: r.version + 1, state: 'FROZEN' }, trace);
   await event(db, a.id, 'freeze', r.id, trace, 'OK', { reason });
   if (r.kind === 'grant') await notify(db, r.data.member, trace, '授权已撤回');
   return { id: r.id };

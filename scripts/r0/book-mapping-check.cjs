@@ -38,8 +38,13 @@ exports.checkMappings = async ({ owner, first, appDb, scope, fresh, a, sample })
     org,
     'A',
   );
-  const customer = await seed('customer', {}),
-    other = await seed('customer', {});
+  const customer = await seed('customer', { registration: 'legal-entity-1' }),
+    other = await seed('customer', { registration: 'legal-entity-1' });
+  await owner.query(
+    `INSERT INTO r0_versions(id,version,snapshot,request_id)
+      SELECT id,version,to_jsonb(r),gen_random_uuid() FROM r0_records r WHERE id=ANY($1::uuid[])`,
+    [[customer, other]],
+  );
   const member = async (login, duty) => {
     const { id: uid } = await invite(appDb.manager, login, login, login, 'MEMBER', '合成专库授权');
     await appDb.query("UPDATE r0_users SET status='ACTIVE',invite_hash=NULL WHERE id=$1", [uid]);
@@ -328,6 +333,47 @@ exports.checkMappings = async ({ owner, first, appDb, scope, fresh, a, sample })
   console.log(
     'R34_CUTOFF=PASS company-midnight=guarded leap=accepted incomplete=denied future=denied withdrawal=allowed',
   );
+  // Reproduce approved-record upgrades, including a rollback to the same registration.
+  const { recordVersion } = require('../../apps/api/dist/r0/workflow');
+  const revision = (patch, beforeLock) =>
+    appDb.transaction(async (tx) => {
+      await tx.query('SELECT now()');
+      if (beforeLock) await beforeLock();
+      await tx.query('SELECT pg_advisory_xact_lock(1798117200)');
+      const [saved] = await tx.query(
+        `WITH bumped AS (UPDATE r0_records SET version=version+1,data=data || $2::jsonb,changed_at=clock_timestamp()
+          WHERE id=$1 RETURNING id,kind,company,code,state,version,data) SELECT * FROM bumped`,
+        [mapped.customer, patch],
+      );
+      await recordVersion(tx, saved, id());
+      return saved.version;
+    });
+  const renameWithoutHistory = (name) => owner.query(
+    "UPDATE r0_records SET data=jsonb_set(data,'{name}',to_jsonb($2::text)) WHERE id=$1", [mapped.customer, name],
+  );
+  await renameWithoutHistory('未登记的更名');
+  assert.equal((await reader.projection())[0].status, 'PENDING');
+  await renameWithoutHistory('customer');
+  assert.equal((await reader.projection())[0].status, 'APPROVED');
+  assert.equal(await revision({ contact: '另一联系人' }), 2);
+  // Start the writer first but let an independent reader acquire the lock first.
+  let contactOnly;
+  assert.equal(await revision({ registration: 'legal-entity-2' }, async () => {
+    contactOnly = await reader.edition();
+    assert.equal(contactOnly.rows[0].status, 'APPROVED');
+  }), 3);
+  const changed = await reader.edition();
+  assert.equal(changed.rows[0].status, 'PENDING');
+  const blocked = compareBooks(access, column, ledger, latest, changed.rows);
+  assert.equal(blocked.pending, 1);
+  assert.deepEqual([blocked.rows[0].diffAB, blocked.rows[0].diffBC], [null, null]);
+  assert.deepEqual((await reader.edition(frozen.cursor)).rows, frozen.rows);
+  assert.deepEqual((await reader.edition(contactOnly.cursor)).rows, contactOnly.rows);
+  assert.equal(await revision({ registration: 'legal-entity-1' }), 4);
+  assert.equal((await reader.projection())[0].status, 'PENDING');
+  assert.deepEqual((await reader.edition(changed.cursor)).rows, changed.rows);
+  assert.deepEqual((await reader.edition(frozen.cursor)).rows, frozen.rows);
+  console.log('R34_IDENTITY=PASS contact=preserved registration=pending differences=hidden revert=held history=preserved');
   await set(reader.grant, 'FROZEN');
   await assert.rejects(reader.projection(), /账套|权限/);
   await assert.rejects(reader.edition(frozen.cursor), /账套|权限/);
