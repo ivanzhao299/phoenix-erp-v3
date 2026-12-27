@@ -97,46 +97,121 @@ async function exerciseRestock(ctx, f, { lot, cashier, lead, till, clearing, ena
   await enable(false);
   await assert.rejects(cmd(receiver, 'receiveStock', receive), /未启用/);
   await enable(true);
-  const idem = randomUUID();
-  const first = await cmd(receiver, 'receiveStock', { ...receive, key: idem }, peer);
-  assert.equal((await cmd(receiver, 'receiveStock', { ...receive, key: idem })).id, first.id);
-  assert.deepEqual(await position(), [3, 3, 0, 0, 72]);
-  await assert.rejects(cmd(receiver, 'receiveStock', { ...receive, external: 'STALE' }), /版本/);
-  const partial = await current(out.id);
-  assert.equal((await board(receiver)).docs.find((d) => d.id === out.id).restock.outstanding, 3);
-  await assert.rejects(cmd(receiver, 'receiveStock', { ...receive, ...ref(partial) }), /凭据已使用/);
-  assert.equal((await current(req.id)).stage, 'SENT');
-  const shortage = { ...ref(partial), qty: 3, external: 'SHORT31' };
-  await assert.rejects(cmd(receiver, 'reportShortage', shortage));
-  await assert.rejects(cmd(receiver, 'reportShortage', { ...shortage, qty: 6 }), /全部未到/);
-  const report = await cmd(
-    receiver,
-    'reportShortage',
-    { ...shortage, file: await upload(receiver, location) },
-    peer,
-  );
-  const posOnly = await member('posOnly31', 'pos');
-  assert.equal((await board(posOnly)).docs.some((d) => d.id === report.id), false);
-  assert.equal((await board(lead)).docs.some((d) => d.id === report.id), true);
-  const suspended = (await board(receiver)).docs.find((d) => d.id === out.id).restock;
-  assert.equal(suspended.blocked, true);
-  assert.equal(suspended.canReceive, false);
-  await assert.rejects(cmd(receiver, 'reportShortage', shortage), /短少待核/);
-  await assert.rejects(cmd(receiver, 'receiveStock', { ...shortage, external: 'HELD' }, peer), /短少待核/);
-  const confirm = { ...ref(report), external: 'FOUND31' };
-  await assert.rejects(cmd(receiver, 'confirmFound', confirm), /自然人/);
-  await assert.rejects(cmd(lead, 'confirmFound', confirm));
-  assert.deepEqual(await position(), [3, 3, 0, 0, 72]);
-  const found = await cmd(lead, 'confirmFound', { ...confirm, file: await upload(lead, location) });
-  assert.equal((await current(report.id)).stage, 'CLOSED');
-  await assert.rejects(cmd(lead, 'confirmFound', confirm), /版本/);
-  assert.equal(
-    (await db.query('SELECT FROM r2_journal WHERE doc=ANY($1::uuid[])', [[report.id, found.id]])).length,
-    0,
-  );
-  assert.deepEqual(await position(), [3, 3, 0, 0, 72]);
-  await assert.rejects(cmd(receiver, 'receiveStock', { ...shortage, external: 'OLD-TAB' }), /版本/);
-  console.log('R31_SHORTAGE=PASS remaining=3 transit=72 journal=0 held=denied stale=denied self=denied');
+  if (process.argv.includes('--partial-found')) {
+    const report = await cmd(receiver, 'reportShortage', {
+      ...ref(out),
+      qty: 6,
+      external: 'ALL-SHORT',
+      file: await upload(receiver, location),
+    });
+    const first = {
+      ...ref(report),
+      qty: 3,
+      external: 'FIRST-FOUND',
+      file: await upload(lead, location),
+      key: randomUUID(),
+    };
+    await assert.rejects(cmd(lead, 'confirmFound', { ...first, qty: 1 }), /整包/);
+    const recovered = await cmd(lead, 'confirmFound', first, peer);
+    assert.equal((await cmd(lead, 'confirmFound', first)).id, recovered.id);
+    assert.deepEqual(await position(), [3, 0, 0, 0, 144]);
+    const pending = await current(report.id);
+    assert.equal(pending.stage, 'PENDING');
+    assert.equal(pending.version, 2);
+    const desk = (await board(receiver)).docs;
+    const limit = desk.find((d) => d.id === out.id).restock;
+    assert.equal(limit.receivable, 3);
+    assert.equal(limit.canReceive, true);
+    assert.equal(limit.blocked, true);
+    assert.equal(desk.find((d) => d.id === pending.id).shortage.missing, 3);
+    await assert.rejects(cmd(receiver, 'receiveStock', receive), /版本/);
+    const allowed = { ...receive, ...ref(await current(out.id)) };
+    await assert.rejects(cmd(receiver, 'receiveStock', { ...allowed, qty: 6 }), /超过已核实/);
+    await assert.rejects(cmd(receiver, 'reportShortage', allowed), /短少待核/);
+    await cmd(receiver, 'receiveStock', allowed);
+    if (process.argv.includes('--hold-period')) {
+      assert.deepEqual(await position(), [3, 3, 0, 0, 72]);
+      return require('./period-check.cjs').periodCheck({
+        ...f,
+        db,
+        location: f.target,
+        pendingRestock: true,
+      });
+    }
+    assert.deepEqual(await position(), [3, 3, 0, 0, 72]);
+    await assert.rejects(
+      cmd(receiver, 'receiveStock', { ...allowed, ...ref(await current(out.id)) }),
+      /短少待核/,
+    );
+    const again = { ...ref(pending), qty: 3, external: 'SECOND-FOUND', file: await upload(lead, location) };
+    await assert.rejects(cmd(lead, 'confirmFound', { ...again, ...ref(report) }), /版本/);
+    await assert.rejects(cmd(lead, 'confirmFound', { ...again, qty: 6 }), /超过剩余/);
+    await assert.rejects(cmd(lead, 'confirmFound', { ...again, file: first.file }), /凭据已使用/);
+    const last = await cmd(lead, 'confirmFound', again);
+    assert.equal((await current(report.id)).stage, 'CLOSED');
+    assert.equal(
+      (
+        await db.query('SELECT FROM r2_journal WHERE doc=ANY($1::uuid[])', [
+          [report.id, recovered.id, last.id],
+        ])
+      ).length,
+      0,
+    );
+    assert.deepEqual(await position(), [3, 3, 0, 0, 72]);
+    console.log(
+      'R31_PARTIAL_FOUND=PASS missing=6 released=3+3 transit=144/72 journal=0 replay=once over=denied',
+    );
+  } else {
+    const idem = randomUUID();
+    const first = await cmd(receiver, 'receiveStock', { ...receive, key: idem }, peer);
+    assert.equal((await cmd(receiver, 'receiveStock', { ...receive, key: idem })).id, first.id);
+    assert.deepEqual(await position(), [3, 3, 0, 0, 72]);
+    await assert.rejects(cmd(receiver, 'receiveStock', { ...receive, external: 'STALE' }), /版本/);
+    const partial = await current(out.id);
+    assert.equal((await board(receiver)).docs.find((d) => d.id === out.id).restock.outstanding, 3);
+    await assert.rejects(cmd(receiver, 'receiveStock', { ...receive, ...ref(partial) }), /凭据已使用/);
+    assert.equal((await current(req.id)).stage, 'SENT');
+    const shortage = { ...ref(partial), qty: 3, external: 'SHORT31' };
+    await assert.rejects(cmd(receiver, 'reportShortage', shortage));
+    await assert.rejects(cmd(receiver, 'reportShortage', { ...shortage, qty: 6 }), /全部未到/);
+    const report = await cmd(
+      receiver,
+      'reportShortage',
+      { ...shortage, file: await upload(receiver, location) },
+      peer,
+    );
+    const posOnly = await member('posOnly31', 'pos');
+    const limited = (await board(posOnly)).docs;
+    assert.equal(
+      limited.some((d) => d.id === report.id),
+      false,
+    );
+    assert.equal(limited.find((d) => d.id === out.id).restock.receivable, undefined);
+    assert.equal(limited.find((d) => d.id === out.id).restock.blocked, undefined);
+    assert.equal(
+      (await board(lead)).docs.some((d) => d.id === report.id),
+      true,
+    );
+    const suspended = (await board(receiver)).docs.find((d) => d.id === out.id).restock;
+    assert.equal(suspended.blocked, true);
+    assert.equal(suspended.canReceive, false);
+    await assert.rejects(cmd(receiver, 'reportShortage', shortage), /短少待核/);
+    await assert.rejects(cmd(receiver, 'receiveStock', { ...shortage, external: 'HELD' }, peer), /短少待核/);
+    const confirm = { ...ref(report), external: 'FOUND31' };
+    await assert.rejects(cmd(receiver, 'confirmFound', confirm), /自然人/);
+    await assert.rejects(cmd(lead, 'confirmFound', confirm));
+    assert.deepEqual(await position(), [3, 3, 0, 0, 72]);
+    const found = await cmd(lead, 'confirmFound', { ...confirm, file: await upload(lead, location) });
+    assert.equal((await current(report.id)).stage, 'CLOSED');
+    await assert.rejects(cmd(lead, 'confirmFound', confirm), /版本/);
+    assert.equal(
+      (await db.query('SELECT FROM r2_journal WHERE doc=ANY($1::uuid[])', [[report.id, found.id]])).length,
+      0,
+    );
+    assert.deepEqual(await position(), [3, 3, 0, 0, 72]);
+    await assert.rejects(cmd(receiver, 'receiveStock', { ...shortage, external: 'OLD-TAB' }), /版本/);
+    console.log('R31_SHORTAGE=PASS remaining=3 transit=72 journal=0 held=denied stale=denied self=denied');
+  }
   await cmd(receiver, 'receiveStock', { ...ref(await current(out.id)), qty: 3, external: 'ARRIVAL2' });
   assert.equal((await current(req.id)).stage, 'CLOSED');
   assert.equal((await current(out.id)).stage, 'CLOSED');

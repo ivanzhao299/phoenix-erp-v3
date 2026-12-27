@@ -93,8 +93,28 @@ async function check(ctx, f, { shop, position, recallFinal }) {
     assert.deepEqual(await position(), [3, 0, 0, 0, 144]);
     const receiver = await signIn('accept31', 'receive,post,attachment');
     await receiver.page.getByLabel('门店与终端').selectOption(shop);
+    const partial = process.argv.includes('--partial-found');
+    if (partial) {
+      await receiver.button('登记短少').click();
+      await receiver.page.getByLabel('外部凭据号').fill('UI-SHORT-6');
+      await proof(receiver, 'red');
+      await receiver.submit('登记短少');
+      await receiver.page.getByText('短少待核，暂停签收', { exact: false }).waitFor();
+      await lead.button('刷新业务').click();
+      await lead.button('核实找回').click();
+      const found = lead.page.getByLabel('本次找回数量（枚）');
+      assert.equal(await found.getAttribute('max'), '6');
+      await found.fill('3');
+      await lead.page.getByLabel('外部凭据号').fill('UI-FOUND-FIRST');
+      await proof(lead, 'orange');
+      await lead.submit('核实找回');
+      await receiver.button('刷新业务').click();
+      await receiver.page.getByText('仅可签收已找回的 3 枚', { exact: false }).waitFor();
+      assert.equal(await receiver.button('登记短少').count(), 0);
+    }
     for (const q of [3, 0]) {
       await receiver.button('签收补货').click();
+      if (partial) assert.equal(await receiver.page.getByLabel('实收数量（枚）').getAttribute('max'), '3');
       await receiver.page.getByLabel('实收数量（枚）').fill('3');
       await receiver.page.getByLabel('外部凭据号').fill('UI-IN-' + q);
       if (q === 3) await lostReceipt(receiver, shop, position, f.proof);
@@ -102,17 +122,21 @@ async function check(ctx, f, { shop, position, recallFinal }) {
       await receiver.page.getByText('待签收 ' + q + ' 枚', { exact: false }).waitFor();
       assert.deepEqual(await position(), [3, 6 - q, 0, 0, q * 24]);
       if (q) {
-        await receiver.button('登记短少').click();
-        await receiver.page.getByLabel('外部凭据号').fill('UI-SHORT-1');
-        await proof(receiver, 'red');
-        await receiver.submit('登记短少');
+        if (!partial) {
+          await receiver.button('登记短少').click();
+          await receiver.page.getByLabel('外部凭据号').fill('UI-SHORT-1');
+          await proof(receiver, 'red');
+          await receiver.submit('登记短少');
+        }
         await receiver.page.getByText('短少待核，暂停签收', { exact: false }).waitFor();
         assert.equal(await receiver.button('签收补货').count(), 0);
         await lead.button('刷新业务').click();
-        await lead.button('核实全部找回').click();
+        await lead.button('核实找回').click();
+        assert.equal(await lead.page.getByLabel('本次找回数量（枚）').getAttribute('max'), '3');
+        await lead.page.getByLabel('本次找回数量（枚）').fill('3');
         await lead.page.getByLabel('外部凭据号').fill('UI-FOUND-1');
         await proof(lead, 'blue');
-        await lead.submit('核实全部找回');
+        await lead.submit('核实找回');
         await lead.page.getByText('已核实找回', { exact: true }).first().waitFor();
         assert.deepEqual(await position(), [3, 3, 0, 0, 72]);
         await receiver.button('刷新业务').click();

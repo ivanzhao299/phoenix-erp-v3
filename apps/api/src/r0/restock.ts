@@ -1,3 +1,4 @@
+import { restockTrace } from './restock-trace';
 import { ensure, field, Fields, Item, normalize } from './core';
 import { Business, Lot, move, meta, n, outgoingCost, allocation, total, freshLot } from './trade-store';
 import { calendar, Doc, units, plus, operationVisible } from './operations-store';
@@ -252,7 +253,7 @@ export async function restock(t: Business, shop: Item, base: Fields, task: strin
   const pending = task === 'confirmFound' ? t.visibleCurrent('shopShortage', 'PENDING') : undefined;
   if (pending) own(t, pending, shop);
   const out = pending
-    ? x.get(pending.data.ref, 't.restockOut', ['POSTED'], pending.data.referenceVersion)
+    ? x.get(pending.data.ref, 't.restockOut', ['POSTED'])
     : x.current('t.restockOut', 'POSTED');
   own(t, out, shop);
   const v = meta(out);
@@ -274,13 +275,13 @@ export async function restock(t: Business, shop: Item, base: Fields, task: strin
       n(req) === n(out),
     '补货单和发货单不匹配',
   );
-  const holds = t.by('shopShortage', out.id).filter((d) => d.stage === 'PENDING');
+  const { hold, missing, receivable } = restockTrace(out, (kind, id) => t.by(kind, id));
   if (pending) {
     const [reporter] = await x.db.query('SELECT person FROM r0_users WHERE id=$1', [pending.author]);
     ensure(reporter?.person && a.person && reporter.person !== a.person, '需要不同自然人确认找回', 403);
-    ensure(holds.length === 1 && holds[0].id === pending.id, '短少记录不一致');
+    ensure(hold?.id === pending.id, '短少记录不一致');
   } else {
-    ensure(!holds.length, '短少待核，请先核实找回');
+    ensure(!hold || (task === 'receiveStock' && receivable > 0), '短少待核，请先核实找回');
     t.right('post');
     t.location(loc.id, 'post', '成品');
   }
@@ -297,7 +298,8 @@ export async function restock(t: Business, shop: Item, base: Fields, task: strin
     '来源批次与发货不符',
   );
   const sku = t.item(l.sku, 'sku'),
-    qty = packs(pending ? n(pending) : b.qty, v.pieces);
+    qty = packs(pending && b.qty === undefined ? n(pending) : b.qty, v.pieces);
+  if (hold && !pending) ensure(qty <= receivable, '签收超过已核实找回的数量');
   const signed = t.by('restockIn', out.id);
   const done = total(signed);
   // Use the posted amount, never a mutable display field, to allocate transit cost.
@@ -336,7 +338,8 @@ export async function restock(t: Business, shop: Item, base: Fields, task: strin
   }
   ensure(booked === allocation(amount, n(out), 0, done), '累计签收成本与在途账不符');
   if (task === 'reportShortage' || pending) {
-    ensure(qty === n(out) - done, '请先签收实到部分，仅登记全部未到数量');
+    if (pending) ensure(qty <= missing, '找回超过剩余短少数量');
+    else ensure(qty === n(out) - done, '请先签收实到部分，仅登记全部未到数量');
     const data = { qty, lot: l.id, sku: l.sku, location: loc.id, proof, file: await x.file(loc) };
     const trade = {
       ...base,
@@ -347,6 +350,14 @@ export async function restock(t: Business, shop: Item, base: Fields, task: strin
       sent: v.external,
       received: String(done),
     };
+    ensure(
+      !t
+        .by('shopShortage', out.id)
+        .some(
+          (r) => r.data.file === data.file || t.by('shopFound', r.id).some((f) => f.data.file === data.file),
+        ),
+      '本次发运凭据已使用',
+    );
     if (!pending)
       return t.create('shopShortage', 'PENDING', trade, {
         ...data,
@@ -358,15 +369,20 @@ export async function restock(t: Business, shop: Item, base: Fields, task: strin
         pending.data.sku === l.sku &&
         pending.data.location === loc.id &&
         pending.anchor === w.id &&
-        meta(pending).received === String(done) &&
         meta(pending).supply === s.supply &&
         meta(pending).sent === v.external &&
         pending.data.file &&
         pending.data.file !== data.file,
       '找回凭据、批次或在途数量不符',
     );
-    const found = await t.create('shopFound', 'POSTED', trade, { ...data, ref: pending.id });
-    await x.change(pending, 'CLOSED', { reviewer: a.id, signProof: proof, receipt: found.id });
+    const found = await t.create('shopFound', 'POSTED', trade, {
+      ...data,
+      ref: pending.id,
+      referenceVersion: out.version,
+    });
+    if (qty === missing)
+      await x.change(pending, 'CLOSED', { reviewer: a.id, signProof: proof, receipt: found.id });
+    else await x.change(pending, 'PENDING');
     // Invalidate any receipt opened before the hold, even after its release.
     await x.change(out, 'POSTED');
     return found;

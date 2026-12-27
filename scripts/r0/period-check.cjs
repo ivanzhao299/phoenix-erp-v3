@@ -11,6 +11,7 @@ const { Business, statement } = require('../../apps/api/dist/r0/trade-store');
 
 async function periodCheck({
   retail = false,
+  pendingRestock = false,
   mixed,
   db,
   member,
@@ -66,6 +67,16 @@ async function periodCheck({
         const proposal = await run(author, 'preview', { warehouse: anchor, day: date });
         await run(reviewer, 'seal', { warehouse: anchor, ...ref(proposal) });
       }
+    }
+    if (pendingRestock) {
+      const [blocked] = await tx.query(
+        "SELECT count(*)::int AS n FROM r1_documents WHERE kind='t.shopShortage' AND stage='PENDING'",
+      );
+      assert.equal(blocked.n, 1);
+      await assert.rejects(run(author, 'month', preview), /在途|未处理来源/);
+      assert.equal((await tx.query("SELECT FROM r1_documents WHERE kind='t.month'")).length, 0);
+      console.log('R31_MONTH_HOLD=PASS remaining=3 transit=72 close=denied');
+      return;
     }
     await assert.rejects(run(author, 'month', { ...preview, cash: '1' }), /现金对账/);
     const x = await new Operations(tx, cat, author, { warehouse }, id()).init();
@@ -160,6 +171,38 @@ async function periodCheck({
         await assert.rejects(reconcile(t, rows, end, original), /未结/);
         shortage.stage = 'CLOSED';
         const found = rows.find((d) => d.kind === 't.shopFound');
+        const findings = rows.filter((d) => d.kind === 't.shopFound' && d.data.ref === shortage.id);
+        if (findings.length === 1) {
+          // Rehearse the single full find saved before per-dispatch versions were added.
+          const version = found.data.referenceVersion;
+          delete found.data.referenceVersion;
+          await reconcile(t, rows, end, original);
+          found.data.referenceVersion = version;
+        }
+        if (findings.length === 2) {
+          const [one, two] = findings.sort((a, b) => a.data.referenceVersion - b.data.referenceVersion);
+          const previous = two.data.referenceVersion;
+          two.data.referenceVersion = one.data.referenceVersion;
+          await assert.rejects(reconcile(t, rows, end, original), /在途版本/);
+          two.data.referenceVersion = previous;
+          const originalFile = two.data.file;
+          two.data.file = one.data.file;
+          await assert.rejects(reconcile(t, rows, end, original), /短少找回/);
+          two.data.file = originalFile;
+          const middle = rows.find(
+            (d) =>
+              d.kind === 't.restockIn' &&
+              d.data.ref === shortage.data.ref &&
+              d.data.referenceVersion === one.data.referenceVersion + 1,
+          );
+          assert.ok(middle);
+          const swap = one.data.referenceVersion;
+          one.data.referenceVersion = middle.data.referenceVersion;
+          middle.data.referenceVersion = swap;
+          await assert.rejects(reconcile(t, rows, end, original), /短少/);
+          middle.data.referenceVersion = one.data.referenceVersion;
+          one.data.referenceVersion = swap;
+        }
         const reviewer = found.author;
         found.author = shortage.author;
         await assert.rejects(reconcile(t, rows, end, original), /短少/);

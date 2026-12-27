@@ -1,3 +1,4 @@
+import { restockTrace } from './restock-trace';
 import { ensure } from './core';
 import { Doc } from './operations-store';
 import { allocation, Business, meta, n, total } from './trade-store';
@@ -217,28 +218,13 @@ export function checkRetail(t: Business, sources: Doc[], end: string) {
           req.data.location === r.target,
         '补货仓或库位不符',
       );
-      const receipts = [...related('restockIn', d.id), ...related('shopShortage', d.id)].sort(
-        (a, b) => a.data.referenceVersion! - b.data.referenceVersion!,
-      );
+      const { ordered, hold } = restockTrace(d, related);
+      ensure(!hold, '门店短少未结');
       let done = 0;
-      for (const [i, inbound] of receipts.entries()) {
-        if (inbound.kind === 't.shopShortage') {
-          ensure(
-            inbound.data.referenceVersion === i + 1 &&
-              meta(inbound).received === String(done) &&
-              meta(inbound).sent === v.external &&
-              inbound.data.lot === r.lot &&
-              inbound.data.sku === r.sku &&
-              n(inbound) === n(d) - done &&
-              inbound.author !== d.author,
-            '短少数量或来源批次不符',
-          );
-          continue;
-        }
+      for (const inbound of ordered) {
         const l = t.lots.find((o) => o.id === inbound.data.lot);
         ensure(
-          inbound.data.referenceVersion === i + 1 &&
-            inbound.anchor === req.anchor &&
+          inbound.anchor === req.anchor &&
             inbound.data.location === r.target &&
             l &&
             l.doc === inbound.id &&
@@ -252,10 +238,7 @@ export function checkRetail(t: Business, sources: Doc[], end: string) {
         );
         done += n(inbound);
       }
-      ensure(
-        d.version === receipts.length + 1 && done === n(d) && String(done) === r.received,
-        '补货在途未签清',
-      );
+      ensure(done === n(d) && String(done) === r.received, '补货在途未签清');
       entry('TRANSIT', 'STOCK', v.cost, r.lot);
     }
     if (d.kind === 't.restockIn') {
@@ -264,31 +247,8 @@ export function checkRetail(t: Business, sources: Doc[], end: string) {
       ensure(l && l.amount !== null, '门店签收未计价');
       entry('STOCK', 'TRANSIT', l.amount, r.lot);
     }
-    if (d.kind === 't.shopShortage') {
-      const out = link(d, 'restockOut');
-      const found = link(d, 'shopFound', r.receipt);
-      ensure(
-        found.data.ref === d.id &&
-          related('shopFound', d.id).length === 1 &&
-          found.data.lot === r.lot &&
-          found.data.sku === r.sku &&
-          n(found) === n(d) &&
-          found.author === r.reviewer &&
-          found.author !== d.author &&
-          found.author !== out.author &&
-          r.file &&
-          found.data.file &&
-          r.file !== found.data.file &&
-          !r.moves?.length &&
-          !found.data.moves?.length &&
-          r.location === out.data.target &&
-          found.data.location === r.location &&
-          meta(found).sent === v.sent &&
-          meta(found).received === v.received,
-        '短少找回凭据或复核人不符',
-      );
-    }
-    if (d.kind === 't.shopFound') ensure(link(d, 'shopShortage').data.receipt === d.id, '无对应短少单');
+    if (d.kind === 't.shopShortage') link(d, 'restockOut');
+    if (d.kind === 't.shopFound') link(d, 'shopShortage');
     if (d.kind === 't.shopExcess') {
       link(d, 'restockOut');
       const back = link(d, 'excessBack', r.receipt);
