@@ -173,7 +173,7 @@ async function sales({
   const t = await totals();
   assert.equal(t.AR, '600');
   if (process.argv.includes('--group')) return require('./group-check.cjs').checkGroup(context,
-    {db,seed,member,op,call,peer,warehouse,company,day,proof,ref,customer,signed:r});
+    {db,seed,member,op,call,peer,warehouse,company,day,proof,ref,customer,signed:r,act,read,upload,selling:a});
   if (process.argv.includes('--books')) await require('./books-check.cjs').salesProbe(db, company, customer, day);
   assert.equal(t.COGS, '72');
   assert.equal(t.TRANSIT, '0');

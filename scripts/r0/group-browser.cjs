@@ -20,6 +20,19 @@ exports.verify = async (ctx, f, foreign, warehouse) => {
       assert.equal(await button('核准配对').count(), 0);
       const peer = await signIn('group-browser-review', 'financeView,groupReview');
       await peer.page.getByRole('combobox', { name: '业务仓' }).selectOption(warehouse);
+      const auditor = await f.member('browser-adjust-review', 'treasury,post');
+      const hold = await f.act(f.selling, 'discount', {
+        ...f.ref(f.signed),
+        amount: '1',
+        external: 'browser-adjust',
+        file: await f.upload(f.selling, warehouse),
+      });
+      await peer.button('刷新业务').click();
+      await peer.page.getByText('配对暂停', { exact: true }).first().waitFor();
+      assert.equal(await peer.button('核准配对').count(), 0);
+      await peer.button('退回配对').waitFor();
+      await f.act(auditor, 'rejectAdjustment', f.ref(hold));
+      await peer.button('刷新业务').click();
       await peer.button('核准配对').click();
       await peer.submit('核准配对');
       await peer.button('核准配对').waitFor({ state: 'detached' });
@@ -28,5 +41,7 @@ exports.verify = async (ctx, f, foreign, warehouse) => {
       await ctx.appDb.query("UPDATE r0_records SET state='FROZEN' WHERE id=$1", [grantByMember.get(id)]);
     },
   );
-  console.log('R33_GROUP_BROWSER=PASS two-nodes=1 match=598 dual=approved self=hidden');
+  console.log(
+    'R33_GROUP_BROWSER=PASS two-nodes=1 match=598 dual=approved self=hidden pending=blocked rejected=resumed',
+  );
 };
