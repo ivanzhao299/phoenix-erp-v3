@@ -25,7 +25,7 @@ const stages: Record<string, string> = {
   't.excessBack': 'POSTED',
 };
 
-export function checkRetail(t: Business, sources: Doc[], end: string) {
+export function checkRetail(t: Business, sources: Doc[], end: string, refunded: ReadonlySet<string>) {
   const rows = sources.filter(
     (d) =>
       d.stage !== 'VOID' && (meta(d).module === '31' || Object.prototype.hasOwnProperty.call(stages, d.kind)),
@@ -58,7 +58,8 @@ export function checkRetail(t: Business, sources: Doc[], end: string) {
       v.module === '31' && stages[d.kind] === d.stage && v.shop && v.terminal,
       '存在未结或未支持的门店单据',
     );
-    ensure((v.electronic ?? '0') === '0' && !v.providerRef && !v.paymentReference, '需要门店电子渠道对账');
+    const returnedBeforeSale = d.kind === 't.voidTicket' && refunded.has(d.id);
+    ensure((v.electronic ?? '0') === '0' && (returnedBeforeSale || (!v.providerRef && !v.paymentReference)), '需要门店电子渠道对账');
     // Shop warehouse, terminal and cash bindings are immutable after approval.
     const shop = t.x.c.index.get(v.shop);
     ensure(
@@ -182,7 +183,7 @@ export function checkRetail(t: Business, sources: Doc[], end: string) {
         original?.stage === 'VOID' &&
           original.kind === 't.ticket' &&
           meta(original).shop === v.shop &&
-          (meta(original).electronic === '0' || (v.failedRef && meta(original).failedRef)) &&
+          (meta(original).electronic === '0' || returnedBeforeSale || (v.failedRef && meta(original).failedRef)) &&
           original.data.lot === r.lot &&
           n(original) === n(d),
         '作废小票不符或待核电子渠道',

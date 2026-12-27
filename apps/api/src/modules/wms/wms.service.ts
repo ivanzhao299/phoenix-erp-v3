@@ -52,7 +52,7 @@ export class WmsService {
   // its balance so concurrent writers on separate connections see the prior commit.
   static async postPilotLeg(db: EntityManager, row: {
     lot: string; location: string; doc: string; version: number; leg: number; actor: string;
-    failedVoid?: boolean;
+    failedVoid?: boolean; refundedVoid?: boolean;
     inventory: string; policy: object; intent: string; qty: number; status: string; reversal?: string;
   }) {
     if (!db.queryRunner?.isTransactionActive || !Number.isSafeInteger(row.qty) || !row.qty)
@@ -208,7 +208,31 @@ export class WmsService {
             AND (d.kind='t.ticket' OR EXISTS(SELECT FROM r1_documents r WHERE r.kind='t.ticket'
                 AND r.id::text=d.data->>'ref' AND r.company=d.company AND r.anchor=d.anchor AND ${row.failedVoid
                   ? "r.data->'trade'->>'failedRef'=d.data->'trade'->>'failedRef'"
-                  : "(r.author=$9 AND (d.kind<>'t.voidTicket' OR r.data->'trade'->>'electronic'='0' OR (d.data->'trade'->>'paymentReference'<>'' AND d.data->'trade'->>'providerRef'<>'')))"}
+                  : row.refundedVoid
+                  ? `(d.kind='t.voidTicket' AND r.author=$9 AND d.author=$9
+                     AND (r.version-1)::text=d.data->>'referenceVersion'
+                     AND r.data->'trade'->>'shop'=d.data->'trade'->>'shop'
+                     AND r.data->'trade'->>'terminal'=d.data->'trade'->>'terminal'
+                     AND r.data->'trade'->>'tender'='0' AND r.data->'trade'->>'cash'='0'
+                     AND EXISTS(SELECT FROM r3_channel paid
+                       JOIN r3_merchant m ON m.merchant=paid.merchant AND m.shop::text=r.data->'trade'->>'shop'
+                       JOIN r3_channel refund ON refund.merchant=paid.merchant AND refund.ticket=paid.ticket
+                       JOIN r1_steps a0 ON a0.doc=r.id AND a0.version=r.version-1 AND a0.actor=$9
+                       JOIN r1_steps a1 ON a1.doc=r.id AND a1.version=r.version AND a1.actor=$9
+                       WHERE a0.snapshot->>'stage'='VERIFY' AND a1.snapshot->>'stage'='VOID'
+                         AND a0.snapshot->'data'->'trade'=r.data->'trade' AND a1.snapshot->'data'=r.data
+                         AND paid.ticket=r.id AND paid.direction='PAY' AND refund.direction='REFUND'
+                         AND paid.outcome='CONFIRMED' AND refund.outcome='CONFIRMED'
+                         AND paid.reference=d.data->'trade'->>'paymentReference'
+                         AND refund.reference=d.data->'trade'->>'providerRef'
+                         AND paid.merchant=d.data->'trade'->>'paymentMerchant'
+                         AND paid.amount=refund.amount AND paid.currency=refund.currency
+                         AND paid.currency=r.data->'trade'->>'currency' AND paid.currency=d.data->'trade'->>'currency'
+                         AND paid.amount::text=r.data->'trade'->>'amount' AND paid.amount::text=r.data->'trade'->>'electronic'
+                         AND paid.verified_at BETWEEN a0.at_time AND refund.verified_at AND refund.verified_at<=a1.at_time
+                         AND (extract(epoch FROM paid.verified_at)*1000000)::bigint::text=d.data->'trade'->>'paidAt'
+                         AND (extract(epoch FROM refund.verified_at)*1000000)::bigint::text=d.data->'trade'->>'refundedAt'))`
+                  : "(r.author=$9 AND (d.kind<>'t.voidTicket' OR r.data->'trade'->>'electronic'='0'))"}
                 AND r.data->>'location'=p.id::text AND r.data->>'lot'=l.id::text AND r.data->>'qty'=d.data->>'qty'
                 AND r.data->'trade'->>'shift'=d.data->'trade'->>'shift'
                 AND ((d.kind='t.voidTicket' AND r.stage='VOID') OR (d.kind='t.retail' AND r.stage IN ('VERIFY','HELD')))))
