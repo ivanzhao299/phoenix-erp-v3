@@ -220,7 +220,7 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
     if (!shop || shop.kind !== 'shop' || shop.company !== d.company || !dest || dest.company !== d.company ||
         ![shop.id, dest.id, r.trade.shelf, r.sku, r.location, r.target, r.trade.supply, r.trade.pack].every(read)) return false;
     const retail = (['pos', 'shopLead'] as const).some(k => c.can(actor, k, dest) && c.can(actor, k, shop));
-    if (['t.shopExcess', 't.excessBack'].includes(d.kind))
+    if (['t.shopExcess', 't.excessBack','t.shopShortage','t.shopFound'].includes(d.kind))
       return dest.id === w.id && r.location === shop.data.location && r.trade.supply === shop.data.supply &&
         ((c.can(actor, 'shopLead', dest) && c.can(actor, 'shopLead', shop)) ||
           (c.can(actor, 'receive', dest) && c.can(actor, 'receive', shop) && c.can(actor, 'post', dest)));

@@ -102,6 +102,19 @@ async function check(ctx, f, { shop, position, recallFinal }) {
       await receiver.page.getByText('待签收 ' + q + ' 枚', { exact: false }).waitFor();
       assert.deepEqual(await position(), [3, 6 - q, 0, 0, q * 24]);
       if (q) {
+        await receiver.button('登记短少').click();
+        await receiver.page.getByLabel('外部凭据号').fill('UI-SHORT-1');
+        await proof(receiver, 'red');
+        await receiver.submit('登记短少');
+        await receiver.page.getByText('短少待核，暂停签收', { exact: false }).waitFor();
+        assert.equal(await receiver.button('签收补货').count(), 0);
+        await lead.button('刷新业务').click();
+        await lead.button('核实全部找回').click();
+        await lead.page.getByLabel('外部凭据号').fill('UI-FOUND-1');
+        await proof(lead, 'blue');
+        await lead.submit('核实全部找回');
+        await lead.page.getByText('已核实找回', { exact: true }).first().waitFor();
+        assert.deepEqual(await position(), [3, 3, 0, 0, 72]);
         await receiver.button('刷新业务').click();
         await receiver.page.getByText('待签收 3 枚', { exact: false }).waitFor();
       }

@@ -63,15 +63,21 @@ export async function retailBoard(x: Operations) {
             date: meta(d).date,
             external: meta(d).external,
             request: meta(d).request || meta(d).external,
+            blocked:
+              d.kind === 't.restockOut' && t.by('shopShortage', d.id).some((r) => r.stage === 'PENDING'),
             canReceive:
               d.kind === 't.restockOut' &&
               d.stage === 'POSTED' &&
+              !t.by('shopShortage', d.id).some((r) => r.stage === 'PENDING') &&
               d.author !== x.a.id &&
               x.c.can(x.a, 'receive', shop) &&
               [w, x.c.index.get(shop.data.location)].every(
                 (r) => r && x.c.can(x.a, 'read', r) && x.c.can(x.a, 'receive', r) && x.c.can(x.a, 'post', r),
               ),
           }
+        : undefined,
+      shortage: ['t.shopShortage', 't.shopFound'].includes(d.kind)
+        ? { product: meta(d).product, batch: meta(d).batch, external: meta(d).external, sent: meta(d).sent }
         : undefined,
       custody: ['t.shopExcess', 't.excessBack'].includes(d.kind)
         ? { product: meta(d).product, batch: meta(d).batch, external: meta(d).external }

@@ -149,12 +149,24 @@ async function periodCheck({
       }
       const child = rows.find((d) => d.kind === 't.restockIn');
       if (child) {
-        for (const kind of ['t.restockIn', 't.excessBack']) {
+        for (const kind of ['t.restockIn', 't.excessBack', 't.shopFound']) {
           const excluded = rows.find((d) => d.kind === kind);
           assert.ok(excluded);
           const earlier = rows.filter((d) => d !== excluded);
           await assert.rejects(reconcile(t, earlier, end, original), /门店|在途/);
         }
+        const shortage = rows.find((d) => d.kind === 't.shopShortage');
+        shortage.stage = 'PENDING';
+        await assert.rejects(reconcile(t, rows, end, original), /未结/);
+        shortage.stage = 'CLOSED';
+        const found = rows.find((d) => d.kind === 't.shopFound');
+        const reviewer = found.author;
+        found.author = shortage.author;
+        await assert.rejects(reconcile(t, rows, end, original), /短少/);
+        found.author = reviewer;
+        shortage.data.qty++;
+        await assert.rejects(reconcile(t, rows, end, original), /短少/);
+        shortage.data.qty--;
         const custody = rows.find((d) => d.kind === 't.shopExcess');
         custody.stage = 'CUSTODY';
         await assert.rejects(reconcile(t, rows, end, original), /未结/);
@@ -170,7 +182,7 @@ async function periodCheck({
           entries.length +
           ' wrong-lot=denied ' +
           (child
-            ? 'missing-receipt=denied excess=denied split-drift=denied'
+            ? 'missing-receipt=denied excess=denied shortage=denied split-drift=denied'
             : 'till=denied pricing=denied electronic=blocked'),
       );
     }

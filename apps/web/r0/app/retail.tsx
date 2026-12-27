@@ -4,9 +4,11 @@ import { Choice, money, TrialPanel, type Source, type TrialProps } from './trial
 type Ticket = Source & {
   recount: boolean;
   canRecordExcess: boolean;
+  shortage?: { product: string; batch: string; external: string; sent: string };
   custody?: { product: string; batch: string; external: string };
   restock?: {
     canReceive: boolean;
+    blocked: boolean;
     request: string;
     batch?: string;
     status?: string;
@@ -46,6 +48,8 @@ const names: Record<string, string> = {
   't.restock': '补货申请',
   't.restockOut': '补货发运',
   't.restockIn': '补货签收',
+  't.shopShortage': '补货短少',
+  't.shopFound': '找回核实',
   't.shopExcess': '超收保管',
   't.excessBack': '超收退交',
   CUSTODY: '待退交',
@@ -321,13 +325,17 @@ export function RetailDesk(props: TrialProps) {
                     <span className="tag">
                       {d.paid
                         ? '已退款'
-                        : d.custody && d.stage !== 'CUSTODY'
-                          ? '已退交'
-                          : d.restock && d.stage === 'CLOSED'
-                            ? '已签清'
-                            : d.kind === 't.restockOut'
-                              ? '在途'
-                              : names[d.stage]}
+                        : d.shortage
+                          ? d.stage === 'PENDING'
+                            ? '待核实找回'
+                            : '已核实找回'
+                          : d.custody && d.stage !== 'CUSTODY'
+                            ? '已退交'
+                            : d.restock && d.stage === 'CLOSED'
+                              ? '已签清'
+                              : d.kind === 't.restockOut'
+                                ? '在途'
+                                : names[d.stage]}
                     </span>
                   </header>
                   {d.restock && (
@@ -342,9 +350,16 @@ export function RetailDesk(props: TrialProps) {
                         </>
                       )}
                       {d.restock.outstanding !== undefined && <> · 待签收 {d.restock.outstanding} 枚</>}
+                      {d.restock.blocked && <strong> · 短少待核，暂停签收</strong>}
                       {d.restock.status && (
                         <> · {d.restock.status === 'AVAILABLE' ? '已入可售库存' : '已隔离，禁止销售'}</>
                       )}
+                    </p>
+                  )}
+                  {d.shortage && (
+                    <p>
+                      {d.shortage.product} · 来源批次 {d.shortage.batch} · 发运流水 {d.shortage.sent} · 凭据{' '}
+                      {d.shortage.external} · 本单不变动库存
                     </p>
                   )}
                   {d.custody && (
@@ -451,6 +466,55 @@ export function RetailDesk(props: TrialProps) {
                             }
                           >
                             确认退交
+                          </button>
+                        )}
+                      {d.kind === 't.shopShortage' &&
+                        d.stage === 'PENDING' &&
+                        lead &&
+                        !d.own &&
+                        items.some((r) => r.id === location && r.rights.includes('attachment')) && (
+                          <button
+                            onClick={() =>
+                              edit({
+                                doc: d,
+                                task: 'confirmFound',
+                                label: '核实全部找回',
+                                fileScope: location,
+                                form: (
+                                  <>
+                                    <p>请实点同批次 {d.qty} 枚，核对原批次并上传找回凭据。确认后仍须重新清点签收。</p>
+                                    {reference}
+                                  </>
+                                ),
+                              })
+                            }
+                          >
+                            核实全部找回
+                          </button>
+                        )}
+                      {d.restock?.canReceive &&
+                        items.some((r) => r.id === location && r.rights.includes('attachment')) && (
+                          <button
+                            onClick={() =>
+                              edit({
+                                doc: d,
+                                task: 'reportShortage',
+                                label: '登记短少',
+                                fileScope: location,
+                                form: (
+                                  <>
+                                    <p>
+                                      请先签收实到部分。登记剩余 {d.restock?.outstanding}{' '}
+                                      枚全部短少后暂停签收，货物仍在途。
+                                    </p>
+                                    <input type="hidden" name="qty" value={d.restock?.outstanding} />
+                                    {reference}
+                                  </>
+                                ),
+                              })
+                            }
+                          >
+                            登记短少
                           </button>
                         )}
                       {d.restock?.canReceive && (
