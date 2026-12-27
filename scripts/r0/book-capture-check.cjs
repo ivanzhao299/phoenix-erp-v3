@@ -346,6 +346,7 @@ async function inspect({ args, appDb, reader }) {
     assert.equal(await cross.latest(), undefined);
     assert.equal((await b.latest()).snapshot.digest, fresh.snapshot.digest);
     await checkPages({ owner, first, same, other, appDb, pageFence, bind, denied });
+    await require('./book-mapping-check.cjs').checkMappings({owner,first,appDb,scope,fresh,a,sample});
     assert.equal((await appDb.query("SELECT * FROM r3_trial WHERE module='34'")).length, 0);
     assert.equal((await appDb.query('SELECT 1 FROM r2_journal')).length, 0);
     console.log(

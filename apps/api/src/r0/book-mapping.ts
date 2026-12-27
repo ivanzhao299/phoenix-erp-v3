@@ -1,0 +1,282 @@
+import { randomUUID } from 'node:crypto';
+import type { DataSource } from 'typeorm';
+import { type Actor, type Db, employed, ensure, uuid } from './core';
+import { load } from './workflow';
+import {
+  bookScope,
+  intact,
+  mappingDate,
+  type BookScope,
+  type Mapping,
+  type Snapshot,
+} from './books-comparison';
+
+type Plan = {
+  stable: string;
+  customer: string;
+  version: number;
+  since: string;
+  until: string;
+  proof: string;
+  digest: string;
+  revision: string;
+};
+type Proposal = {
+  id: string;
+  run: string;
+  stable: string;
+  customer: string;
+  version: number;
+  maker: string;
+  person: string;
+  proof: string;
+  since: string;
+  until: string;
+};
+
+// Internal adapter for an authenticated review service. Bind the principal and book on the
+// server. Capture logins and the ERP runtime have no access to this registry.
+export function bookMapping(db: DataSource, authorized: BookScope, principal: string) {
+  const scope = bookScope(authorized);
+  const { company, book, cutoff } = scope;
+  async function work<T>(perform: (tx: Db, c: Awaited<ReturnType<typeof load>>) => Promise<T>) {
+    return db.transaction('READ COMMITTED', async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(1798117200)');
+      await tx.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array($1::text,$2::text,$3::text)::text,0))',
+        [company, book, scope.period],
+      );
+      return perform(tx, await load(tx));
+    });
+  }
+  async function access(tx: Db, c: Awaited<ReturnType<typeof load>>, uid: string, duty: string) {
+    const [actor]: Actor[] = await tx.query(
+      `SELECT u.id,u.person,u.office FROM r0_users u JOIN r34.mapping_grant g ON g.member=u.id
+       WHERE u.id=$1 AND g.company=$2 AND g.book=$3 AND g.duty=$4 AND u.status='ACTIVE' AND u.office='MEMBER'
+         AND ${employed} FOR SHARE OF u,g`,
+      [uuid(uid), company, book, duty],
+    );
+    const org = c.items.find((i) => i.kind === 'company' && i.code === company);
+    ensure(
+      actor &&
+        org &&
+        c.active(org) &&
+        c.can(actor, 'read', org) &&
+        org.data.currency === scope.currency &&
+        org.data.digits === String(scope.digits),
+      '无账套授权',
+      403,
+    );
+    return {
+      actor,
+      zone: org.data.timezone,
+      customer(id: string, version?: number) {
+        const item = c.index.get(uuid(id));
+        ensure(
+          item?.kind === 'customer' &&
+            item.company === org.id &&
+            c.active(item) &&
+            c.can(actor, 'read', item) &&
+            c.can(actor, 'financeView', item) &&
+            (duty === 'READ' || c.can(actor, 'attachment', item)),
+          '无客户核对权限',
+          403,
+        );
+        if (version !== undefined) ensure(item.version === version, '客户版本已变化');
+        return item;
+      },
+    };
+  }
+  async function basis(tx: Db, stable: string) {
+    const [row] = await tx.query(
+      `SELECT c.run,c.state,c.snapshot,b.lines,c.scope=$4::jsonb AS exact
+      FROM r34.capture c LEFT JOIN r34.content b ON b.digest=c.content
+      WHERE c.company=$1 AND c.book=$2 AND c.period=$3 ORDER BY seq DESC LIMIT 1`,
+      [company, book, scope.period, scope],
+    );
+    ensure(row?.state === 'COMPLETE' && row.exact, '须重新完成当前期间采集');
+    const snapshot: Snapshot = { ...row.snapshot, rows: row.lines };
+    ensure(intact(snapshot) && snapshot.rows.some((r) => r.customer === stable), '未找到来源客户');
+    return { run: row.run as string, snapshot };
+  }
+  async function evidence(tx: Db, customer: string, maker: string, proof: string) {
+    const [found] = await tx.query(
+      `SELECT f.id FROM r0_files f JOIN r2_file_scope s ON s.file=f.id
+      JOIN r0_records p ON p.id=f.company WHERE f.id=$1 AND f.owner_id=$2 AND s.anchor=$3 AND p.code=$4
+        AND octet_length(f.content)>0`,
+      [uuid(proof), maker, customer, company],
+    );
+    ensure(found, '凭据未绑定经办人与客户', 403);
+  }
+  async function propose(plan: Plan) {
+    const p = { ...plan };
+    return work(async (tx, c) => {
+      const who = await access(tx, c, principal, 'MAKE');
+      const item = who.customer(p.customer, p.version);
+      ensure(
+        p.version === item.version && mappingDate(p.since) <= cutoff && cutoff < mappingDate(p.until),
+        '生效区间或客户版本不符',
+      );
+      await evidence(tx, item.id, who.actor.id, p.proof);
+      const { run, snapshot } = await basis(tx, p.stable);
+      ensure(snapshot.digest === p.digest && snapshot.version === p.revision, '采集版本已变化');
+      const id = randomUUID();
+      await tx.query(
+        `INSERT INTO r34.proposal(id,run,company,book,stable,customer,version,since,until_date,maker,person,proof)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        [
+          id,
+          run,
+          company,
+          book,
+          p.stable,
+          item.id,
+          item.version,
+          p.since,
+          p.until,
+          who.actor.id,
+          who.actor.person,
+          p.proof,
+        ],
+      );
+      return id;
+    });
+  }
+  async function decide(id: string, verdict: 'APPROVED' | 'WITHDRAWN') {
+    ensure(verdict === 'APPROVED' || verdict === 'WITHDRAWN', '无效决定');
+    return work(async (tx, c) => {
+      const approve = verdict === 'APPROVED';
+      const who = await access(tx, c, principal, approve ? 'CHECK' : 'MAKE');
+      const [p]: Proposal[] = await tx.query(
+        `SELECT p.*,p.since::text,p.until_date::text AS until
+        FROM r34.proposal p JOIN r34.capture a ON a.run=p.run
+        WHERE p.company=$1 AND p.book=$2 AND p.id=$3 AND a.scope=$4::jsonb
+          AND NOT EXISTS(SELECT FROM r34.decision d WHERE d.id=p.id) FOR UPDATE OF p`,
+        [company, book, uuid(id), scope],
+      );
+      ensure(p, '申请不存在或已处理');
+      if (approve) {
+        who.customer(p.customer, p.version);
+        const maker = await access(tx, c, p.maker, 'MAKE');
+        maker.customer(p.customer, p.version);
+        ensure(
+          maker.actor.person === p.person && who.actor.person !== p.person && who.actor.id !== p.maker,
+          '须独立复核',
+          403,
+        );
+        await evidence(tx, p.customer, p.maker, p.proof);
+        ensure((await basis(tx, p.stable)).run === p.run, '采集批次已变化');
+        const [conflict] = await tx.query(
+          `SELECT 1 FROM r34.proposal p JOIN r34.decision d USING(id) JOIN r34.mapping_period m USING(id)
+          WHERE p.company=$1 AND p.book=$2 AND d.verdict='APPROVED' AND (p.stable=$3 OR p.customer=$4)
+            AND p.since<$6::date AND m.ends>$5::date`,
+          [company, book, p.stable, p.customer, p.since, p.until],
+        );
+        ensure(!conflict, '客户映射有效期重叠');
+      } else ensure(who.actor.id === p.maker && who.actor.person === p.person, '仅经办人可撤回', 403);
+      await tx.query('INSERT INTO r34.decision(id,verdict,actor,person) VALUES($1,$2,$3,$4)', [
+        id,
+        verdict,
+        who.actor.id,
+        who.actor.person,
+      ]);
+      return id;
+    });
+  }
+  // Shorten a future interval by appending an independently approved stop.
+  // An unapproved request never changes historical or current projections.
+  async function stopTarget(tx: Db, id: string, until: string, zone: string) {
+    const [row] = await tx.query(
+      `SELECT p.customer FROM r34.proposal p JOIN r34.decision d USING(id)
+      WHERE p.id=$1 AND p.company=$2 AND p.book=$3 AND d.verdict='APPROVED'
+        AND $4::date>(clock_timestamp() AT TIME ZONE $5)::date
+        AND $4::date>p.since AND $4::date<p.until_date
+        AND NOT EXISTS(SELECT FROM r34.stopped s WHERE s.proposal=p.id) FOR UPDATE OF p`,
+      [uuid(id), company, book, mappingDate(until), zone],
+    );
+    ensure(row, '仅可提前停止已核准且未停止的未来映射区间');
+    return row.customer as string;
+  }
+  async function requestStop(proposal: string, until: string, proof: string) {
+    return work(async (tx, c) => {
+      const who = await access(tx, c, principal, 'MAKE');
+      const customer = await stopTarget(tx, proposal, until, who.zone);
+      who.customer(customer);
+      await evidence(tx, customer, principal, proof);
+      const id = randomUUID();
+      await tx.query(
+        `INSERT INTO r34.stop_request(id,proposal,stop_date,maker,person,proof)
+        VALUES($1,$2,$3,$4,$5,$6)`,
+        [id, proposal, until, principal, who.actor.person, proof],
+      );
+      return id;
+    });
+  }
+  async function approveStop(id: string) {
+    return work(async (tx, c) => {
+      const who = await access(tx, c, principal, 'CHECK');
+      const [r] = await tx.query(
+        `SELECT r.*,r.stop_date::text AS until FROM r34.stop_request r
+        JOIN r34.proposal p ON p.id=r.proposal WHERE r.id=$1 AND p.company=$2 AND p.book=$3`,
+        [uuid(id), company, book],
+      );
+      ensure(r, '无可核对的停用申请');
+      const maker = await access(tx, c, r.maker, 'MAKE');
+      ensure(
+        r.person === maker.actor.person && r.person !== who.actor.person && r.maker !== who.actor.id,
+        '须独立复核',
+        403,
+      );
+      const customer = await stopTarget(tx, r.proposal, r.until, who.zone);
+      who.customer(customer);
+      maker.customer(customer);
+      await evidence(tx, customer, r.maker, r.proof);
+      await tx.query('INSERT INTO r34.stopped(id,proposal,reviewer,person) VALUES($1,$2,$3,$4)', [
+        id,
+        r.proposal,
+        principal,
+        who.actor.person,
+      ]);
+      return id;
+    });
+  }
+  // Preserve the original validity interval when rebuilding an earlier ledger
+  // edition. The database supplies a microsecond cursor after taking the lock.
+  // Current read rights are rechecked even when replaying historical mappings.
+  async function edition(cursor?: string) {
+    return work(async (tx, c) => {
+      const who = await access(tx, c, principal, 'READ');
+      const [{ now }] = await tx.query(
+        'SELECT (extract(epoch FROM clock_timestamp())*1000000)::bigint::text AS now',
+      );
+      const at = cursor === undefined ? now : cursor;
+      ensure(
+        typeof at === 'string' && /^[1-9]\d{0,17}$/.test(at) && BigInt(at) <= BigInt(now),
+        '映射回放时点无效',
+      );
+      const rows: Mapping[] = await tx.query(
+        `SELECT p.company,p.book,p.stable,p.customer,p.id AS revision,
+        p.since::text,COALESCE(r.stop_date,p.until_date)::text AS until,d.verdict AS status,
+        p.person AS maker,d.person AS reviewer,p.proof,
+        floor(extract(epoch FROM d.decided)*1000)::float8 AS "approvedAt"
+        FROM r34.proposal p JOIN r34.decision d ON p.id=d.id
+        LEFT JOIN r34.stopped s ON s.proposal=p.id AND extract(epoch FROM s.decided)*1000000<=$4::numeric
+        LEFT JOIN r34.stop_request r ON r.id=s.id
+        WHERE p.company=$1 AND p.book=$2 AND d.verdict='APPROVED' AND p.since<=$3
+          AND COALESCE(r.stop_date,p.until_date)>$3 AND extract(epoch FROM d.decided)*1000000<=$4::numeric
+        ORDER BY p.id`,
+        [company, book, cutoff, at],
+      );
+      for (const row of rows) who.customer(row.customer);
+      return { cursor: at as string, rows };
+    });
+  }
+  return {
+    propose,
+    decide,
+    edition,
+    projection: async () => (await edition()).rows,
+    requestStop,
+    approveStop,
+  };
+}
