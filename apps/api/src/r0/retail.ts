@@ -1,3 +1,4 @@
+import { failureActions, resolveFailure } from './failed-ticket';
 import { independentCount, reliefChoices } from './shift-relief';
 import { depositAccounts, transferView, remit } from './retail-cash';
 import { checkHandover, shiftHistory } from './shift-handover';
@@ -57,6 +58,7 @@ export async function retailBoard(x: Operations) {
   const pending = docs.find(d => d.kind === 't.shift' && ['OPEN', 'COUNTED', 'DIFFERENCE'].includes(d.stage));
   const relief = enabled && pending && !t.by('tillOut').some(d => meta(d).shop === shop.id && d.stage === 'SENT')
     ? await reliefChoices(t, shop, pending) : [];
+  const failed = enabled && pending ? await failureActions(t, shop, pending, docs) : undefined;
   const previous = canSell && enabled ? shiftHistory(docs).at(-1) : undefined;
   return {
     // Do not disclose the previous till amount before the incoming count.
@@ -70,6 +72,8 @@ export async function retailBoard(x: Operations) {
     clearing,
     docs: docs.map((d) => ({
       own: d.author === x.a.id,
+      failure: failed?.get(d.id),
+      pendingFailure: d.kind === 't.ticket' && !!meta(d).voidMaker,
       counter: d.kind === 't.shift' && (d.data.assignee || d.author) === x.a.id,
       relief: d === pending && relief.length ? relief : undefined,
       transfer: transferView(t, d, x.c.index.get(shop.data.location)),
@@ -185,7 +189,7 @@ export async function retail(ops: Operations) {
     localDay: calendar(x.c, w, x.now).inventory,
   };
   if (restockActions.includes(task)) return restock(t, shop, base, task, proof);
-  const supervisor = ['receiveTill', 'relieveShift', 'sealShift', 'requestRecount', 'authorizeBack', 'rejectBack'].includes(task);
+  const supervisor = ['requestFailedVoid', 'withdrawFailedVoid', 'receiveTill', 'relieveShift', 'sealShift', 'requestRecount', 'authorizeBack', 'rejectBack'].includes(task);
   const role = task === 'receiveTill' ? 'treasury' : supervisor ? 'shopLead' : 'pos';
   t.right(role);
   x.right(shop, role);
@@ -222,6 +226,8 @@ export async function retail(ops: Operations) {
   if (task !== 'receiveTill') {
     ensure(!t.by('tillOut').some(o => meta(o).shop === shop.id && o.stage === 'SENT'), '交存仍在途，须先核收');
   }
+  if (['requestFailedVoid', 'confirmFailedVoid', 'withdrawFailedVoid'].includes(task))
+    return resolveFailure(t, shop, shift, loc, base, task, proof);
   if (['relieveShift', 'countShift', 'sendTill'].includes(task)) {
     ensure(
       !t.by('retailBack').some((o) => meta(o).shop === shop.id && !t.by('retailRefund', o.id).length),
@@ -346,6 +352,7 @@ export async function retail(ops: Operations) {
     const d = t.current('ticket', 'VERIFY', 'HELD'),
       v = meta(d);
     own(t, d, shop);
+    ensure(!v.voidMaker, '独立作废申请尚未撤回');
     ensure(d.author === a.id && v.shift === shift.id, '收银身份或班次有误', 403);
     const l = t.lot(d.data.lot, false),
       qty = n(d),

@@ -47,6 +47,7 @@ export async function leg(
     lot,
     location,
     doc: d.id,
+    failedVoid: d.kind === 't.voidTicket' && !!d.data.trade?.failedRef,
     version: d.version,
     leg: index,
     actor: x.a.id,

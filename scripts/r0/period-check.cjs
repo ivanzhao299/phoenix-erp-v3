@@ -127,6 +127,19 @@ async function periodCheck({
         await assert.rejects(reconcile(t, rows, end, original), /门店分录/);
         f.lot = originalLot;
       }
+      if (process.argv.includes('--failed-payment')) {
+        const release = rows.find(d => d.kind==='t.voidTicket' && d.data.trade.failedRef);
+        assert.ok(release);
+        for (const [row,key,wrong] of [[release.data.trade,'failedRef','wrong'],
+          [release.data.trade,'failedMerchant','other'],[release.data.trade,'failedEvidence','tampered'],[release.data,'referenceVersion',1],
+          [release.data,'file',id()],[release,'author',id()]]) {
+          const originalValue = row[key];
+          row[key] = wrong;
+          await assert.rejects(reconcile(t,rows,end,original),/失败支付/);
+          row[key] = originalValue;
+        }
+        console.log('R31_FAILED_CLOSE=PASS source=bound version=bound evidence=bound tamper=6');
+      }
       const out = rows.find(d => d.kind === 't.tillOut');
       if (out) {
         // Reconstruct an unresolved outbound slip without mutating the database.

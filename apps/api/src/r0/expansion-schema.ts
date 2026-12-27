@@ -5,13 +5,42 @@ export const expansionObjects = [
   'r3_trial', 'r3_channel', 'r3_merchant', 'r3_lease', 'r3_readings', 'r3_latest', 'r3_hourly',
 ];
 
+export async function declineInstalled(db:EntityManager) {
+  const [row]=await db.query(`SELECT (SELECT database_name='phoenix_r0_preview' FROM public.r0_installation) AND EXISTS(
+    SELECT FROM pg_class c JOIN pg_class b ON b.oid='public.r3_channel'::regclass
+    WHERE c.oid=to_regclass('public.r3_decline_proof') AND c.relkind='r' AND c.relowner=b.relowner
+      AND NOT c.relrowsecurity AND NOT c.relhasrules AND NOT c.relhassubclass) AS present`);
+  return row.present === true;
+}
+
+export async function expansionTables(db:EntityManager) {
+  return (await declineInstalled(db)) ? [...expansionObjects,'r3_decline_proof'] : expansionObjects;
+}
+
+const declines = [
+  'CREATE UNIQUE INDEX r3_channel_final_key ON public.r3_channel USING btree (ticket, merchant, reference, direction, currency, amount, outcome, verified_at)',
+  'CREATE UNIQUE INDEX r3_decline_proof_pkey ON public.r3_decline_proof USING btree (ticket)',
+  'CREATE UNIQUE INDEX r3_decline_proof_evidence_key ON public.r3_decline_proof USING btree (evidence)',
+  'r3_decline_proof:ticket:uuid!,merchant:text!,reference:text!,direction:text!,currency:text!,amount:numeric(28,0)!,outcome:text!,verified_at:timestamp with time zone!,evidence:text!,attested:timestamp with time zone!',
+  'r3_decline_proof:FOREIGN KEY (ticket, merchant, reference, direction, currency, amount, outcome, verified_at) REFERENCES r3_channel(ticket, merchant, reference, direction, currency, amount, outcome, verified_at)',
+  'r3_decline_proof:PRIMARY KEY (ticket)',
+  'r3_decline_proof:UNIQUE (evidence)',
+  'r3_decline_proof:CHECK ((attested >= verified_at))',
+  "r3_decline_proof:CHECK ((direction = 'PAY'::text))",
+  "r3_decline_proof:CHECK ((outcome = 'FAILED'::text))",
+  "r3_decline_proof:CHECK ((evidence ~ '^[0-9a-f]{64}$'::text))",
+];
+
 // Database access follows registered packages, including read-only history after suspension.
 // No runtime role may bind a merchant, confirm a channel transaction or edit a trial.
 export async function expansionAccess(db: EntityManager) {
   const rows: { module: string; enabled: boolean }[] = await db.query('SELECT module, enabled FROM r3_trial');
   const read = ['r3_trial'];
   const insert: string[] = [];
-  if (rows.some(r => r.module === '31')) read.push('r3_channel', 'r3_merchant');
+  if (rows.some(r => r.module === '31')) {
+    read.push('r3_channel', 'r3_merchant');
+    if (await declineInstalled(db)) read.push('r3_decline_proof');
+  }
   const device = rows.find(r => r.module === '36');
   if (device) read.push('r3_lease', 'r3_readings', 'r3_latest', 'r3_hourly');
   if (device?.enabled && await trialEnabled(db, '36')) insert.push('r3_lease', 'r3_readings');
@@ -77,12 +106,13 @@ export async function verifyExpansion(db: EntityManager) {
       WHERE c.relnamespace='public'::regnamespace AND c.relname=ANY($1) GROUP BY c.relname
     UNION ALL SELECT viewname||':'||regexp_replace(trim(definition),'[[:space:]]+',' ','g') FROM pg_views
       WHERE schemaname='public' AND viewname=ANY($1)`,
-    [expansionObjects],
+    [await expansionTables(db)],
   );
-  const expected = await internationalInstalled(db)
+  const baseline = await internationalInstalled(db)
     ? required.map(def => def.startsWith('r3_trial:CHECK ') ?
         "r3_trial:CHECK ((module = ANY (ARRAY['31'::text, '32'::text, '33'::text, '34'::text, '36'::text])))" : def)
     : required;
+  const expected = (await declineInstalled(db)) ? [...baseline,...declines] : baseline;
   const actual = new Set(rows.map(r => r.def));
   if (rows.length !== expected.length || !expected.every(def => actual.has(def)))
     throw new Error('扩围结构、约束或读模型不一致');
