@@ -25,7 +25,7 @@ type Page = BookScope & {
   next: string;
   rows: SourceLine[];
 };
-type Batch = { version: string; count: number; total: string; pages: Page[] };
+export type Batch = { version: string; count: number; total: string; pages: Page[] };
 type Line = Readonly<{
   id: string;
   customer: string;
@@ -34,7 +34,7 @@ type Line = Readonly<{
   department: string;
   minor: string;
 }>;
-type Snapshot = Readonly<{
+export type Snapshot = Readonly<{
   scope: BookScope;
   version: string;
   digest: string;
@@ -49,9 +49,13 @@ type ReadScope = { company: string; book: string; complete: boolean; customers: 
 
 const key = (s: BookScope) => JSON.stringify([s.company, s.book, s.period, s.cutoff, s.currency, s.digits]);
 const checksum = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export function bookScope(s: BookScope) {
+  validate(s);
+  return scopeData(s);
+}
 function validate(s: BookScope) {
-  field(s.company, '公司');
-  field(s.book, '账套');
+  sourceId(s.company);
+  sourceId(s.book);
   ensure(
     /^20\d\d-(0[1-9]|1[0-2])$/.test(s.period) &&
       /^20\d\d-\d\d-\d\d$/.test(s.cutoff) &&
@@ -92,7 +96,7 @@ function revision(version: string) {
 function scopeData({ company, book, period, cutoff, currency, digits }: BookScope) {
   return Object.freeze({ company, book, period, cutoff, currency, digits });
 }
-function intact(snapshot: Snapshot) {
+export function intact(snapshot: Snapshot) {
   revision(snapshot.version);
   return (
     snapshot.content === digest(snapshot.scope, snapshot.rows) &&
