@@ -9,6 +9,7 @@ type Offer = Value &
     book: string;
     own: boolean;
     used: boolean;
+    canRetire: boolean;
     links: (Source & { amount: string })[];
   };
 type Pair = Value &
@@ -23,6 +24,7 @@ type Pair = Value &
 type Board = {
   enabled: boolean;
   offers: Offer[];
+  retired: (Source & { internal: string; independent: boolean })[];
   pairs: Pair[];
   rows: (Value & { peer: string; party: string; scopeId: string; scopeVersion: number })[];
 };
@@ -64,7 +66,7 @@ export function GroupDesk(props: TrialProps) {
         </select>
       </label>
       <TrialPanel<Board> key={w.id} {...props} company={w.company} scope={{ warehouse: w.id }} op="group">
-        {({ enabled, rows, offers, pairs }, edit) => (
+        {({ enabled, rows, offers, pairs, retired }, edit) => (
           <>
             {enabled &&
               maker &&
@@ -119,6 +121,14 @@ export function GroupDesk(props: TrialProps) {
                   <button onClick={() => edit({ task: 'withdraw', doc: d, label: '撤回申报' })}>
                     撤回申报
                   </button>
+                )}
+                {enabled && reviewer && d.canRetire && (
+                  <div>
+                    <p>原经办已无申报权限，当前无配对占用。代退后可重新申报。</p>
+                    <button onClick={() => edit({ task: 'retireOffer', doc: d, label: '代退申报' })}>
+                      代退申报
+                    </button>
+                  </div>
                 )}
                 {d.links.map((other) => (
                   <div key={other.id}>
@@ -192,7 +202,19 @@ export function GroupDesk(props: TrialProps) {
                 )}
               </article>
             ))}
-            {!rows.length && !offers.length && !pairs.length && <p>暂无已授权的内部往来记录。</p>}
+            {retired.map((d) => (
+              <article className="box" key={d.id}>
+                <header>
+                  <strong>
+                    {d.code} · {d.internal}
+                  </strong>
+                  <span className="tag">{d.independent ? '已代退' : '已撤回'}</span>
+                </header>
+              </article>
+            ))}
+            {!rows.length && !offers.length && !pairs.length && !retired.length && (
+              <p>暂无已授权的内部往来记录。</p>
+            )}
           </>
         )}
       </TrialPanel>

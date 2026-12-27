@@ -134,6 +134,30 @@ function committed(x: Operations, id: string, except?: string) {
     .reduce((sum, p) => sum + BigInt(meta(p).amount), 0n);
 }
 
+// Recover an unoccupied declaration only when its maker cannot act on this
+// side any more. The offer and its history stay visible under current rights.
+async function releasable(x: Operations, offers: Doc[]) {
+  const candidates = offers.filter((d) => {
+    if (d.stage !== 'ACTIVE' || d.author === x.a.id || committed(x, d.id) || !visible(x, x.a, d))
+      return false;
+    const original = x.docs.find((o) => o.id === d.data.ref);
+    if (!original) return false;
+    const rule = relation(x, original, x.a, 'groupReview');
+    if (!rule || rule.id !== meta(d).scopeId || String(rule.version) !== meta(d).scopeVersion) return false;
+    const maker = x.users.find((u) => u.id === d.author);
+    return !maker || !relation(x, original, maker, 'groupMatch');
+  });
+  if (!candidates.length) return new Set<string>();
+  // Inactive users are not in Operations.users. Resolve the original person
+  // from the registry to prevent review through a second account.
+  const independent: { id: string }[] = await x.db.query(
+    'SELECT id FROM r0_users WHERE id=ANY($1::uuid[]) AND person<>$2',
+    [candidates.map((d) => d.author), x.a.person],
+  );
+  const authors = new Set(independent.map((u) => u.id));
+  return new Set(candidates.filter((d) => authors.has(d.author)).map((d) => d.id));
+}
+
 function checkOffer(x: Operations, offer: Doc, actor: Actor, duty: Duty) {
   const v = meta(offer);
   ensure(visible(x, actor, offer), '双边范围不足', 403);
@@ -206,11 +230,11 @@ export async function groupBoard(x: Operations) {
           digits: +meta(d).digits,
         });
     }
+  const local = docs.filter((d) => d.kind === 't.groupOffer' && d.anchor === w.id);
+  const retire = enabled ? await releasable(x, local) : new Set<string>();
   const offers = docs.filter((d) => d.kind === 't.groupOffer' && d.stage === 'ACTIVE');
   const pairs = docs.filter(
-    (d) =>
-      d.kind === 't.groupPair' &&
-      (d.anchor === w.id || offers.some((o) => o.id === meta(d).other && o.anchor === w.id)),
+    (d) => d.kind === 't.groupPair' && (d.anchor === w.id || local.some((o) => o.id === meta(d).other)),
   );
   const capacities = new Map<string, { amount: string; hold: string }>();
   for (const offer of offers) {
@@ -240,12 +264,16 @@ export async function groupBoard(x: Operations) {
       links,
       own: d.author === x.a.id,
       used: committed(x, d.id) > 0n,
+      canRetire: retire.has(d.id),
     });
   }
   return {
     enabled,
     rows,
     offers: details,
+    retired: local
+      .filter((d) => d.stage === 'VOID')
+      .map((d) => ({ ...base(d), internal: meta(d).internal, independent: !!d.data.reviewer })),
     pairs: pairs.map((d) => ({
       ...base(d),
       own: x.a.id === d.author,
@@ -308,6 +336,15 @@ export async function group(x: Operations) {
         amount: String(net),
       },
     });
+  }
+  if (task === 'retireOffer') {
+    const d = x.current('t.groupOffer', 'ACTIVE');
+    ensure(
+      d.anchor === w.id && (await releasable(x, [d])).has(d.id),
+      '申报仍有经办、已被占用或无代退权限',
+      403,
+    );
+    return x.change(d, 'VOID', { reviewer: a.id, reason: proof });
   }
   if (task === 'withdraw') {
     const d = x.current('t.groupOffer', 'ACTIVE');
