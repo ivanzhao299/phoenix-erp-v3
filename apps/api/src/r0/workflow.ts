@@ -152,6 +152,7 @@ export async function protectStock(db: Db, c: Catalog, r: Item) {
 }
 async function check(db: Db, c: Catalog, a: Actor, r: Entry, review = false) {
   if (['shop', 'shelf'].includes(r.kind)) ensure(await trialEnabled(db, '31'), '模块已停用，仅可查看历史', 403);
+  if (r.kind === 'fxUnit') ensure(await trialEnabled(db, '33'), '模块已停用，仅可查看历史', 403);
   if (r.kind === 'sensor') ensure(await trialEnabled(db, '36'), '模块已停用，仅可查看历史', 403);
   ensure(allowed(c, a, r, review) && !hasPrivate(c, a, r), '档案或字段超出授权', 403);
   const old = c.index.get(r.id);
@@ -634,7 +635,7 @@ export async function freeze(db: Db, a: Actor, c: Catalog, b: Body, trace: strin
   ensure(r.kind !== 'grant' || r.data.effect !== '拒绝', '解除明确拒绝需要独立复核', 403);
   ensure(r.state === 'ACTIVE' && r.version === b.version, '版本已变化');
   ensure(!(['shop', 'shelf'].includes(r.kind)), '扩围档案停用须独立复核', 403);
-  ensure(!(r.kind === 'sensor'), '扩围档案停用须独立复核', 403);
+  ensure(!['sensor', 'fxUnit'].includes(r.kind), '扩围档案停用须独立复核', 403);
   await protectStock(db, c, r);
   const reason = field(b.reason, '冻结理由');
   await db.query("UPDATE r0_records SET state='FROZEN',version=version+1,changed_at=now() WHERE id=$1", [

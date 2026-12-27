@@ -14,7 +14,7 @@ export async function internationalInstalled(db: EntityManager) {
   return !!row;
 }
 // Business packages opt in when their command handlers ship.
-export const packaged: readonly Trial[] = ['31', '32', '36'];
+export const packaged: readonly Trial[] = ['31', '32', '33', '36'];
 
 export async function installed(db: EntityManager) {
   const [r] = await db.query('SELECT 1 FROM r0_migrations WHERE name=$1 AND timestamp=1798128000000', [

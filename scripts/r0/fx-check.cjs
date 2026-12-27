@@ -1,0 +1,184 @@
+const assert = require('node:assert/strict');
+const { withDatabase } = require('./access-check.cjs');
+const { exercise } = require('./operations-check.cjs');
+const { configureTrial } = require('../../apps/api/dist/r0/trials');
+const {
+  convertMinor,
+  direct,
+  lockAmount,
+  quoteTime,
+  validateQuote,
+  settle,
+} = require('../../apps/api/dist/r0/fx-rates');
+function verify() {
+  const from = '2026-01-01T00:00:00Z',
+    until = '2026-02-01T00:00:00Z';
+  const d = { company: 'A', fromCurrency: 'USD', currency: 'CNY', use: '交易' };
+  const a = { ...d, id: 'a', version: 2, rate: '7.00', from, until };
+  const b = { ...a, id: 'b', rate: '7.10', from: until, until: '2026-03-01T00:00:00Z' };
+  const rows = [a, b, { ...a, id: 'c', company: 'B', rate: '6.11' }];
+  assert.equal(direct(rows, d, '2026-02-01T06:59:59+07:00').id, 'a');
+  assert.equal(direct(rows, d, until).id, 'b');
+  assert.equal(direct(rows, { ...d, company: 'B' }, from).id, 'c');
+  assert.equal(direct(rows, { ...d, fromCurrency: 'CNY' }, from).rate, '1');
+  for (const p of [{ company: 'C' }, { use: '收付' }, { currency: 'USD', fromCurrency: 'CNY' }])
+    assert.throws(() => direct(rows, { ...d, ...p }, from));
+  assert.throws(() => quoteTime('2026-02-30T00:00Z'));
+  assert.throws(() => direct(rows, d, b.until));
+  assert.throws(() => direct([...rows, a], d, from));
+  assert.throws(() => validateQuote(a, rows));
+  validateQuote(b, [a]);
+  assert.equal(convertMinor(1n, 3, 2, '5'), 1n);
+  assert.equal(convertMinor(1n, 0, 3, '0.0005000000'), 1n);
+  assert.equal(convertMinor(9007199254740993n, 2, 2, '1'), 9007199254740993n);
+  for (const rate of ['1e3', '0', '1.00000000001', '-2']) assert.throws(() => convertMinor(1n, 0, 2, rate));
+  assert.throws(() => convertMinor(10n ** 27n, 0, 3, '100'));
+  const orig = lockAmount(rows, d, from, 10000n, 2, 2);
+  assert.equal(orig.local, 70000n);
+  for (const patch of [{ version: 3 }, { rate: '7.01' }, { id: 'other' }])
+    assert.throws(() => lockAmount(rows, d, from, 10000n, 2, 2, { ...orig, ...patch }));
+  for (const side of ['AR', 'AP']) {
+    const sign = side === 'AR' ? 1n : -1n;
+    const paid = convertMinor(6000n, 2, 2, '7.10');
+    const partial = settle(side, orig.raw, orig.local, 0n, 6000n, paid);
+    assert.equal(partial.gain, sign * 600n);
+    const mark = convertMinor(partial.remaining, 2, 2, '7.20') - partial.carrying;
+    assert.equal(mark, 800n);
+    const last = convertMinor(4000n, 2, 2, '7.30');
+    const full = settle(side, orig.raw, orig.local, 6000n, 4000n, last);
+    assert.equal(full.carrying, 0n);
+    assert.equal(full.remaining, 0n);
+    assert.equal(paid + last, 71800n);
+    assert.equal(partial.gain + full.gain, sign * 1800n);
+  }
+  assert.equal(settle('AR', 3n, 100n, 1n, 1n, 34n).released, 34n);
+  assert.throws(() => settle('AP', 3n, 100n, 1n, 3n, 100n));
+  console.log(
+    'R33_RATE=PASS exact=0,2,3 UTC=half-open stale=denied N24=718/18 AR=+18 AP=-18 calculation-only',
+  );
+}
+async function check(ctx, f) {
+  const { seed, member, upload, op, ref, call, proof, warehouse, peer } = f;
+  const { args, appDb } = ctx;
+  const rate = {
+    warehouse,
+    task: 'quote',
+    from: '2026-01-01T00:00:00Z',
+    until: '2026-02-01T00:00:00Z',
+    rate: '7.01',
+    provider: 'sample',
+    timezone: 'UTC',
+    use: '交易',
+    proof,
+  };
+  const maker = await member('maker33', 'fx,fxReview,attachment');
+  const lead = await member('lead33', 'fxReview,attachment');
+  const other = await member('other33', 'fxReview,attachment');
+  const outsider = await member('other-dept33', 'financeView,attachment');
+  const open = (a) => call(a, 'fxBoard', { warehouse });
+  await assert.rejects(open(maker));
+  await configureTrial(args, '33', true);
+  const unitId = await seed('fxUnit', { currency: 'USD', digits: '2' });
+  if (process.argv.includes('--browser')) {
+    const sharp = require('../../apps/api/node_modules/sharp');
+    return require('./trial-browser.cjs').browserTrial(
+      ctx,
+      f,
+      '外币直接报价',
+      'fx,attachment',
+      async ({ page, button, submit, signIn }) => {
+        await page.getByLabel('报价仓库').selectOption(warehouse);
+        await button('交易报价').click();
+        await page.getByRole('combobox', { name: '外币及精度' }).selectOption(unitId);
+        for (const k of ['from', 'until', 'provider', 'rate', 'timezone'])
+          await page.locator('input[name=' + k + ']').fill(rate[k]);
+        const buffer = await sharp({ create: { width: 4, height: 5, channels: 3, background: 'purple' } })
+          .png()
+          .toBuffer();
+        await page
+          .locator('input[type=file]')
+          .setInputFiles({ name: 'proof.png', mimeType: 'image/png', buffer });
+        await submit('交易报价');
+        await page.getByText('待复核', { exact: true }).first().waitFor();
+        assert.equal(await button('核准报价').count(), 0);
+        const reader = await signIn('review33', 'fxReview,attachment');
+        await reader.page.getByLabel('报价仓库').selectOption(warehouse);
+        await reader.button('核准报价').click();
+        await reader.submit('核准报价');
+        await reader.page.getByText('已失效', { exact: true }).waitFor();
+      },
+    );
+  }
+  const submit = async (p = {}) =>
+    op(maker, 'fx', { ...rate, unitId, file: await upload(maker, warehouse), ...p });
+  const approve = (actor, row, node) =>
+    op(actor, 'fx', { ...ref(row), task: 'approveQuote', warehouse, proof }, node);
+  await assert.rejects(open(outsider));
+  await assert.rejects(submit({ file: await upload(maker, f.location) }), /凭据/);
+  await assert.rejects(submit({ timezone: 'Asia/Vientiane' }), /来源时区/);
+  await assert.rejects(submit({ timezone: 'not-a-zone' }), /来源时区/);
+  const a = await submit(),
+    b = await submit({ rate: '7.02' });
+  await assert.rejects(approve(maker, a), /自然人/);
+  const file = (await open(lead)).rows.find((r) => r.id === a.id).file;
+  assert.ok((await call(lead, 'file', { id: file, document: a.id })).bytes);
+  const wrong = await upload(maker, f.location);
+  const bind = (id) =>
+    appDb.query("UPDATE r1_documents SET data=jsonb_set(data,'{file}',to_jsonb($1::text)) WHERE id=$2", [
+      id,
+      a.id,
+    ]);
+  await bind(wrong);
+  assert.equal((await open(lead)).rows.find((r) => r.id === a.id).file, undefined);
+  await assert.rejects(call(lead, 'file', { id: wrong, document: a.id }), /凭据/);
+  await assert.rejects(approve(lead, a), /凭据/);
+  await bind(file);
+  const results = await Promise.allSettled([approve(lead, a), approve(other, b, peer)]);
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.match(results.find((r) => r.status === 'rejected').reason.message, /重叠/);
+  const rows = (await open(lead)).rows;
+  assert.equal(rows.filter((r) => r.stage === 'ACTIVE').length, 1);
+  await op(lead, 'fx', {
+    ...ref(rows.find((r) => r.stage === 'PENDING')),
+    task: 'rejectQuote',
+    warehouse,
+    proof,
+  });
+  const next = await submit({ from: rate.until, until: '2026-03-01T00:00:00Z' });
+  await appDb.query("UPDATE r0_records SET state='FROZEN' WHERE id=$1", [maker.grant]);
+  await assert.rejects(approve(lead, next), /授权/);
+  await appDb.query("UPDATE r0_records SET state='ACTIVE' WHERE id=$1", [maker.grant]);
+  await approve(lead, next);
+  // An unapproved quote cannot change or block the R2 close.
+  await submit({ use: '期末' });
+  await configureTrial(args, '33', false);
+  await assert.rejects(submit(), /未启用/);
+  assert.equal((await open(lead)).enabled, false);
+  const history = (await open(lead)).rows;
+  assert.equal(history.length, 4);
+  assert.equal(history.filter((r) => r.stage === 'PENDING').length, 1);
+  assert.equal(
+    (
+      await appDb.query(
+        "SELECT 1 FROM r2_journal j JOIN r1_documents d ON d.id=j.doc WHERE d.kind='t.fxQuote'",
+      )
+    ).length,
+    0,
+  );
+  console.log('R33_QUOTE=PASS concurrent=1 self=denied scope=denied disabled=history journal=0');
+}
+module.exports = { check };
+if (require.main === module) verify();
+if (require.main === module && !process.argv.includes('--math'))
+  withDatabase((ctx) => exercise(ctx, (f) => check(ctx, f)), true, true, true, true, true).catch((e) => {
+    console.error(
+      'R33_FAIL',
+      e.code || e.name,
+      e.message?.slice(0, 122),
+      e.stack
+        ?.split('\n')
+        .filter((s) => s.includes('/r0/'))
+        .slice(0, 5),
+    );
+    process.exitCode = 1;
+  });

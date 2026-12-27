@@ -1,3 +1,4 @@
+import { fxProofs } from './fx-quotes';
 import { expenseProofError, expenseProofScopes } from './expense-proof';
 import { registeredTrials } from './trial-registry';
 import { operations } from './operations';
@@ -13,6 +14,7 @@ import { auditRows, decide, eligible, freeze, pendingFile, submit, view } from '
 
 const direct = [
   'opsBoard',
+  'fxBoard',
   'retailBoard',
   'expenseBoard',
   'monitorBoard',
@@ -69,6 +71,7 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
   switch (b.action) {
     case 'ops':
     case 'opsBoard':
+    case 'fxBoard':
     case 'retailBoard':
     case 'expenseBoard':
     case 'monitorBoard':
@@ -277,6 +280,8 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
           '无单据凭据权限',
           403,
         );
+      if (business?.kind === 't.fxQuote')
+        ensure((await fxProofs(db, c, a, [business])).has(business.id), '无报价凭据权限', 403);
       if (business?.data?.trade?.module === '32') {
         const scopes = await expenseProofScopes(db, business.company, [business]);
         const denied = expenseProofError(c, a, business, scopes);

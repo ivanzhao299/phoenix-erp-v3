@@ -1,3 +1,4 @@
+import { fx, fxBoard } from './fx-quotes';
 import { retail, retailBoard } from './retail';
 import { expense, expenseBoard } from './expense';
 import { monitor, monitorBoard } from './monitor';
@@ -17,6 +18,7 @@ export async function operations(db: Db, c: Catalog, a: Actor, b: Body, trace: s
   ensure(c.operations, '作业模块尚未安装', 403);
   ensure(a.office === 'MEMBER', '管理身份不可代办业务', 403);
   const x = await new Operations(db, c, a, b, trace).init();
+  if (b.action === 'fxBoard') return fxBoard(x);
   if (b.action === 'retailBoard') return retailBoard(x);
   if (b.action === 'expenseBoard') return expenseBoard(x);
   if (b.action === 'monitorBoard') {
@@ -264,6 +266,9 @@ export async function operations(db: Db, c: Catalog, a: Actor, b: Body, trace: s
   }
   let d;
   switch (b.op) {
+    case 'fx':
+      d = await fx(x);
+      break;
     case 'retail':
       d = await retail(x);
       break;

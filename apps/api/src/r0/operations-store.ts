@@ -214,6 +214,12 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
     const p = c.index.get(id);
     return !!p && c.can(actor, 'read', p);
   };
+  if (r.trade?.module === '33' || d.kind === 't.fxQuote') {
+    const unit = r.trade && c.index.get(r.trade.unitId);
+    return d.kind === 't.fxQuote' && r.trade?.module === '33' && w.kind === 'warehouse' && w.company === d.company &&
+      !!unit && unit.kind === 'fxUnit' && unit.company === d.company && read(unit.id) &&
+      (['fx', 'fxReview'] as const).some(action => c.can(actor,action,w) && c.can(actor,action,unit));
+  }
   if (r.trade?.module === '31') {
     const shop = c.index.get(r.trade.shop);
     const dest = shop && c.index.get(shop.data.warehouse);
@@ -509,7 +515,7 @@ export class Operations {
     ensure(f, '附件范围无效', 403);
     if (this.c.trading) {
       const [scope] = await this.db.query('SELECT anchor FROM r2_file_scope WHERE file=$1', [id]);
-      if (this.b.op === 'trade' || this.b.op === 'retail' || this.b.op === 'expense' || scope) ensure(scope?.anchor === anchor.id, '凭据与当前作业对象不符', 403);
+      if (this.b.op === 'trade' || this.b.op === 'retail' || this.b.op === 'expense' || this.b.op === 'fx' || scope) ensure(scope?.anchor === anchor.id, '凭据与当前作业对象不符', 403);
     }
     return id;
   }
