@@ -185,12 +185,41 @@ async function run(ctx, f) {
           "INSERT INTO r3_channel(merchant,reference,ticket,direction,currency,amount,outcome) VALUES('TEST31',$1,$2,$3,'CNY',1200,'CONFIRMED')",
           [reference, id, direction],
         );
+      if (process.argv.includes('--mixed-paid')) {
+        const ticket = await run(cashier, 'ticket', { ...input, key:randomUUID(), external:'MIX-SALE',
+          qty:3, electronic:'2', tender:'5' });
+        const attest = direction => owner.query(
+          "INSERT INTO r3_channel(merchant,reference,ticket,direction,currency,amount,outcome) VALUES('TEST31',$1,$2,$3,'CNY',200,'CONFIRMED')",
+          ['MIX-' + direction,ticket.id,direction],
+        );
+        const legs = (doc, debit, credit) => db.query(
+          'SELECT account,amount::text FROM r2_journal WHERE doc=$1 AND debit=$2 AND credit=$3 ORDER BY line',
+          [doc.id,debit,credit],
+        );
+        const split = [{account:till,amount:'400'},{account:clearing,amount:'200'}];
+        await attest('PAY');
+        const sale = await run(cashier,'checkout',ref(ticket));
+        assert.deepEqual(await legs(sale,'CASH','SALES'), split);
+        const request = await run(cashier,'returnTicket',{...ref(sale),qty:3,external:'MIX-RET',
+          file:await upload(cashier,location)});
+        const back = await run(lead,'authorizeBack',ref(request),peer);
+        const refund = {...ref(back),key:randomUUID(),external:'MIX-REF',file:await upload(cashier,location)};
+        await attest('REFUND');
+        const paid = await run(cashier,'payBack',refund,peer);
+        assert.equal((await run(cashier,'payBack',refund)).id,paid.id);
+        assert.deepEqual(await legs(paid,'DUE_OUT','CASH'),split);
+        console.log('R31_MIXED=PASS cash=400 change=100 electronic=200 refunded=600 replay=once');
+        return;
+      }
       const captured = await run(cashier, 'ticket', {
         ...input, key:randomUUID(), external:'ET-VOID', qty:6, electronic:'12', tender:'0',
       });
       await register(captured.id,'CAPTURED-VOID','PAY');
       await assert.rejects(run(cashier,'voidTicket',ref(captured)), /原路退回/);
       await register(captured.id,'REFUNDED-VOID','REFUND');
+      await assert.rejects(run(cashier, 'checkout', ref(captured)), /支付凭据/);
+      assert.equal((await db.query("SELECT stage FROM r1_documents WHERE id=$1", [captured.id]))[0].stage, 'VERIFY');
+      assert.equal((await db.query("SELECT qty::int FROM inv_batches WHERE lot=$1 AND status='RESERVED'", [lot]))[0].qty, 6);
       const voided = await run(cashier,'voidTicket',ref(captured),peer);
       assert.equal(voided.stage,'POSTED');
       assert.deepEqual(await db.query('SELECT status,qty::int FROM inv_batches WHERE lot=$1',[lot]),
@@ -205,7 +234,29 @@ async function run(ctx, f) {
       });
       await assert.rejects(run(cashier, 'checkout', ref(ticket)), /待核/);
       await register(ticket.id, 'PAY-1', 'PAY');
+      const shiftReceipt = (direction, time) => owner.query(
+        `UPDATE r3_channel SET verified_at=${time} WHERE ticket=$1 AND direction=$2`,
+        [ticket.id, direction],
+      );
+      await shiftReceipt('PAY', "clock_timestamp()+interval '1 hour'");
+      await assert.rejects(run(cashier, 'checkout', ref(ticket)), /支付凭据/);
+      await shiftReceipt('PAY', "clock_timestamp()-interval '1 day'");
+      await assert.rejects(run(cashier, 'checkout', ref(ticket)), /支付凭据/);
+      await shiftReceipt('PAY', 'clock_timestamp()');
+      const [{ runtime }] = await db.query('SELECT quote_ident(current_user) AS runtime');
+      await owner.query('GRANT UPDATE(verified_at) ON r3_channel TO ' + runtime);
+      try {
+        await assert.rejects(run(cashier, 'checkout', ref(ticket)), /支付凭据/);
+      } finally {
+        await owner.query('REVOKE UPDATE(verified_at) ON r3_channel FROM ' + runtime);
+      }
       const sold = await run(cashier, 'checkout', ref(ticket), peer);
+      const receipt = async (id) =>
+        (await db.query("SELECT data->'trade' AS v FROM r1_documents WHERE id=$1", [id]))[0].v;
+      const saleBasis = await receipt(sold.id);
+      assert.equal(saleBasis.paymentMerchant, 'TEST31');
+      assert.equal(saleBasis.providerRef, 'PAY-1');
+      assert.match(saleBasis.paidAt, /^\d{16}$/);
       const issue = { ...ref(sold), qty: 6, external: 'ET-RET', file: await upload(cashier, location) };
       await assert.rejects(run(cashier, 'returnTicket', { ...issue, qty: 3 }), /整票/);
       const requested = await run(cashier, 'returnTicket', issue);
@@ -214,7 +265,21 @@ async function run(ctx, f) {
       await register(back.id, 'WRONG-1', 'REFUND');
       await assert.rejects(run(cashier, 'payBack', refund), /原路退款待核/);
       await register(ticket.id, 'RF-1', 'REFUND');
+      await shiftReceipt('REFUND', "clock_timestamp()+interval '1 hour'");
+      await assert.rejects(run(cashier, 'payBack', refund), /支付凭据/);
+      await shiftReceipt('REFUND', "(SELECT verified_at FROM r3_channel WHERE ticket=$1 AND direction='PAY')");
+      await assert.rejects(run(cashier, 'payBack', refund), /支付凭据/);
+      await shiftReceipt('REFUND', 'clock_timestamp()');
+      await shiftReceipt('PAY', "verified_at+interval '1 microsecond'");
+      await assert.rejects(run(cashier, 'payBack', refund), /支付凭据/);
+      await shiftReceipt('PAY', "verified_at-interval '1 microsecond'");
       const paid = await run(cashier, 'payBack', refund, peer);
+      const reversal = await receipt(paid.id);
+      assert.equal(reversal.paidAt, saleBasis.paidAt);
+      assert.equal(reversal.paymentReference, saleBasis.providerRef);
+      assert.equal(reversal.providerRef, 'RF-1');
+      assert.ok(BigInt(reversal.refundedAt) > BigInt(reversal.paidAt));
+      console.log('R31_CHANNEL=PASS refunded-sale=blocked future=denied early=denied microsecond=bound');
       const entries = await db.query(
         'SELECT debit,credit,amount::text,account FROM r2_journal WHERE doc=$1',
         [paid.id],
