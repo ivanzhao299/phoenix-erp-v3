@@ -118,16 +118,70 @@ exports.checkGroup = async (ctx, f) => {
   const before = await fingerprint();
   const left = await run(seller, 'declare', ar);
   await assert.rejects(run(seller, 'declare', ar), /已申报/);
+  // This disposable fixture seeds its companies directly. Record the first
+  // one as the real installation workflow does before testing a catalog edit.
+  await db.query('UPDATE r0_installation SET first_company=$1 WHERE first_company IS NULL', [company]);
+  const admin = await member('group-catalog', 'edit,submit', foreign);
+  await rights(admin, company, 'company');
+  const [binding] = await db.query('SELECT id,kind,company,version,data FROM r0_records WHERE id=$1', [
+    buyRule,
+  ]);
+  const update = (state) => call(admin, 'preflight', { entries: [{ ...binding, state }], reason: proof });
   const wrong = await run(supplier, 'declare', { ...ap, internal: 'OTHER-33' });
+  await assert.rejects(update('DISABLED'), /有效申报/);
+  await assert.rejects(update('ACTIVE'), /有效申报/);
   const link = (q, amount) => ({ ...ref(left), other: q.id, otherVersion: q.version, amount });
   await assert.rejects(run(clerk, 'match', link(wrong, '6')), /不匹配/);
-  await run(supplier, 'withdraw', { ...ref(wrong), warehouse: hub });
+  const retire = { ...ref(wrong), warehouse: hub };
+  await assert.rejects(run(reviewer, 'retireOffer', retire), /代退/);
+  const blockAuthor = (on) =>
+    db.query('UPDATE r0_users SET status=$1 WHERE id=$2', [on ? 'DISABLED' : 'ACTIVE', supplier.id]);
+  await blockAuthor(true);
+  const retired = async () => (await read(reviewer, hub)).offers.find((o) => o.id === wrong.id)?.canRetire;
+  assert.equal(await retired(), true);
+  await assert.rejects(run(clerk, 'retireOffer', retire), /代退/);
+  await assert.rejects(run(reviewer, 'retireOffer', { ...retire, warehouse }), /代退/);
+  await assert.rejects(run(reviewer, 'retireOffer', { ...retire, proof: ' ' }), /依据/);
+  await db.query('UPDATE r0_users SET person=$1 WHERE id=$2', [supplier.person, alias.id]);
+  alias.person = supplier.person;
+  assert.equal((await read(alias, hub)).offers[0].canRetire, false);
+  await assert.rejects(run(alias, 'retireOffer', retire), /代退/);
+  await db.query('UPDATE r0_users SET person=$1 WHERE id=$2', [clerk.person, alias.id]);
+  alias.person = clerk.person;
+  await blockAuthor(false);
+  assert.equal(await retired(), false);
+  await assert.rejects(run(reviewer, 'retireOffer', retire), /代退/);
+  await blockAuthor(true);
+  const race = await Promise.allSettled([
+    run(reviewer, 'retireOffer', retire),
+    run(reviewer, 'retireOffer', retire, peer),
+  ]);
+  assert.equal(race.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.deepEqual(
+    await db.query(
+      "SELECT author,stage,data->>'reviewer' reviewer,data->>'reason' reason FROM r1_documents WHERE id=$1",
+      [wrong.id],
+    ),
+    [{ author: supplier.id, stage: 'VOID', reviewer: reviewer.id, reason: proof }],
+  );
+  await blockAuthor(false);
+  assert.equal((await read(reviewer, hub)).retired.find((o) => o.id === wrong.id).independent, true);
+  assert.equal(
+    (await read(clerk, hub)).rows.some((o) => o.id === purchase.id),
+    true,
+  );
+  await update('DISABLED');
   const right = await run(supplier, 'declare', { ...ap, internal: 'ＩＣ-33' });
   assert.equal((await read(seller)).offers[0].links.length, 0);
   assert.equal((await read(clerk)).offers[0].links.length, 1);
   await assert.rejects(run(seller, 'match', link(right, '6')), /范围|权限|授权/);
   const checkAP = async (stage, source) => {
     assert.equal((await read(clerk, hub)).pairs.find((q) => q.id === source.id)?.stage, stage);
+    if (['PENDING', 'ACTIVE', 'REVERSING'].includes(stage)) {
+      await blockAuthor(true);
+      await assert.rejects(run(reviewer, 'retireOffer', { ...ref(right), warehouse: hub }), /代退/);
+      await blockAuthor(false);
+    }
     assert.equal((await read(supplier, hub)).pairs.length, 0);
   };
   assert.equal((await read(clerk, hub)).offers[0].links.length, 1);
@@ -174,8 +228,27 @@ exports.checkGroup = async (ctx, f) => {
   await run(reviewer, 'reject', ref(rejected));
   await freeze(other, false);
   assert.equal((await read(clerk)).offers[0].amount, '598');
-  if (process.argv.includes('--group-browser'))
-    await require('./group-browser.cjs').verify(ctx, f, foreign, warehouse);
+  if (process.argv.includes('--group-browser')) {
+    await freeze(supplier.grant, true);
+    await assert.rejects(run(clerk, 'match', match), /范围|授权|权限|无效/);
+    await freeze(otherReview, true);
+    await assert.rejects(
+      run(reviewer, 'retireOffer', { ...ref(right), warehouse: hub }),
+      /范围|授权|权限|无效|代退/,
+    );
+    await freeze(otherReview, false);
+    await require('./group-browser.cjs').verify(ctx, f, foreign, warehouse, hub, async () => {
+      await freeze(supplier.grant, false);
+      await checkAP('REVERSED', first);
+      await checkAP('VOID', rejected);
+      const otherMaker = await member('ap-next', role, foreign);
+      await rights(otherMaker, company, 'company');
+      await run(otherMaker, 'declare', ap);
+    });
+  }
+  console.log(
+    'R33_RETIRED=PASS scope-change=guarded disabled=held alias=denied occupied=denied reactivated=blocked race=one reissued=1',
+  );
   assert.deepEqual(await fingerprint(), before);
   // Adjustment requests must not interfere with settlement. Net matching changes
   // only after an approved return or allowance, then requires a fresh declaration.
@@ -276,6 +349,8 @@ exports.checkGroup = async (ctx, f) => {
     assert.equal((await apLine()).hold, 'CHANGED');
     const adjusted = await fingerprint();
     await run(supplier, 'withdraw', { ...ref(right), warehouse: hub });
+    await checkAP('REVERSED', first);
+    await checkAP('VOID', rejected);
     const netPurchase = await run(supplier, 'declare', { ...ap, amount: '592' });
     if (netSale) {
       const reissued = await run(clerk, 'match', {

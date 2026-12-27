@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-exports.verify = async (ctx, f, foreign, warehouse) => {
+exports.verify = async (ctx, f, foreign, warehouse, hub, reissue) => {
   const grantByMember = new Map();
   const seed = async (kind, data, company) => {
     const key = await f.seed(kind, data, company);
@@ -13,12 +13,22 @@ exports.verify = async (ctx, f, foreign, warehouse) => {
     'financeView,groupMatch',
     async ({ page, button, submit, signIn, id }) => {
       await page.getByRole('combobox', { name: '业务仓' }).selectOption(warehouse);
+      const peer = await signIn('group-browser-review', 'financeView,groupReview');
+      await peer.page.getByRole('combobox', { name: '业务仓' }).selectOption(hub);
+      assert.equal(await button('代退申报').count(), 0);
+      await peer.button('代退申报').click();
+      await peer.submit('代退申报');
+      await peer.button('代退申报').waitFor({ state: 'detached' });
+      await peer.page.getByText('已代退', { exact: true }).nth(1).waitFor();
+      await peer.page.getByText('已撤销', { exact: true }).first().waitFor();
+      await reissue();
+      await button('刷新业务').click();
       await button('申请配对').click();
       await page.getByLabel('配对金额', { exact: false }).fill('5.98');
       await submit('申请配对');
       await page.getByText('待复核', { exact: true }).first().waitFor();
       assert.equal(await button('核准配对').count(), 0);
-      const peer = await signIn('group-browser-review', 'financeView,groupReview');
+
       await peer.page.getByRole('combobox', { name: '业务仓' }).selectOption(warehouse);
       const auditor = await f.member('browser-adjust-review', 'treasury,post');
       const hold = await f.act(f.selling, 'discount', {
@@ -42,6 +52,6 @@ exports.verify = async (ctx, f, foreign, warehouse) => {
     },
   );
   console.log(
-    'R33_GROUP_BROWSER=PASS two-nodes=1 match=598 dual=approved self=hidden pending=blocked rejected=resumed',
+    'R33_GROUP_BROWSER=PASS two-nodes=1 match=598 dual=approved self=hidden pending=blocked rejected=resumed retired=reissued history=retained',
   );
 };

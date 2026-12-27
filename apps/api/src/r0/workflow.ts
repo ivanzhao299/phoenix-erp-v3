@@ -167,6 +167,16 @@ async function check(db: Db, c: Catalog, a: Actor, r: Entry, review = false) {
   ensure(allowed(c, a, r, review) && !hasPrivate(c, a, r), '档案或字段超出授权', 403);
   const old = c.index.get(r.id);
   await protectTill(db, c, r);
+  // Each offer pins the exact relationship version. Check on submit and
+  // approval, as a new declaration can arrive between these two operations.
+  if (old && c.trading && ['internalCustomer', 'internalSupplier'].includes(r.kind)) {
+    const [open] = await db.query(
+      `SELECT 1 FROM r1_documents WHERE kind='t.groupOffer' AND stage='ACTIVE'
+         AND data->'trade'->>'scopeId'=$1 LIMIT 1`,
+      [r.id],
+    );
+    ensure(!open, '须先解除配对占用并撤回该关系的有效申报');
+  }
   if (old && r.kind === 'shop') {
     const [open] = await db.query(
       "SELECT 1 FROM r1_documents WHERE data->'trade'->>'shop'=$1 AND kind IN ('t.shift','t.ticket','t.restock','t.shopReturn','t.shrink','t.shopExcess','t.tillOut') AND (stage<>'APPROVED' OR kind='t.restock') AND stage IN ('OPEN','COUNTED','DIFFERENCE','PENDING','HELD','VERIFY','SENT','APPROVED','REFUND','CUSTODY') LIMIT 1",
