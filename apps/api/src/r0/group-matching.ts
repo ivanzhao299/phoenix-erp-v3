@@ -236,6 +236,35 @@ export async function groupBoard(x: Operations) {
   const pairs = docs.filter(
     (d) => d.kind === 't.groupPair' && (d.anchor === w.id || local.some((o) => o.id === meta(d).other)),
   );
+  const waiting = pairs.filter((d) => d.stage === 'REVERSING' && d.anchor === w.id);
+  // A disabled account is absent from x.users. Identity separation still
+  // applies to the reviewer, even when only a return is permissible.
+  const independent: { id: string }[] = waiting.length
+    ? await x.db.query('SELECT id FROM r0_users WHERE id=ANY($1::uuid[]) AND person<>$2', [
+        waiting.map((d) => d.data.signer),
+        x.a.person,
+      ])
+    : [];
+  const reviewable = new Set(independent.map((r) => r.id));
+  const reversal = (d: Doc) => {
+    const signer = x.users.find((u) => u.id === d.data.signer);
+    const allowed = (actor: Actor, duty: Duty) =>
+      [d.data.ref, meta(d).other].every((key) => {
+        const offer = offers.find((o) => o.id === key);
+        const original = offer && x.docs.find((o) => o.id === offer.data.ref);
+        const rule = original && relation(x, original, actor, duty);
+        return !!(offer && rule && rule.id === meta(offer).scopeId && String(rule.version) === meta(offer).scopeVersion);
+      });
+    const canRejectReverse = !!(
+      enabled && d.stage === 'REVERSING' && d.anchor === w.id && d.data.signer &&
+      reviewable.has(d.data.signer) && allowed(x.a, 'groupReview')
+    );
+    return {
+      canRejectReverse,
+      canConfirmReverse: !!(canRejectReverse && signer && allowed(signer, 'groupMatch')),
+      returnedReverse: d.stage === 'ACTIVE' && !!d.data.returnReason,
+    };
+  };
   const capacities = new Map<string, { amount: string; hold: string }>();
   for (const offer of offers) {
     const original = x.get(offer.data.ref, meta(offer).book === 'AR' ? 't.signed' : 't.receipt', ['POSTED']);
@@ -281,7 +310,7 @@ export async function groupBoard(x: Operations) {
       hold: ['PENDING', 'ACTIVE', 'REVERSING'].includes(d.stage)
         ? capacities.get(d.data.ref!)?.hold || capacities.get(meta(d).other)?.hold || ''
         : '',
-      reversing: x.a.id === d.data.signer,
+      ...reversal(d),
       internal: meta(d).internal,
       amount: meta(d).amount,
       digits: +meta(d).digits,
@@ -357,11 +386,12 @@ export async function group(x: Operations) {
   }
   const match = task === 'match',
     reverse = task === 'reverse',
-    cancel = task === 'reject';
-  ensure(match || reverse || cancel || task === 'approve' || task === 'confirmReverse', '内部往来动作无效');
+    cancel = task === 'reject',
+    reviewReverse = task === 'rejectReverse' || task === 'confirmReverse';
+  ensure(match || reverse || cancel || task === 'approve' || reviewReverse, '内部往来动作无效');
   const p = match
     ? undefined
-    : x.current('t.groupPair', reverse ? 'ACTIVE' : task === 'confirmReverse' ? 'REVERSING' : 'PENDING');
+    : x.current('t.groupPair', reverse ? 'ACTIVE' : reviewReverse ? 'REVERSING' : 'PENDING');
   if (p) ensure(p.anchor === w.id && visible(x, a, p), '无双边授权', 403);
   const left = p
     ? x.get(p.data.ref, 't.groupOffer', ['ACTIVE'], p.data.referenceVersion)
@@ -394,7 +424,7 @@ export async function group(x: Operations) {
   ensure(amount > 0n, '金额须为正');
   for (const d of [left, right]) {
     const src = checkOffer(x, d, a, role);
-    if (!reverse && task !== 'confirmReverse') {
+    if (!reverse && !reviewReverse) {
       checkOffer(x, d, x.user(d.author), 'groupMatch');
       if (p) checkOffer(x, d, x.user(p.author), 'groupMatch');
       const { net, pending } = await source(x, src);
@@ -421,7 +451,15 @@ export async function group(x: Operations) {
       },
     });
   }
-  if (reverse) return x.change(p, 'REVERSING', { reason: proof, signer: a.id });
+  if (reverse)
+    return x.change(p, 'REVERSING', { reason: proof, signer: a.id, returnReason: '', reversalReviewer: '' });
+  if (task === 'rejectReverse') {
+    // Returning the request preserves both commitments. Only confirmation can
+    // release an amount, and still requires the signer's current authority.
+    const [maker] = await x.db.query('SELECT person FROM r0_users WHERE id=$1', [p.data.signer]);
+    ensure(maker?.person && maker.person !== a.person, '须独立复核撤销申请', 403);
+    return x.change(p, 'ACTIVE', { reversalReviewer: a.id, returnReason: proof });
+  }
   if (task === 'confirmReverse') {
     x.independent(a.id, p.data.signer);
     return x.change(p, 'REVERSED', { reversalReviewer: a.id, correction: proof });

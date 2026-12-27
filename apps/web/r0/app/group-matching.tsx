@@ -17,7 +17,9 @@ type Pair = Value &
     internal: string;
     own: boolean;
     origin: boolean;
-    reversing: boolean;
+    canConfirmReverse: boolean;
+    canRejectReverse: boolean;
+    returnedReverse: boolean;
     sale: string;
     buy: string;
   };
@@ -174,6 +176,7 @@ export function GroupDesk(props: TrialProps) {
                 {d.hold && (
                   <p>{d.hold === 'PENDING' ? '原单冲减待复核' : '原单净额已变'}，不可作为配对依据。</p>
                 )}
+                {d.returnedReverse && <p>撤销已退回，原配对仍有效。</p>}
                 {enabled && d.origin && (
                   <div className="tiles">
                     {reviewer && !d.own && d.stage === 'PENDING' && (
@@ -193,7 +196,12 @@ export function GroupDesk(props: TrialProps) {
                         申请撤销配对
                       </button>
                     )}
-                    {reviewer && !d.reversing && d.stage === 'REVERSING' && (
+                    {reviewer && d.canRejectReverse && (
+                      <button onClick={() => edit({ label: '退回撤销申请', task: 'rejectReverse', doc: d })}>
+                        退回撤销申请
+                      </button>
+                    )}
+                    {reviewer && d.canConfirmReverse && (
                       <button onClick={() => edit({ label: '核准撤销配对', task: 'confirmReverse', doc: d })}>
                         核准撤销配对
                       </button>
