@@ -1,5 +1,5 @@
 import type { EntityManager } from 'typeorm';
-import { trialEnabled } from './trial-registry';
+import { trialEnabled, internationalInstalled } from './trial-registry';
 
 export const expansionObjects = [
   'r3_trial', 'r3_channel', 'r3_merchant', 'r3_lease', 'r3_readings', 'r3_latest', 'r3_hourly',
@@ -79,8 +79,12 @@ export async function verifyExpansion(db: EntityManager) {
       WHERE schemaname='public' AND viewname=ANY($1)`,
     [expansionObjects],
   );
+  const expected = await internationalInstalled(db)
+    ? required.map(def => def.startsWith('r3_trial:CHECK ') ?
+        "r3_trial:CHECK ((module = ANY (ARRAY['31'::text, '32'::text, '33'::text, '34'::text, '36'::text])))" : def)
+    : required;
   const actual = new Set(rows.map(r => r.def));
-  if (rows.length !== required.length || !required.every(def => actual.has(def)))
+  if (rows.length !== expected.length || !expected.every(def => actual.has(def)))
     throw new Error('扩围结构、约束或读模型不一致');
   const [defaults] = await db.query(`SELECT count(*)=1 AS ok FROM pg_attrdef d
     JOIN pg_attribute a ON a.attrelid=d.adrelid AND a.attnum=d.adnum

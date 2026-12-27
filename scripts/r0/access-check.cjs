@@ -15,7 +15,7 @@ const docker = (...a) =>
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, POSTGRES_PASSWORD: admin },
   }).trim();
-async function withDatabase(run, operations=false,trading=false, expansion=false, preview=false) {
+async function withDatabase(run, operations=false,trading=false, expansion=false, preview=false, international=false) {
   const database = expansion || preview ? 'phoenix_r0_preview' : 'phoenix_r0_business';
   const id = docker(
     'run',
@@ -70,8 +70,8 @@ async function withDatabase(run, operations=false,trading=false, expansion=false
     for (const office of ['CONFIG', 'CONTROL'])
       for (const k of ['LOGIN', 'ROSTER', 'INVITE', 'LABEL'])
         args['R0_' + office + '_' + k] = k === 'INVITE' ? password() : office.toLowerCase();
-    assert.equal(await install(args, operations,trading,expansion), 'CREATED');
-    assert.equal(await install(args, operations,trading,expansion), 'UNCHANGED');
+    assert.equal(await install(args, operations,trading,expansion,international), 'CREATED');
+    assert.equal(await install(args, operations,trading,expansion,international), 'UNCHANGED');
     const runtime = Object.fromEntries(
       Object.entries(args).filter(([k]) => !/^R0_(CONFIG_|CONTROL_|VERIFICATION)/.test(k)),
     );

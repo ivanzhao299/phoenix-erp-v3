@@ -1,3 +1,5 @@
+import { InternationalTrials1798131600000 } from '../database/migrations/r0/1798131600000-InternationalTrials';
+import { internationalCandidate } from './trial-registry';
 import { Expansion1798128000000 } from '../database/migrations/r0/1798128000000-Expansion';
 import { expansionObjects, verifyExpansion, expansionAccess } from './expansion-schema';
 import { Trading1798124400000 } from '../database/migrations/r0/1798124400000-Trading';
@@ -20,7 +22,8 @@ export function setting(input: Settings, key: string, limit = 1024) {
   return value;
 }
 
-export function connection(input: Settings, installer = false, operations = false, trading = false, expansion = false) {
+export function connection(input: Settings, installer = false, operations = false, trading = false, expansion = false, international = false) {
+  expansion = expansion || international;
   trading = trading || expansion;
   const host = setting(input, 'HOST');
   const database = setting(input, 'DATABASE', 63);
@@ -57,6 +60,7 @@ export function connection(input: Settings, installer = false, operations = fals
           ...(operations || trading ? [Operations1798120800000] : []),
           ...(trading ? [Trading1798124400000] : []),
           ...(expansion ? [Expansion1798128000000] : []),
+          ...(international ? [InternationalTrials1798131600000] : []),
         ]
       : [],
     schema: 'public',
@@ -283,8 +287,10 @@ export async function verifyGovernance(db: EntityManager, input: Settings, runti
     '运行账户不匹配',
   );
   const history = await db.query('SELECT name, timestamp FROM public.r0_migrations ORDER BY id');
+  const international = history.length === 5 && history[4].name === internationalCandidate &&
+    String(history[4].timestamp) === '1798131600000';
   const expansion =
-    history.length === 4 &&
+    (history.length === 4 || international) &&
     history[3].name === 'Expansion1798128000000' &&
     String(history[3].timestamp) === '1798128000000';
   const trading =
