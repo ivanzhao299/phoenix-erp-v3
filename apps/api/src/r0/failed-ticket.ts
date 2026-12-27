@@ -3,6 +3,8 @@ import { Actor, ensure, Fields, Item } from './core';
 import { Doc } from './operations-store';
 import { Business, meta, move, n } from './trade-store';
 import { safe } from './restock';
+import { paymentFields, pureElectronic, refundReceipts, sameRefund } from './refunded-ticket';
+import { accountOf } from './reverse-settlement';
 
 type Failure = {
   evidence: string;
@@ -81,7 +83,9 @@ function authorized(t: Business, shop: Item, user: Actor, role: 'shopLead' | 'po
 }
 
 export async function failureActions(t: Business, shop: Item, shift: Doc, docs: Doc[]) {
-  const actions = new Map<string, 'request' | 'confirm' | 'withdraw'>();
+  const actions = new Map<string,
+    'request' | 'confirm' | 'withdraw' | 'refundRequest' | 'refundConfirm' | 'refundWithdraw'
+  >();
   const { x } = t;
   const tickets = docs.filter(
     (d) =>
@@ -100,20 +104,27 @@ export async function failureActions(t: Business, shop: Item, shift: Doc, docs: 
   const inactive = !owner || !authorized(t, shop, owner, 'pos');
   const loc = x.item(shop.data.location, 'location', shop.company);
   const receipts = await failures(t, tickets);
+  const refunds = await refundReceipts(t, tickets.map((d) => d.id));
+  const clearing = x.c.index.get(shop.data.clearing);
+  const treasury = clearing && clearing.kind === 'cash' && clearing.company === t.w.company &&
+    meta(shift).clearing === clearing.id && x.c.active(clearing) && clearing.data.currency === t.currency &&
+    x.c.can(x.a, 'read', clearing) && x.c.can(x.a, 'treasury', clearing) && x.c.can(x.a, 'treasury', t.w) &&
+    t.by('open').some((o) => o.anchor === clearing.id && o.stage === 'POSTED');
   for (const ticket of tickets) {
     const r = meta(ticket),
-      failed = receipts.get(ticket.id);
-    if (r.voidMaker && lead) actions.set(ticket.id, 'withdraw');
+      failed = receipts.get(ticket.id),
+      refund = refunds.get(ticket.id);
+    if (r.voidMaker && lead) actions.set(ticket.id, r.paymentReference ? 'refundWithdraw' : 'withdraw');
     if (
       !inactive ||
-      !matches(ticket, failed) ||
+      !(matches(ticket, failed) || (refund && pureElectronic(ticket))) ||
       !x.c.can(x.a, 'attachment', loc) ||
       t.by('retail', ticket.id).length ||
       t.by('voidTicket', ticket.id).length
     )
       continue;
     if (!r.voidMaker) {
-      if (lead) actions.set(ticket.id, 'request');
+      if (lead) actions.set(ticket.id, refund ? 'refundRequest' : 'request');
       continue;
     }
     const requester = x.users.find((u) => u.id === r.voidMaker);
@@ -124,12 +135,12 @@ export async function failureActions(t: Business, shop: Item, shift: Doc, docs: 
       authorized(t, shop, requester, 'shopLead') &&
       x.c.can(requester, 'attachment', loc) &&
       authorized(t, shop, x.a, 'pos') &&
-      x.c.can(x.a, 'pay', t.w) &&
-      r.failedRef === failed.reference &&
-      r.failedEvidence === failed.evidence &&
-      r.failedMerchant === failed.merchant
-    )
-      actions.set(ticket.id, 'confirm');
+      x.c.can(x.a, 'pay', t.w)
+    ) {
+      if (refund && treasury && sameRefund(ticket, refund)) actions.set(ticket.id, 'refundConfirm');
+      if (failed && r.failedRef === failed.reference && r.failedEvidence === failed.evidence &&
+          r.failedMerchant === failed.merchant) actions.set(ticket.id, 'confirm');
+    }
   }
   return actions;
 }
@@ -151,10 +162,17 @@ export async function resolveFailure(
     '小票门店或币种不符',
   );
   const action = (await failureActions(t, shop, shift, [ticket])).get(ticket.id);
-  if (task === 'withdrawFailedVoid') {
+  const refund = task.endsWith('RefundVoid');
+  if (task === 'withdrawFailedVoid' || task === 'withdrawRefundVoid') {
     // A different manager may release an abandoned request even if its author left.
-    ensure(action && v.voidMaker, '无待撤销的失败支付申请', 403);
+    ensure(action && v.voidMaker && !!v.paymentReference === refund, '无对应的待撤销作废申请', 403);
     x.right(shop, 'shopLead');
+    if (refund) {
+      const restored = { ...v };
+      for (const k of ['voidMaker','voidFile','voidProof','paymentReference','refundReference','paymentMerchant','paidAt','refundedAt'])
+        delete restored[k];
+      return x.change(ticket, 'VERIFY', { reason: proof, trade: restored });
+    }
     return x.change(ticket, 'VERIFY', {
       reason: proof,
       trade: {
@@ -168,29 +186,47 @@ export async function resolveFailure(
       },
     });
   }
+  const request = task === 'requestFailedVoid' || task === 'requestRefundVoid';
+  const expected = refund
+    ? (request ? 'refundRequest' : 'refundConfirm')
+    : (request ? 'request' : 'confirm');
   ensure(
-    action === (task === 'requestFailedVoid' ? 'request' : 'confirm'),
-    '须为已离岗原收银员的整笔失败支付，且经办与复核独立',
+    action === expected,
+    refund ? '须核实原路退回和离岗身份，主管与资金复核须独立' : '须为已离岗原收银员的整笔失败支付，且经办与复核独立',
     403,
   );
   const file = await x.file(loc);
-  const failed = (await failures(t, [ticket])).get(ticket.id);
-  ensure(matches(ticket, failed), '渠道失败凭据无效');
-  if (task === 'requestFailedVoid')
+  let fields: Fields;
+  if (refund) {
+    const pair = (await refundReceipts(t, [ticket.id])).get(ticket.id);
+    ensure(pair && pureElectronic(ticket) && (request || sameRefund(ticket, pair)), '原路退回凭据已变化');
+    fields = paymentFields(pair);
+    if (request) {
+      // Only the posted void consumes the company's unique providerRef.
+      fields.refundReference = fields.providerRef;
+      delete fields.providerRef;
+    } else {
+      t.right('treasury');
+      accountOf(t, shop.data.clearing);
+    }
+  } else {
+    const failed = (await failures(t, [ticket])).get(ticket.id);
+    ensure(matches(ticket, failed), '渠道失败凭据无效');
+    fields = { failedRef: failed.reference, failedMerchant: failed.merchant, failedEvidence: failed.evidence };
+  }
+  if (request)
     return x.change(ticket, 'VERIFY', {
       trade: {
         ...v,
         voidMaker: x.a.id,
         voidFile: file,
         voidProof: proof,
-        failedRef: failed.reference,
-        failedMerchant: failed.merchant,
-        failedEvidence: failed.evidence,
+        ...fields,
       },
     });
   ensure(
-    v.failedRef === failed.reference && v.failedMerchant === failed.merchant && v.voidFile && v.voidProof,
-    '失败凭据已变化',
+    (refund || Object.entries(fields).every(([k, value]) => v[k] === value)) && v.voidFile && v.voidProof,
+    '申请凭据已变化',
   );
   const lot = t.lot(ticket.data.lot, false),
     qty = n(ticket);
@@ -209,9 +245,7 @@ export async function resolveFailure(
   const trade = {
     ...base,
     shift: shift.id,
-    failedRef: v.failedRef,
-    failedMerchant: v.failedMerchant,
-    failedEvidence: v.failedEvidence,
+    ...fields,
   };
   await x.change(ticket, 'VOID', { reviewer: x.a.id, signProof: proof, file });
   if (recalled) return t.create('voidTicket', 'POSTED', trade, data);
@@ -224,7 +258,7 @@ export async function resolveFailure(
 export async function verifyFailures(t: Business, sources: Doc[]) {
   const voids = sources.filter((d) => d.kind === 't.voidTicket' && d.stage === 'POSTED');
   const originals = t.docs.filter(
-    (d) => d.kind === 't.ticket' && d.stage === 'VOID' && (meta(d).voidMaker || meta(d).failedRef),
+    (d) => d.kind === 't.ticket' && d.stage === 'VOID' && ((meta(d).voidMaker && !meta(d).paymentReference) || meta(d).failedRef),
   );
   const pairs = voids
     .map((doc) => ({ doc, original: originals.find((d) => d.id === doc.data.ref) }))

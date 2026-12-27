@@ -75,6 +75,7 @@ export async function retailBoard(x: Operations) {
       own: d.author === x.a.id,
       failure: failed?.get(d.id),
       pendingFailure: d.kind === 't.ticket' && !!meta(d).voidMaker,
+      pendingRefund: d.kind === 't.ticket' && !!meta(d).voidMaker && !!meta(d).paymentReference,
       counter: d.kind === 't.shift' && (d.data.assignee || d.author) === x.a.id,
       relief: d === pending && relief.length ? relief : undefined,
       transfer: transferView(t, d, x.c.index.get(shop.data.location)),
@@ -190,7 +191,7 @@ export async function retail(ops: Operations) {
     localDay: calendar(x.c, w, x.now).inventory,
   };
   if (restockActions.includes(task)) return restock(t, shop, base, task, proof);
-  const supervisor = ['requestFailedVoid', 'withdrawFailedVoid', 'receiveTill', 'relieveShift', 'sealShift', 'requestRecount', 'authorizeBack', 'rejectBack'].includes(task);
+  const supervisor = ['requestFailedVoid', 'withdrawFailedVoid', 'requestRefundVoid', 'withdrawRefundVoid', 'receiveTill', 'relieveShift', 'sealShift', 'requestRecount', 'authorizeBack', 'rejectBack'].includes(task);
   const role = task === 'receiveTill' ? 'treasury' : supervisor ? 'shopLead' : 'pos';
   t.right(role);
   x.right(shop, role);
@@ -227,7 +228,7 @@ export async function retail(ops: Operations) {
   if (task !== 'receiveTill') {
     ensure(!t.by('tillOut').some(o => meta(o).shop === shop.id && o.stage === 'SENT'), '交存仍在途，须先核收');
   }
-  if (['requestFailedVoid', 'confirmFailedVoid', 'withdrawFailedVoid'].includes(task))
+  if (['requestFailedVoid', 'confirmFailedVoid', 'withdrawFailedVoid', 'requestRefundVoid', 'confirmRefundVoid', 'withdrawRefundVoid'].includes(task))
     return resolveFailure(t, shop, shift, loc, base, task, proof);
   if (['relieveShift', 'countShift', 'sendTill'].includes(task)) {
     ensure(

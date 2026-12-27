@@ -154,6 +154,18 @@ async function periodCheck({
           row[key]=saved;
         }
         console.log('R31_REFUNDED_CLOSE=PASS bound=pair tamper=10');
+        const handed = rows.find(d => d.kind === 't.voidTicket' && d.data.trade.providerRef === 'REFUND-TRANSFER-A');
+        assert.ok(handed);
+        for (const [row,key,wrong] of [
+          [handed.data.trade,'paymentMerchant','OTHER'],[handed.data.trade,'paidAt','1'],
+          [handed.data,'referenceVersion',2],[handed.data,'file',id()],
+          [handed,'author',id()],[handed.data,'proof','changed'],
+        ]) {
+          const saved=row[key];row[key]=wrong;
+          await assert.rejects(reconcile(t,rows,end,original),/原路退回|渠道/);
+          row[key]=saved;
+        }
+        console.log('R31_REFUND_LEAD_CLOSE=PASS tamper=6');
         for (const [row,key,wrong] of [[release.data.trade,'failedRef','wrong'],
           [release.data.trade,'failedMerchant','other'],[release.data.trade,'failedEvidence','tampered'],[release.data,'referenceVersion',1],
           [release.data,'file',id()],[release,'author',id()]]) {
