@@ -4,11 +4,19 @@ import { Choice, money, TrialPanel, type Source, type TrialProps } from './trial
 type Ticket = Source & {
   recount: boolean;
   canRecordExcess: boolean;
-  shortage?: { product: string; batch: string; external: string; sent: string };
+  shortage?: {
+    product: string;
+    batch: string;
+    external: string;
+    sent: string;
+    missing?: number;
+    pieces?: string;
+  };
   custody?: { product: string; batch: string; external: string };
   restock?: {
     canReceive: boolean;
-    blocked: boolean;
+    blocked?: boolean;
+    receivable?: number;
     request: string;
     batch?: string;
     status?: string;
@@ -350,7 +358,13 @@ export function RetailDesk(props: TrialProps) {
                         </>
                       )}
                       {d.restock.outstanding !== undefined && <> · 待签收 {d.restock.outstanding} 枚</>}
-                      {d.restock.blocked && <strong> · 短少待核，暂停签收</strong>}
+                      {d.restock.blocked && (
+                        <strong>
+                          {d.restock.receivable
+                            ? ' · 短少待核，仅可签收已找回的 ' + d.restock.receivable + ' 枚'
+                            : ' · 短少待核，暂停签收'}
+                        </strong>
+                      )}
                       {d.restock.status && (
                         <> · {d.restock.status === 'AVAILABLE' ? '已入可售库存' : '已隔离，禁止销售'}</>
                       )}
@@ -478,21 +492,36 @@ export function RetailDesk(props: TrialProps) {
                               edit({
                                 doc: d,
                                 task: 'confirmFound',
-                                label: '核实全部找回',
+                                label: '核实找回',
                                 fileScope: location,
                                 form: (
                                   <>
-                                    <p>请实点同批次 {d.qty} 枚，核对原批次并上传找回凭据。确认后仍须重新清点签收。</p>
+                                    <p>
+                                      同批次尚有 {d.shortage?.missing}{' '}
+                                      枚待核。按整包实点并上传本次找回凭据，核实后仍需签收。
+                                    </p>
+                                    <label>
+                                      本次找回数量（枚）
+                                      <input
+                                        type="number"
+                                        name="qty"
+                                        min={d.shortage?.pieces}
+                                        step={d.shortage?.pieces}
+                                        max={d.shortage?.missing}
+                                        required
+                                      />
+                                    </label>
                                     {reference}
                                   </>
                                 ),
                               })
                             }
                           >
-                            核实全部找回
+                            核实找回
                           </button>
                         )}
                       {d.restock?.canReceive &&
+                        !d.restock.blocked &&
                         items.some((r) => r.id === location && r.rights.includes('attachment')) && (
                           <button
                             onClick={() =>
@@ -536,7 +565,7 @@ export function RetailDesk(props: TrialProps) {
                                       name="qty"
                                       type="number"
                                       min={d.restock?.pieces}
-                                      max={d.restock?.outstanding}
+                                      max={d.restock?.receivable}
                                       step={d.restock?.pieces}
                                       required
                                     />
