@@ -33,6 +33,8 @@ export const restockActions = [
   'sendStock',
   'receiveStock',
   'recordExcess',
+  'reportShortage',
+  'confirmFound',
   'returnExcess',
 ];
 
@@ -45,7 +47,7 @@ export async function restock(t: Business, shop: Item, base: Fields, task: strin
       ? 'pos'
       : task === 'sendStock'
         ? 'read'
-        : task === 'receiveStock' || task === 'recordExcess'
+        : ['receiveStock', 'recordExcess', 'reportShortage'].includes(task)
           ? 'receive'
           : 'shopLead';
   t.right(role);
@@ -246,8 +248,12 @@ export async function restock(t: Business, shop: Item, base: Fields, task: strin
     await x.change(req, 'SENT', { receipt: out.id });
     return out;
   }
-  ensure(task === 'receiveStock', '未知补货动作', 400);
-  const out = x.current('t.restockOut', 'POSTED');
+  ensure(['receiveStock', 'reportShortage', 'confirmFound'].includes(task), '未知补货动作', 400);
+  const pending = task === 'confirmFound' ? t.visibleCurrent('shopShortage', 'PENDING') : undefined;
+  if (pending) own(t, pending, shop);
+  const out = pending
+    ? x.get(pending.data.ref, 't.restockOut', ['POSTED'], pending.data.referenceVersion)
+    : x.current('t.restockOut', 'POSTED');
   own(t, out, shop);
   const v = meta(out);
   ensure(
@@ -268,9 +274,17 @@ export async function restock(t: Business, shop: Item, base: Fields, task: strin
       n(req) === n(out),
     '补货单和发货单不匹配',
   );
+  const holds = t.by('shopShortage', out.id).filter((d) => d.stage === 'PENDING');
+  if (pending) {
+    const [reporter] = await x.db.query('SELECT person FROM r0_users WHERE id=$1', [pending.author]);
+    ensure(reporter?.person && a.person && reporter.person !== a.person, '需要不同自然人确认找回', 403);
+    ensure(holds.length === 1 && holds[0].id === pending.id, '短少记录不一致');
+  } else {
+    ensure(!holds.length, '短少待核，请先核实找回');
+    t.right('post');
+    t.location(loc.id, 'post', '成品');
+  }
   x.independent(a.id, out.author);
-  t.right('post');
-  t.location(loc.id, 'post', '成品');
   const l = t.lots.find((row) => row.id === out.data.lot);
   ensure(
     l &&
@@ -283,7 +297,7 @@ export async function restock(t: Business, shop: Item, base: Fields, task: strin
     '来源批次与发货不符',
   );
   const sku = t.item(l.sku, 'sku'),
-    qty = packs(b.qty, v.pieces);
+    qty = packs(pending ? n(pending) : b.qty, v.pieces);
   const signed = t.by('restockIn', out.id);
   const done = total(signed);
   // Use the posted amount, never a mutable display field, to allocate transit cost.
@@ -321,6 +335,42 @@ export async function restock(t: Business, shop: Item, base: Fields, task: strin
     booked += BigInt(child.amount);
   }
   ensure(booked === allocation(amount, n(out), 0, done), '累计签收成本与在途账不符');
+  if (task === 'reportShortage' || pending) {
+    ensure(qty === n(out) - done, '请先签收实到部分，仅登记全部未到数量');
+    const data = { qty, lot: l.id, sku: l.sku, location: loc.id, proof, file: await x.file(loc) };
+    const trade = {
+      ...base,
+      external,
+      supply: s.supply,
+      batch: v.batch,
+      product: v.product,
+      sent: v.external,
+      received: String(done),
+    };
+    if (!pending)
+      return t.create('shopShortage', 'PENDING', trade, {
+        ...data,
+        ref: out.id,
+        referenceVersion: out.version,
+      });
+    ensure(
+      pending.data.lot === l.id &&
+        pending.data.sku === l.sku &&
+        pending.data.location === loc.id &&
+        pending.anchor === w.id &&
+        meta(pending).received === String(done) &&
+        meta(pending).supply === s.supply &&
+        meta(pending).sent === v.external &&
+        pending.data.file &&
+        pending.data.file !== data.file,
+      '找回凭据、批次或在途数量不符',
+    );
+    const found = await t.create('shopFound', 'POSTED', trade, { ...data, ref: pending.id });
+    await x.change(pending, 'CLOSED', { reviewer: a.id, signProof: proof, receipt: found.id });
+    // Invalidate any receipt opened before the hold, even after its release.
+    await x.change(out, 'POSTED');
+    return found;
+  }
   const value = allocation(amount, n(out), done, qty);
   const lot = freshLot();
   const status =
