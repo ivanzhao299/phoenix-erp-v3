@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { check, connection, identity, setting, Settings, verifyGovernance } from './storage';
 import { expansionAccess, verifyExpansion } from './expansion-schema';
-import { candidate, isolated, Trial, packaged, installed, trialModules } from './trial-registry';
+import { candidateFor, internationalInstalled, internationalCandidate, isolated, Trial, packaged, installed, trialModules } from './trial-registry';
 export { trialModules, trialEnabled } from './trial-registry';
 
 // The copy must remain fenced until the separate identity and permission recovery has been reviewed.
@@ -47,8 +47,9 @@ export async function suspendRestoredTrials(input: Settings) {
 // Installer-only command. Take the same transaction locks as install and business requests.
 // A recovery copy suspends every trial before runtime access is restored.
 export async function configureTrial(input: Settings, module: Trial | 'all', enable: boolean) {
-  check(['31', '32', '36', 'all'].includes(module) && typeof enable === 'boolean', '未知扩围模块');
+  check(['31', '32', '33', '34', '36', 'all'].includes(module) && typeof enable === 'boolean', '未知扩围模块');
   check(!enable || (module !== 'all' && packaged.includes(module)), '该分包尚未安装');
+  const candidate = module === 'all' ? 'all' : candidateFor(module);
   const source = await connection(input, true).initialize();
   try {
     return await source.transaction(async db => {
@@ -60,6 +61,7 @@ export async function configureTrial(input: Settings, module: Trial | 'all', ena
       check(await installed(db), '尚未安装扩围结构');
       const role = setting(input, 'RUNTIME_ROLE');
       if (enable) {
+        if (candidate === internationalCandidate) check(await internationalInstalled(db),'尚未安装第二组结构');
         check(isolated.includes(setting(input, 'DATABASE')), '仅允许隔离试用库');
         const rows = await db.query(
           `INSERT INTO r3_trial(module,instance,candidate,enabled) VALUES($1,$2,$3,true)
@@ -91,7 +93,7 @@ export async function configureTrial(input: Settings, module: Trial | 'all', ena
 }
 
 if (require.main === module) {
-  const mode = process.argv.length === 3 && /^--(enable|disable)=(31|32|36|all)$/.exec(process.argv[2]);
+  const mode = process.argv.length === 3 && /^--(enable|disable)=(31|32|33|34|36|all)$/.exec(process.argv[2]);
   const restore = process.argv.length === 3 && process.argv[2] === '--fence-copy';
   if (!mode && !restore) {
     console.error('R3_TRIAL=UNSUPPORTED_MODE');

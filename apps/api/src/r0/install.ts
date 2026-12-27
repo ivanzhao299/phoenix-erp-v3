@@ -88,11 +88,12 @@ async function seed(db: EntityManager, input: Settings) {
 }
 
 // Explicit operator action only. No Nest startup hook, application datasource or legacy migrations.
-export async function install(settings: Settings, operations = false, trading = false, expansion = false) {
+export async function install(settings: Settings, operations = false, trading = false, expansion = false, international = false) {
+  expansion = expansion || international;
   trading = trading || expansion;
   operations = operations || trading;
   const input = Object.fromEntries(Object.entries(settings).filter(([key]) => key.startsWith('R0_')));
-  const source = await connection(input, true, operations, trading, expansion).initialize();
+  const source = await connection(input, true, operations, trading, expansion, international).initialize();
   try {
     const role = setting(input, 'RUNTIME_ROLE');
     const name = setting(input, 'DATABASE');
@@ -122,7 +123,7 @@ export async function install(settings: Settings, operations = false, trading = 
         await db.query('SELECT pg_advisory_xact_lock(1798117200)');
         const ready = await verifyGovernance(db, input, false);
         const [{ count }] = await db.query('SELECT count(*)::int AS count FROM r0_migrations');
-        const target = expansion ? 4 : trading ? 3 : operations ? 2 : 1;
+        const target = international ? 5 : expansion ? 4 : trading ? 3 : operations ? 2 : 1;
         if (count >= target) return 'UNCHANGED';
         await new MigrationExecutor(source, db.queryRunner).executePendingMigrations();
         if (!ready) await grantOperations();
@@ -162,11 +163,12 @@ if (require.main === module) {
   const operations = process.argv.length === 3 && process.argv[2] === '--operations';
   const trading = process.argv.length === 3 && process.argv[2] === '--trading';
   const expansion = process.argv.length === 3 && process.argv[2] === '--expansion';
-  if (process.argv.length !== 2 && !operations && !trading && !expansion) {
+  const international = process.argv.length === 3 && process.argv[2] === '--international';
+  if (process.argv.length !== 2 && !operations && !trading && !expansion && !international) {
     console.error('R0_INSTALL=UNSUPPORTED_MODE');
     process.exitCode = 1;
   } else {
-    install(process.env, operations, trading, expansion)
+    install(process.env, operations, trading, expansion, international)
       .then((result) => console.log('R0_INSTALL=' + result))
       .catch(() => {
         // Driver errors can contain query values. Do not log them.
