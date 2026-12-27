@@ -220,7 +220,55 @@ exports.checkGroup = async (ctx, f) => {
   const undo = await run(clerk, 'reverse', ref(active));
   assert.equal((await read(clerk)).offers[0].amount, '0');
   await checkAP('REVERSING', first);
-  await run(reviewer, 'confirmReverse', ref(undo));
+  const reversalRow = async (who) => (await read(who)).pairs.find((p) => p.id === active.id);
+  const disable = (on) => db.query('UPDATE r0_users SET status=$1 WHERE id=$2', [
+    on ? 'DISABLED' : 'ACTIVE', clerk.id,
+  ]);
+  await disable(true);
+  await assert.rejects(run(reviewer, 'confirmReverse', ref(undo)));
+  await assert.rejects(run(alias, 'rejectReverse', ref(undo)), /独立/);
+  await assert.rejects(run(reviewer, 'rejectReverse', { ...ref(undo), proof: ' ' }), /依据/);
+  await freeze(otherReview, true);
+  await assert.rejects(run(reviewer, 'rejectReverse', ref(undo)), /范围|权限|授权/);
+  await freeze(otherReview, false);
+  await version(1);
+  await assert.rejects(run(reviewer, 'rejectReverse', ref(undo)), /关系/);
+  await version(-1);
+  assert.equal((await reversalRow(alias)).canRejectReverse, false);
+  assert.equal((await reversalRow(reviewer)).canConfirmReverse, false);
+  assert.equal((await reversalRow(reviewer)).canRejectReverse, true);
+  const backKey = { ...ref(undo), key: id(), proof: '离岗退回，请重新申请' };
+  const returned = await run(reviewer, 'rejectReverse', backKey);
+  assert.equal((await run(reviewer, 'rejectReverse', backKey, peer)).version, returned.version);
+  await freeze(otherReview, true);
+  await assert.rejects(run(reviewer, 'rejectReverse', backKey, peer));
+  await freeze(otherReview, false);
+  assert.equal((await reversalRow(reviewer)).returnedReverse, true);
+  await assert.rejects(run(reviewer, 'rejectReverse', ref(undo)));
+  await disable(false);
+  assert.equal((await read(clerk)).offers[0].amount, '0');
+  const again = await run(clerk, 'reverse', ref(returned));
+  await freeze(other, true);
+  await assert.rejects(run(reviewer, 'confirmReverse', ref(again)), /范围|授权|权限/);
+  assert.equal((await reversalRow(reviewer)).canConfirmReverse, false);
+  const returns = await Promise.allSettled([
+    run(reviewer, 'rejectReverse', ref(again)),
+    run(reviewer, 'rejectReverse', ref(again), peer),
+  ]);
+  assert.equal(returns.filter((p) => p.status === 'fulfilled').length, 1);
+  await freeze(other, false);
+  await checkAP('ACTIVE', first);
+  const finalRequest = await run(clerk, 'reverse', ref(returns.find((p) => p.status === 'fulfilled').value));
+  await assert.rejects(run(reviewer, 'confirmReverse', ref(undo)));
+  assert.equal((await reversalRow(reviewer)).canConfirmReverse, true);
+  assert.equal((await reversalRow(reviewer)).returnedReverse, false);
+  await run(reviewer, 'confirmReverse', ref(finalRequest));
+  const history = await db.query(
+    "SELECT actor,snapshot->'data'->>'returnReason' AS note FROM r1_steps WHERE doc=$1 AND version=$2",
+    [active.id, returned.version],
+  );
+  assert.deepEqual(history, [{ actor: reviewer.id, note: backKey.proof }]);
+  console.log('R33_REVERSE_RETURN=PASS disabled=held lost-grant=held alias=denied race=one retry=once reapply=approved');
   await checkAP('REVERSED', first);
   assert.equal((await read(clerk)).offers[0].amount, '598');
   const rejected = await run(clerk, 'match', match);

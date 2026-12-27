@@ -48,7 +48,17 @@ exports.verify = async (ctx, f, foreign, warehouse, hub, reissue) => {
       await peer.button('核准配对').waitFor({ state: 'detached' });
       await button('刷新业务').click();
       await page.getByText('可配 0.00 CNY', { exact: true }).first().waitFor();
+      await button('申请撤销配对').first().click();
+      await submit('申请撤销配对');
+      await page.getByText('待撤销复核', { exact: true }).first().waitFor();
       await ctx.appDb.query("UPDATE r0_records SET state='FROZEN' WHERE id=$1", [grantByMember.get(id)]);
+      await peer.button('刷新业务').click();
+      await peer.button('退回撤销申请').waitFor();
+      assert.equal(await peer.button('核准撤销配对').count(), 0);
+      await peer.button('退回撤销申请').click();
+      await peer.submit('退回撤销申请');
+      await peer.page.getByText('撤销已退回，原配对仍有效。', { exact: true }).first().waitFor();
+      console.log('R33_REVERSE_BROWSER=PASS confirm=hidden returned=active');
     },
   );
   console.log(
