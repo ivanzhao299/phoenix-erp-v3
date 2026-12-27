@@ -87,16 +87,23 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
       },
     };
   }
-  async function basis(tx: Db, stable: string) {
+  async function basis(tx: Db, stable: string, run?: string) {
     const [row] = await tx.query(
-      `SELECT c.run,c.state,c.snapshot,b.lines,c.scope=$4::jsonb AS exact
+      `SELECT c.run,c.state,c.snapshot,b.lines,c.content,
+        c.scope=$4::jsonb AND c.snapshot->'scope'=c.scope AS exact
       FROM r34.capture c LEFT JOIN r34.content b ON b.digest=c.content
-      WHERE c.company=$1 AND c.book=$2 AND c.period=$3 ORDER BY seq DESC LIMIT 1`,
-      [company, book, scope.period, scope],
+      WHERE c.company=$1 AND c.book=$2 AND c.period=$3 AND ($5::uuid IS NULL OR c.run=$5)
+      ORDER BY seq DESC LIMIT 1`,
+      [company, book, scope.period, scope, run ?? null],
     );
     ensure(row?.state === 'COMPLETE' && row.exact, '须重新完成当前期间采集');
     const snapshot: Snapshot = { ...row.snapshot, rows: row.lines };
-    ensure(intact(snapshot) && snapshot.rows.some((r) => r.customer === stable), '未找到来源客户');
+    ensure(
+      snapshot.content === row.content &&
+        intact(snapshot) &&
+        snapshot.rows.some((r) => r.customer === stable),
+      '未找到来源客户或原始快照无效',
+    );
     return { run: row.run as string, snapshot };
   }
   async function evidence(tx: Db, customer: string, maker: string, proof: string) {
@@ -165,7 +172,17 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
           403,
         );
         await evidence(tx, p.customer, p.maker, p.proof);
-        ensure((await basis(tx, p.stable)).run === p.run, '采集批次已变化');
+        // Polls get distinct run IDs. Preserve the proposal's original run and
+        // revalidate both snapshots. Never fall back to a stale successful poll.
+        const current = await basis(tx, p.stable);
+        if (current.run !== p.run) {
+          const pinned = await basis(tx, p.stable, p.run);
+          ensure(
+            pinned.snapshot.version === current.snapshot.version &&
+              pinned.snapshot.digest === current.snapshot.digest,
+            '采集批次已变化，请重新申报',
+          );
+        }
         const [conflict] = await tx.query(
           `SELECT 1 FROM r34.proposal p JOIN r34.decision d USING(id) JOIN r34.mapping_period m USING(id)
           WHERE p.company=$1 AND p.book=$2 AND d.verdict='APPROVED' AND (p.stable=$3 OR p.customer=$4)

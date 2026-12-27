@@ -118,9 +118,28 @@ exports.checkMappings = async ({ owner, first, appDb, scope, fresh, a, sample })
     });
   const p = await submit(customer),
     q = await submit(other);
+  const pinned = async () =>
+    owner.query('SELECT id,run FROM r34.proposal WHERE id IN ($1,$2) ORDER BY id', [p, q]);
+  const initial = await pinned();
+  assert.equal(initial.length, 2);
+  // While a newer poll is unfinished or failed, do not approve a last-good snapshot.
+  const rejectedRun = await a.acquire(30);
+  await assert.rejects(decide(p), /重新完成/);
+  assert.equal((await a.finish(rejectedRun, sample('7', '119'))).published, false);
+  await assert.rejects(decide(p), /重新完成/);
+  for (let i = 0; i < 2; i++) {
+    const freshRun = await a.acquire(30);
+    assert.ok(initial.every((row) => row.run !== freshRun));
+    assert.deepEqual(await a.finish(freshRun, sample('7', '118')), { published: true, duplicate: true });
+  }
+  await set(maker.grant, 'FROZEN');
+  await assert.rejects(decide(p), /账套|权限/);
+  await set(maker.grant, 'ACTIVE');
   const race = await Promise.allSettled([decide(p), decide(q)]);
   assert.equal(race.filter((x) => x.status === 'fulfilled').length, 1);
   assert.match(race.find((x) => x.status === 'rejected').reason.message, /重叠/);
+  assert.deepEqual(await pinned(), initial);
+  console.log('R34_POLL=PASS replay=2 pinned=unchanged newer-version=denied stale=denied revoked=denied');
   const frozen = await reader.edition();
   const rows = frozen.rows;
   await assert.rejects(reader.edition('999999999999999999'), /回放/);
