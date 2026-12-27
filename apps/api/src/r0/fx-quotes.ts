@@ -2,7 +2,7 @@ import { ensure, field, type Db, type Actor } from './core';
 import type { Catalog } from './catalog';
 import { type Operations, operationVisible, type Doc } from './operations-store';
 import { Business, meta } from './trade-store';
-import { purposes, quoteTime, validateQuote } from './fx-rates';
+import { purposes, quoteTime, validateQuote, lockAmount } from './fx-rates';
 import { registeredTrials, trialEnabled } from './trial-registry';
 
 function quote(d: Doc) {
@@ -69,6 +69,67 @@ export async function fxProofs(db: Db, c: Catalog, a: Actor, docs: Doc[]) {
   return new Set(rows.map((r) => r.id));
 }
 
+// Internal replay for a previously locked foreign amount. Recheck current read access, then
+// validate the original approved snapshot rather than resolving the latest rate for that date.
+export async function replayForeignAmount(x: Operations, locked: ReturnType<typeof lockAmount>) {
+  ensure((await registeredTrials(x.db)).includes('33'), '报价未登记', 403);
+  const company = x.c.index.get(locked.company);
+  ensure(
+    company?.kind === 'company' &&
+      company.data.currency === locked.currency &&
+      company.data.digits === String(locked.digits),
+    '原本币或精度不符',
+  );
+  const original = x.get(locked.id, 't.fxQuote', ['ACTIVE', 'SUPERSEDED']);
+  ensure(
+    original.company === locked.company &&
+      original.anchor === x.b.warehouse &&
+      operationVisible(x.c, x.a, original, x.docs),
+    '无历史报价权限',
+    403,
+  );
+  ensure(
+    Number.isSafeInteger(locked.version) && locked.version > 0 && locked.version <= original.version,
+    '引用版本无效',
+  );
+  const [step]: { snapshot: Doc }[] = await x.db.query(
+    'SELECT snapshot FROM r1_steps WHERE doc=$1 AND version=$2',
+    [original.id, locked.version],
+  );
+  const d = step?.snapshot;
+  ensure(
+    d &&
+      d.kind === 't.fxQuote' &&
+      d.stage === 'ACTIVE' &&
+      d.id === original.id &&
+      d.version === locked.version &&
+      d.anchor === original.anchor &&
+      d.company === original.company &&
+      meta(d).unitId === meta(original).unitId &&
+      d.data.reviewer &&
+      d.data.reviewer !== d.author &&
+      String(locked.fromDigits) === meta(d).precision &&
+      operationVisible(x.c, x.a, d, x.docs),
+    '原核准版不符',
+  );
+  const amount = lockAmount(
+    [quote(d)],
+    {
+      company: locked.company,
+      fromCurrency: locked.fromCurrency,
+      currency: locked.currency,
+      use: locked.use,
+    },
+    locked.at,
+    locked.raw,
+    locked.fromDigits,
+    locked.digits,
+    locked,
+  );
+  ensure(amount.local === locked.local, '原锁定本币金额不符');
+  return amount;
+}
+
 export async function fxBoard(x: Operations) {
   ensure((await registeredTrials(x.db)).includes('33'), '报价未登记', 403);
   const t = new Business(x, x.item(x.b.warehouse, 'warehouse'));
@@ -88,6 +149,10 @@ export async function fxBoard(x: Operations) {
       ...quote(d),
       kind: d.kind,
       code: d.code,
+      unitId: v.unitId,
+      replaces: d.data.ref ? visible.find((row) => row.id === d.data.ref)?.code : undefined,
+      replacedBy: d.data.receipt ? visible.find((row) => row.id === d.data.receipt)?.code : undefined,
+      originalVersion: d.data.referenceVersion,
       stage: d.stage,
       own: d.author === x.a.id,
       provider: v.provider,
@@ -104,7 +169,9 @@ export async function fxBoard(x: Operations) {
             : x.now.toISOString() < v.until
               ? '有效'
               : '已失效'
-          : '',
+          : d.stage === 'SUPERSEDED'
+            ? '已替代'
+            : '',
     };
   });
   return { enabled, rows, purposes, currency: t.currency };
@@ -116,16 +183,19 @@ export async function fx(x: Operations) {
   const t = new Business(x, x.item(b.warehouse, 'warehouse'));
   const proof = field(b.proof, '办理依据');
   // Quotations are reference records. They carry no posting day, movement or journal entry.
-  if (b.task === 'quote') {
+  if (b.task === 'quote' || b.task === 'replaceQuote') {
     t.right('fx');
-    const unit = t.item(b.unitId, 'fxUnit', 'fx');
-    const originalFrom = field(b.from, '生效时刻'),
-      originalUntil = field(b.until, '失效时刻');
+    const old = b.task === 'replaceQuote' ? x.current('t.fxQuote', 'ACTIVE') : undefined;
+    if (old) ensure(old.anchor === t.w.id && operationVisible(x.c, a, old, x.docs), '无原报价权限', 403);
+    const prior = old && meta(old);
+    const unit = t.item(prior ? prior.unitId : b.unitId, 'fxUnit', 'fx');
+    const originalFrom = field(prior ? prior.originalFrom : b.from, '生效时刻'),
+      originalUntil = field(prior ? prior.originalUntil : b.until, '失效时刻');
     x.right(unit, 'attachment');
-    const timezone = field(b.timezone, '来源时区', 64);
+    const timezone = field(prior ? prior.timezone : b.timezone, '来源时区', 64);
     const from = sourceTime(originalFrom, timezone),
       until = sourceTime(originalUntil, timezone);
-    const use = field(b.use, '用途'),
+    const use = field(prior ? prior.use : b.use, '用途'),
       rate = field(b.rate, '汇率');
     const ccy = unit.data.currency,
       currency = t.currency;
@@ -144,9 +214,25 @@ export async function fx(x: Operations) {
       },
       [],
     );
+    const file = await x.file(t.w);
+    if (old && prior) {
+      ensure(
+        prior.ccy === ccy &&
+          prior.currency === currency &&
+          prior.precision === unit.data.digits &&
+          prior.unitVersion === String(unit.version) &&
+          prior.companyZone === t.company.data.timezone,
+        '原报价币种、精度或版本已变',
+      );
+      ensure(
+        old.data.file !== file && (await fxProofs(x.db, x.c, a, [old])).has(old.id),
+        '请核对原凭据并另附替代依据',
+      );
+    }
     return x.create('t.fxQuote', 'PENDING', t.w, {
       proof,
-      file: await x.file(t.w),
+      file,
+      ...(old ? { ref: old.id, referenceVersion: old.version } : {}),
       trade: {
         module: '33',
         unitId: unit.id,
@@ -192,13 +278,45 @@ export async function fx(x: Operations) {
   x.right(t.w, 'attachment');
   x.right(unit, 'attachment', creator);
   ensure((await fxProofs(x.db, x.c, a, [d])).has(d.id), '报价凭据与当前作业对象不符');
+  // The replacement is bound to one exact approved edition. Its interval and scope cannot be edited.
+  const old = d.data.ref ? x.get(d.data.ref, 't.fxQuote', ['ACTIVE'], d.data.referenceVersion) : undefined;
+  if (old) {
+    const prior = meta(old);
+    ensure(
+      old.version === d.data.referenceVersion &&
+        old.anchor === d.anchor &&
+        old.company === d.company &&
+        operationVisible(x.c, a, old, x.docs) &&
+        operationVisible(x.c, creator, old, x.docs) &&
+        old.data.file !== d.data.file &&
+        (await fxProofs(x.db, x.c, a, [old])).has(old.id) &&
+        [
+          'unitId',
+          'unitVersion',
+          'companyZone',
+          'ccy',
+          'currency',
+          'precision',
+          'use',
+          'from',
+          'until',
+          'timezone',
+          'originalFrom',
+          'originalUntil',
+        ].every((k) => prior[k] === v[k]),
+      '待替代报价已变化或无权访问',
+      403,
+    );
+  }
   // The transaction lock covers every warehouse of this company, including unseen conflicting quotes.
   validateQuote(
     quote(d),
     t
       .by('fxQuote')
-      .filter((q) => q.stage === 'ACTIVE')
+      .filter((q) => q.stage === 'ACTIVE' && q.id !== old?.id)
       .map(quote),
   );
+  // Keep the original rate, approval and versioned snapshot for previously locked amounts.
+  if (old) await x.change(old, 'SUPERSEDED', { receipt: d.id });
   return x.change(d, 'ACTIVE', { reviewer: a.id, signProof: proof });
 }

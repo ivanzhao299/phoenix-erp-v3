@@ -13,6 +13,10 @@ type Price = Source & {
   provider: string;
   timezone: string;
   effective: string;
+  unitId: string;
+  replaces?: string;
+  replacedBy?: string;
+  originalVersion?: number;
   reason?: string;
   file?: string;
   precision: string;
@@ -137,6 +141,45 @@ export function QuoteDesk(props: TrialProps) {
                 <p>
                   UTC {d.from} 至 {d.until}
                 </p>
+                {d.replaces && (
+                  <p>
+                    替代原报价 {d.replaces} 第 {d.originalVersion} 版
+                  </p>
+                )}
+                {d.replacedBy && <p>后续报价 {d.replacedBy}，原汇率和核准版本已留存。</p>}
+                {enabled &&
+                  d.stage === 'ACTIVE' &&
+                  d.file &&
+                  w.rights.includes('fx') &&
+                  units.some((u) => u.id === d.unitId) && (
+                    <button
+                      onClick={() =>
+                        edit({
+                          task: 'replaceQuote',
+                          doc: d,
+                          label: '申请替代',
+                          fileScope: w.id,
+                          form: (
+                            <>
+                              <p>
+                                沿用原币种、用途、时段及来源时区。独立复核通过后才切换报价，不重算历史单据。
+                              </p>
+                              <label>
+                                替代汇率
+                                <input name="rate" inputMode="decimal" required />
+                              </label>
+                              <label>
+                                替代报价来源
+                                <input name="provider" required />
+                              </label>
+                            </>
+                          ),
+                        })
+                      }
+                    >
+                      申请替代
+                    </button>
+                  )}
                 {d.reason && <p>退回原因 {d.reason}</p>}
                 {d.file && <button onClick={() => void proof(d)}>查看报价凭据</button>}
                 {enabled && !d.own && d.stage === 'PENDING' && w.rights.includes('fxReview') && (
