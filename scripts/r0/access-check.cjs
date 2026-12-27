@@ -15,7 +15,7 @@ const docker = (...a) =>
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, POSTGRES_PASSWORD: admin },
   }).trim();
-async function withDatabase(run, operations=false,trading=false, expansion=false, preview=false, international=false) {
+async function withDatabase(run, operations=false,trading=false, expansion=false, preview=false, international=false, books=false) {
   const database = expansion || preview ? 'phoenix_r0_preview' : 'phoenix_r0_business';
   const id = docker(
     'run',
@@ -41,6 +41,7 @@ async function withDatabase(run, operations=false,trading=false, expansion=false
         await new Promise((r) => setTimeout(r, 250));
       }
     }
+    const readers = books ? new Map(['book_one', 'book_two', 'book_three', 'book_member'].map((id) => [id, password()])) : new Map();
     const ds = await new DataSource({
       type: 'postgres',
       host: '127.0.0.1',
@@ -52,6 +53,13 @@ async function withDatabase(run, operations=false,trading=false, expansion=false
     try {
       await ds.query(`CREATE ROLE installer LOGIN PASSWORD '${owner}'`);
       await ds.query(`CREATE ROLE r0_runtime LOGIN PASSWORD '${app}'`);
+      for (const [login, key] of readers) {
+        await ds.query(`CREATE ROLE ${login} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${key}'`);
+      }
+      if (books) {
+        await ds.query('CREATE ROLE book_group NOLOGIN');
+        await ds.query('GRANT book_group TO book_member');
+      }
       await ds.query(`CREATE DATABASE ${database} TEMPLATE template0 OWNER installer`);
     } finally {
       await ds.destroy();
@@ -89,7 +97,13 @@ async function withDatabase(run, operations=false,trading=false, expansion=false
           'pg_dump -U postgres -Fc phoenix_r0_preview > /tmp/preview.dump && pg_restore -U postgres -e -d phoenix_r0_restore /tmp/preview.dump');
         return { ...args, R0_DATABASE: 'phoenix_r0_restore' };
       };
-      await run({ args, runtime, appDb, restoreCopy });
+      const reader = async (username) => {
+        assert(readers.has(username));
+        return new DataSource({
+          type: 'postgres', host: '127.0.0.1', port, database, username, password: readers.get(username),
+        }).initialize();
+      };
+      await run({ args, runtime, appDb, restoreCopy, ...(books ? { reader } : {}) });
     } finally {
       await appDb.destroy();
     }
