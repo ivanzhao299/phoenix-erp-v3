@@ -45,7 +45,9 @@ async function examine(ctx) {
     assert.equal(await install(args, true, true), 'UNCHANGED');
     assert.equal((await appDb.query('SELECT name FROM r0_migrations')).length, 4);
     await assert.rejects(configureTrial(args, 'all', true), /尚未安装/);
-    await assert.rejects(configureTrial(args, '33', true), /未知扩围/);
+    await assert.rejects(configureTrial(args, '99', true), /未知扩围/);
+    for (const module of ['33', '34'])
+      await assert.rejects(configureTrial(args, module, true), /尚未安装/);
     await assert.rejects(configureTrial(runtime, 'all', false), /隔离/);
     await assert.rejects(appDb.query('UPDATE r3_trial SET enabled=true'), { code: '42501' });
     await assert.rejects(appDb.query('SELECT * FROM r3_channel'), { code: '42501' });
