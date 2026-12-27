@@ -217,11 +217,48 @@ exports.checkMappings = async ({ owner, first, appDb, scope, fresh, a, sample })
     approvedAt: mapped.approvedAt,
   };
   ledger.receipt = { id: 'mapping-ledger', basis: ledgerBasis(ledger) };
+  const firstView = await reader.reconcile(column, ledger);
+  assert.equal(firstView.historical, false);
+  assert.equal(firstView.digest, latest.snapshot.digest);
+  assert.equal(firstView.rows[0].diffBC, '0');
+  assert.equal(firstView.rows[0].customer, mapped.customer);
+  assert.equal(firstView.rows.length, 1);
+  assert.equal(firstView.snapshot, undefined);
+  // The two ERP customers share their display name. Only the mapped ID may
+  // inherit the source balance; the other remains a separate unmatched row.
+  const unmapped = mapped.customer === customer ? other : customer;
+  const sameName = await reader.reconcile({
+    ...column, balances: [...column.balances,{customer:unmapped,minor:'123'}],
+  },ledger);
+  assert.equal(sameName.rows.length,2);
+  assert.deepEqual(sameName.rows.find(r => r.customer === mapped.customer),firstView.rows[0]);
+  const separate = sameName.rows.find(r => r.customer === unmapped);
+  assert.deepEqual([separate.A,separate.B,separate.C,separate.diffAB,separate.diffBC],
+    ['123',null,null,null,null]);
+  await assert.rejects(maker.reconcile(column, ledger), /账套/);
+  await assert.rejects(reader.reconcile(column, ledger, {cursor:'1',basis:firstView.basis}), /完整的来源/);
+  await assert.rejects(reader.reconcile({...column,balances:[{customer:id(),minor:'7'}]},ledger), /客户范围/);
   const prior = compareBooks(access, column, ledger, latest, rows).rows[0];
   assert.deepEqual([prior.diffAB, prior.diffBC], ['200', '0']);
   assert.ok((await a.finish(await a.acquire(30), sample('8', '120'))).published);
   const corrected = compareBooks(access, column, ledger, await a.latest(), await reader.projection()).rows[0];
   assert.deepEqual([corrected.diffAB, corrected.diffBC], ['200', '-200']);
+  const readNow = await reader.reconcile(column, ledger);
+  assert.deepEqual([readNow.rows[0].diffAB, readNow.rows[0].diffBC], ['200','-200']);
+  assert.deepEqual(await reader.reconcile(column, ledger, firstView), {...firstView,historical:true});
+  await assert.rejects(reader.reconcile({...column,revision:'2'},ledger,firstView), /历史核对依据/);
+  await assert.rejects(reader.reconcile({...column,balances:[{customer:mapped.customer,minor:'12001'}]},
+    ledger,firstView), /历史核对依据/);
+  await assert.rejects(reader.reconcile(column,undefined,firstView), /历史核对依据/);
+  const pendingRun = await a.acquire(30);
+  const waitingView = await reader.reconcile(column, ledger);
+  assert.equal(waitingView.stale, true);
+  assert.equal(waitingView.rows[0].diffBC, null);
+  await a.finish(pendingRun);
+  assert.equal((await reader.reconcile(column, ledger)).stale, true);
+  assert.ok((await a.finish(await a.acquire(30), sample('8','120'))).published);
+  assert.deepEqual(await reader.reconcile(column, ledger, waitingView), {...waitingView,historical:true});
+  assert.equal((await reader.reconcile(column, ledger)).stale, false);
   const future = { ...scope, period: '2097-01', cutoff: '2097-01-31' };
   const worker = require('../../apps/api/dist/r0/book-capture').captureWorker(first, future);
   const futureBatch = sample('1');
@@ -364,6 +401,10 @@ exports.checkMappings = async ({ owner, first, appDb, scope, fresh, a, sample })
   }), 3);
   const changed = await reader.edition();
   assert.equal(changed.rows[0].status, 'PENDING');
+  const heldView = await reader.reconcile(column, ledger);
+  assert.equal(heldView.pending, 1);
+  assert.deepEqual([heldView.rows[0].diffAB, heldView.rows[0].diffBC], [null, null]);
+  assert.deepEqual(await reader.reconcile(column, ledger, firstView), {...firstView,historical:true});
   const blocked = compareBooks(access, column, ledger, latest, changed.rows);
   assert.equal(blocked.pending, 1);
   assert.deepEqual([blocked.rows[0].diffAB, blocked.rows[0].diffBC], [null, null]);
@@ -376,6 +417,8 @@ exports.checkMappings = async ({ owner, first, appDb, scope, fresh, a, sample })
   console.log('R34_IDENTITY=PASS contact=preserved registration=pending differences=hidden revert=held history=preserved');
   await set(reader.grant, 'FROZEN');
   await assert.rejects(reader.projection(), /账套|权限/);
+  await assert.rejects(reader.reconcile(column, ledger, firstView), /账套|权限/);
+  console.log('R34_RECONCILE=PASS corrections=pinned reading=held failed=held restored=fresh revoked=denied');
   await assert.rejects(reader.edition(frozen.cursor), /账套|权限/);
   for (const sql of [
     'UPDATE r34.proposal SET stable=stable',
