@@ -173,6 +173,9 @@ export async function request<T = Record<string, string>>(action: string, body: 
 export const when = (date?: string) =>
   date ? new Date(date).toLocaleString('zh-CN', { hour12: false }) : '—';
 export const title: Fields = {
+  fxUnit: '外币及精度',
+  fx: '汇率报价',
+  fxReview: '汇率独立核准',
   shop: '门店与终端',
   shelf: '门店价目',
   sensor: '环境监测通道',
@@ -201,6 +204,7 @@ export const title: Fields = {
   consume: '耗用签收',
   packaging: '包装',
   treasury: '核销与冲减复核',
+  quotes: '外币直接报价',
   retail: '门店收银',
   expenses: '费用与报销',
   environment: '环境监测',

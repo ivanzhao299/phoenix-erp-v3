@@ -176,7 +176,7 @@ export async function tradeBoard(x: Operations) {
     .filter(
       (d) =>
         d.anchor === w.id &&
-        d.kind.startsWith('t.') &&
+        d.kind.startsWith('t.') && d.kind !== 't.fxQuote' &&
         !(
           ['t.request', 't.order', 't.arrival', 't.custodyBack', 't.receipt', 't.purchaseBack'].includes(
             d.kind,

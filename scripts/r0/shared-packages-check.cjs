@@ -35,8 +35,14 @@ async function run(ctx, f) {
   await require('./expense-check.cjs').run(ctx, { ...f, mixed: true });
   await require('./retail-check.cjs').run(ctx, f);
   await require('./monitor-check.cjs').run(ctx, f);
-  for (const n of ['31', '32', '36']) await configureTrial(args, n, true);
-  const all = ['31', '32', '36'];
+  const fx = process.argv.includes('--fx');
+  if (fx) {
+    const { install } = require('../../apps/api/dist/r0/install');
+    assert.equal(await install(args, false, false, false, true), 'UPGRADED');
+    await require('./fx-check.cjs').check(ctx, f);
+  }
+  const all = fx ? ['31', '32', '33', '36'] : ['31', '32', '36'];
+  for (const n of all) await configureTrial(args, n, true);
   assert.deepEqual(await trialModules(appDb.manager), all);
   const [totals] = await appDb.query(
     `SELECT
@@ -80,7 +86,7 @@ async function run(ctx, f) {
     const [fence] = await isolated.query(`SELECT count(*)::int AS total, bool_or(enabled) AS enabled,
       has_database_privilege('r0_runtime',current_database(),'CONNECT') AS access,
       has_table_privilege('r0_runtime','r3_readings','INSERT') AS ingest FROM r3_trial`);
-    assert.deepEqual(fence, { total: 3, enabled: false, access: false, ingest: false });
+    assert.deepEqual(fence, { total: all.length, enabled: false, access: false, ingest: false });
     assert.deepEqual(await snapshot(isolated), original);
   } finally {
     await isolated.destroy();
@@ -94,7 +100,7 @@ async function run(ctx, f) {
       original.r2_journal.length +
       ' readings=' +
       original.r3_readings.length +
-      ' fenced=3 source=unchanged',
+      ' fenced=' + all.length + ' source=unchanged',
   );
 }
 withDatabase(

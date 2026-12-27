@@ -87,6 +87,7 @@ export const definitions: Record<string, Definition> = {
     unitPrice: '含税每枚单价number',
     channel: '渠道',
   }),
+  fxUnit: def('外币及精度', { currency: '外币#SYS_CURRENCY', digits: '原币小数位number' }),
   shop: def('门店与终端', {
     warehouse: '门店仓@warehouse',
     location: '店内成品位@location',
@@ -236,6 +237,8 @@ export const actions = [
   'cost',
   'consume',
   'pos',
+  'fx',
+  'fxReview',
   'shopLead',
   'expense',
   'claim',
@@ -807,6 +810,17 @@ export class Catalog {
           [d.pieces, d.packs].every((v) => /^[1-9]\d{0,5}$/.test(v)),
           '包装换算须为正整数',
         );
+        break;
+      case 'fxUnit':
+        ensure(
+          ['0', '2', '3'].includes(d.digits) && d.currency !== this.index.get(r.company)?.data.currency,
+          '须选外币及 0、2 或 3 位精度',
+        );
+        ensure(
+          !old || (old.data.currency === d.currency && old.data.digits === d.digits),
+          '币种及精度须另立新版本',
+        );
+        key = d.currency;
         break;
       case 'shop': {
         const zone = this.index.get(this.index.get(d.location)!.data.zone)!;
