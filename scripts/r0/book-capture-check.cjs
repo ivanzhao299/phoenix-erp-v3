@@ -8,7 +8,7 @@ const {
   BookAccess1798142400000,
 } = require('../../apps/api/dist/database/migrations/r0/1798142400000-BookAccess');
 const { captureWorker } = require('../../apps/api/dist/r0/book-capture');
-const { compareBooks } = require('../../apps/api/dist/r0/books-comparison');
+const { compareBooks, collectSnapshot, ledgerBasis } = require('../../apps/api/dist/r0/books-comparison');
 const scope = {
   company: 'A',
   book: 'book-1',
@@ -213,13 +213,17 @@ async function inspect({ args, appDb, reader }) {
     })).published, true);
     assert.equal((await historic.latest()).snapshot.total, '-10');
     assert.equal((await a.latest()).snapshot.digest, fresh.snapshot.digest);
-    const access = { company: 'A', book: scope.book, complete: true, customers: new Set(['local']) };
+    const access = { company: 'A', book: scope.book, complete: true, asOf:300, customers: new Set(['local']) };
     const column = (minor) => ({ scope, revision: '1', balances: [{ customer: 'local', minor }] });
     const mapping = [
-      { company: 'A', book: scope.book, stable: 'source-id', customer: 'local', revision: '1' },
+      { company: 'A', book: scope.book, stable: 'source-id', customer: 'local', revision: '1',
+        since:'2025-01-01',status:'APPROVED',approvedAt:100,maker:'mapper',reviewer:'checker',proof:'mapping-proof' },
     ];
+    const ledger = { revision:'approval-1',approvedAt:200,status:'APPROVED',collector:'reader',reviewer:'finance',
+      source: collectSnapshot(scope,sample('2','110')), mappings:mapping };
+    ledger.receipt = {id:'reviewed-1',basis:ledgerBasis(ledger)};
     const compare = (latest, rights = access) =>
-      compareBooks(rights, column('12000'), column('11000'), latest, mapping);
+      compareBooks(rights, column('12000'), ledger, latest, mapping);
     assert.equal(compare(snapshot).rows[0].diffBC, '-500');
     assert.equal(compare(fresh).rows[0].diffBC, '-800');
     assert.throws(() => compare(fresh, { ...access, complete: false }), /完整核对/);
