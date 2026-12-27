@@ -42,7 +42,7 @@ export type Snapshot = Readonly<{
   rows: readonly Line[];
   total: string;
 }>;
-type Mapping = {
+export type Mapping = {
   company: string;
   book: string;
   stable: string;
@@ -239,7 +239,7 @@ export function ledgerBasis(edition: LedgerBasis) {
     edition.reviewer, edition.approvedAt]);
 }
 
-function mappingDate(date: string) {
+export function mappingDate(date: string) {
   ensure(
     typeof date === 'string' && /^20\d\d-\d\d-\d\d$/.test(date) &&
       Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date,
