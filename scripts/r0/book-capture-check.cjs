@@ -9,6 +9,8 @@ const {
 } = require('../../apps/api/dist/database/migrations/r0/1798142400000-BookAccess');
 const { captureWorker } = require('../../apps/api/dist/r0/book-capture');
 const { compareBooks, collectSnapshot, ledgerBasis } = require('../../apps/api/dist/r0/books-comparison');
+const { bookPoll } = require('../../apps/api/dist/r0/book-poll');
+const { BookPageLease1798146000000 } = require('../../apps/api/dist/database/migrations/r0/1798146000000-BookPageLease');
 const scope = {
   company: 'A',
   book: 'book-1',
@@ -35,6 +37,104 @@ function sample(version, total = '115') {
     ],
   };
 }
+async function checkPages({ owner, first, same, other, appDb, pageFence, bind, denied }) {
+  // Use another period to preserve the existing capture and comparison controls.
+  const feb = { ...scope, period:'2026-02', cutoff:'2026-02-28' };
+  const latest = () => captureWorker(first, feb).latest();
+  const attempts = [];
+  function response(req, value = '45') {
+    attempts.push(req.page);
+    assert.deepEqual(req.scope, feb);
+    assert.equal(req.cursor, req.page === 1 ? '' : 'cursor:ab+/=');
+    return {
+      count:2, total:value === '45' ? '115' : '118',
+      data:{ ...feb, page:req.page, pages:2, version:value === '45' ? '1' : '2',
+        cursor:req.cursor, next:req.page === 1 ? 'cursor:ab+/=' : '',
+        rows:[{id:'line-'+req.page,customer:'source-id',label:'合成客户',amount:req.page===1?'70':value}] },
+    };
+  }
+  const run = (read, wait = 3000) => bookPoll(first, feb, read)(20, wait);
+  await assert.rejects(run(response, 0), /超时/);
+  await assert.rejects(bookPoll(other, feb, response)(20, 3000), denied);
+  assert.equal(attempts.length,0);
+  const lease = await captureWorker(first, feb).acquire(20);
+  await assert.rejects(first.query('SELECT r34.page_budget($1,$2)', [feb,lease]), denied);
+  await owner.query('GRANT EXECUTE ON FUNCTION r34.page_budget(jsonb,uuid) TO book_one,book_two,book_three');
+  await assert.rejects(pageFence('down'), /仍在采集/);
+  for (const [client, queryScope] of [[same,feb],[first,scope],[other,feb],[owner,feb],[appDb,feb]])
+    await assert.rejects(client.query('SELECT r34.page_budget($1,$2)', [queryScope,lease]));
+  await captureWorker(first, feb).finish(lease);
+  await assert.rejects(first.query('SELECT r34.page_budget($1,$2)', [feb,lease]), /分页租约/);
+  assert.equal(await latest(),undefined);
+  const ok = await run(response);
+  assert.deepEqual(ok,{published:true,duplicate:false});
+  assert.deepEqual(attempts,[1,2]);
+  const full = await latest();
+  assert.equal(full.snapshot.total,'11500');
+  assert.equal(full.stale,false);
+  assert.equal((await run(req => {
+    if (req.page === 2) throw new Error('do-not-forward-adapter-diagnostics');
+    return response(req);
+  })).published,false);
+  assert.equal((await latest()).stale,true);
+  assert.equal((await latest()).snapshot.digest,full.snapshot.digest);
+  let cancelled = false;
+  const timed = await run(req => new Promise(resolve => {
+    req.signal.addEventListener('abort', () => { cancelled = true; resolve(response(req)); });
+  }),50);
+  assert.equal(cancelled,true);
+  assert.deepEqual(timed,{published:false,duplicate:false});
+  for (const [page, change] of [
+    [1,p=>p.data.next=''],[1,p=>p.data.next='https://invalid.invalid/'],
+    [1,p=>p.data.pages=101],[1,p=>p.data.currency='EUR'],[2,p=>p.data.version='2'],
+    [2,p=>p.total='118'],[2,p=>p.count=1],[2,p=>p.data.rows[0].id='line-1'],
+    [2,p=>p.data.rows[0].amount='45.005'],[2,p=>p.data.rows[0].amount='44'],
+    [2,p=>p.data.next='cursor-2'],[2,p=>p.data.cursor='different'],
+  ]) {
+    attempts.length=0;
+    const failed=await run(req => {
+      const p=response(req);
+      if (req.page===page) change(p);
+      return p;
+    });
+    assert.equal(failed.published,false);
+    assert.equal(attempts.length,page);
+    assert.equal((await latest()).snapshot.digest,full.snapshot.digest);
+  }
+  for (let i=0;i<2;i++) assert.equal((await run(response)).duplicate,true);
+  assert.equal((await latest()).stale,false);
+  assert.equal((await run(req=>response(req,'48'))).published,true);
+  assert.equal((await latest()).snapshot.total,'11800');
+  const [{count: contents}] = await owner.query(
+    "SELECT count(DISTINCT content)::int FROM r34.capture WHERE period='2026-02'");
+  assert.equal(contents,2);
+  const old = await latest();
+  let expiredReads = 0;
+  await assert.rejects(bookPoll(first, feb, async req => {
+    expiredReads++;
+    await owner.query('SELECT pg_sleep(1.10)');
+    return response(req,'48');
+  })(1,3000), /失效/);
+  assert.equal(expiredReads,1);
+  assert.equal((await latest()).stale,true);
+  assert.equal((await latest()).snapshot.digest,old.snapshot.digest);
+  assert.equal((await run(req=>response(req,'48'))).duplicate,true);
+  let reads = 0;
+  await assert.rejects(bookPoll(same, feb, async req => {
+    reads++;
+    await owner.query("DELETE FROM r34.reader WHERE login='book_three'");
+    await bind('book_three','A');
+    return response(req,'48');
+  })(1,500), /失效/);
+  assert.equal(reads,1);
+  await owner.query('SELECT pg_sleep(1.05)');
+  assert.equal((await latest()).stale,true);
+  assert.equal((await latest()).snapshot.digest,old.snapshot.digest);
+  assert.equal((await run(req=>response(req,'48'))).duplicate,true);
+  await pageFence('down');
+  assert.equal((await latest()).snapshot.total,'11800');
+  console.log('R34_PAGES=PASS 70+45=115 disconnect=stale abort=1 invalid=12 replay=2 correction=118 expired-after=1 revoked-after=1 down=preserved');
+}
 async function inspect({ args, appDb, reader }) {
   const owner = await connection(args, true).initialize();
   const clients = [];
@@ -54,6 +154,9 @@ async function inspect({ args, appDb, reader }) {
     await apply('down');
     await apply('up');
     await configure('up');
+    const fence = new BookPageLease1798146000000();
+    const pageFence = method => owner.transaction(tx => fence[method](tx.queryRunner));
+    await pageFence('up');
     const bind = (name, company) =>
       owner.query(
         "INSERT INTO r34.reader(principal,login,company,book) SELECT oid,rolname,$2,'book-1' FROM pg_roles WHERE rolname=$1",
@@ -242,6 +345,7 @@ async function inspect({ args, appDb, reader }) {
     await assert.rejects(captureWorker(other, scope).latest(), denied);
     assert.equal(await cross.latest(), undefined);
     assert.equal((await b.latest()).snapshot.digest, fresh.snapshot.digest);
+    await checkPages({ owner, first, same, other, appDb, pageFence, bind, denied });
     assert.equal((await appDb.query("SELECT * FROM r3_trial WHERE module='34'")).length, 0);
     assert.equal((await appDb.query('SELECT 1 FROM r2_journal')).length, 0);
     console.log(
