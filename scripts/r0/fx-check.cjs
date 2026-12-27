@@ -11,6 +11,12 @@ const {
   settle,
 } = require('../../apps/api/dist/r0/fx-rates');
 function verify() {
+  const { previewBoundary } = require('../../apps/api/dist/r0/fx-preview');
+  assert.equal(previewBoundary('America/New_York','2026-03').markAt,'2026-04-01T03:59:59.999Z');
+  assert.equal(previewBoundary('America/New_York','2026-11').reverseAt,'2026-12-01T05:00:00.000Z');
+  assert.equal(previewBoundary('Asia/Vientiane','2026-12').nextPeriod,'2027-01');
+  assert.equal(previewBoundary('UTC','2024-02').markAt,'2024-02-29T23:59:59.999Z');
+  assert.throws(()=>previewBoundary('UTC','2026-13'),/年月/);
   const from = '2026-01-01T00:00:00Z',
     until = '2026-02-01T00:00:00Z';
   const d = { company: 'A', fromCurrency: 'USD', currency: 'CNY', use: '交易' };
@@ -97,12 +103,24 @@ async function check(ctx, f) {
     const prices = await prepare(unitId);
     const data = {warehouse,unitId,preview:'settlement',prices,principal:'100',firstAmount:'60',
       initialAt:'2026-04-01T00:00:00Z', firstAt:'2026-04-10T00:00:00Z',
-      markAt:'2026-04-30T23:59:59Z',lastAt:'2026-05-01T00:00:00Z'};
+      period:'2026-04', markAt:'2026-04-30T16:59:59.999Z',lastAt:'2026-05-01T00:00:00Z'};
     const preview = (patch={}, user=lead) => call(user,'fxBoard',{...data,...patch});
     const counts = () => appDb.query('SELECT (SELECT count(*) FROM r1_documents) AS docs,(SELECT count(*) FROM r2_journal) AS entries');
     const secondary=await seed('warehouse',{station:f.station,purpose:'成品'});
     const before = await counts();
+    await assert.rejects(preview({period:'2026-04',markAt:'2026-04-11T00:00:00Z',
+      lastAt:'2026-04-12T00:00:00Z',prices:[...prices.slice(0,3),prices[1]]}),/期末/);
+    const boundary = await call(lead,'fxBoard',{warehouse,preview:'boundary',period:data.period});
+    assert.equal(boundary.markAt,data.markAt);
+    assert.equal(boundary.reverseAt,'2026-04-30T17:00:00.000Z');
+    await assert.rejects(preview({lastAt:data.markAt}), /次期/);
+    await assert.rejects(preview({period:'2026-03'}), /期末/);
+    await assert.rejects(preview({initialAt:'2026-03-31T16:59:59Z'}),/所选期间/);
+    await assert.rejects(preview({firstAt:data.markAt}),/依次/);
+    await assert.rejects(call(outsider,'fxBoard',{warehouse,preview:'boundary',period:data.period}), /权限/);
     const {preview:r}=await preview();
+    assert.deepEqual(r.boundary,boundary);
+    assert.equal(r.stages[2].at,data.markAt);
     assert.deepEqual((await preview({warehouse:secondary})).preview,r);
     const desk=await call(lead,'fxBoard',{warehouse:secondary});
     assert.equal(desk.rows.length,0);
@@ -115,8 +133,8 @@ async function check(ctx, f) {
       await assert.rejects(preview({prices:[{...prices[0],...change},...prices.slice(1)]}),/版本/);
     await assert.rejects(preview({firstAmount:'100'}),/首次收付/);
     await assert.rejects(preview({firstAmount:'0.001'}),/精度/);
-    await assert.rejects(preview({markAt:data.firstAt}),/依次/);
-    await assert.rejects(preview({lastAt:'2026-06-01T00:00:00Z'}),/直接报价/);
+    await assert.rejects(preview({markAt:data.firstAt}),/期末/);
+    await assert.rejects(preview({lastAt:'2026-06-01T00:00:00Z'}),/次期/);
     await assert.rejects(preview({},outsider),/权限/);
     assert.deepEqual(await counts(),before);
     if (process.argv.includes('--preview') || process.argv.includes('--browser')) {
@@ -186,11 +204,18 @@ async function check(ctx, f) {
         await button('刷新业务').click();
         await page.getByText('分次收付与汇差试算',{exact:true}).click();
         await page.getByLabel('试算原币').selectOption(unitId);
-        for(const name of ['principal','firstAmount','initialAt','firstAt','markAt','lastAt'])
+        await page.getByLabel('公司重估期间').fill(preview.period);
+        for(const name of ['principal','firstAmount','initialAt','firstAt','lastAt'])
           await page.locator('input[name='+name+']').fill(preview[name].replace(/:00Z$/,'').replace(/Z$/,''));
         await button('按核准报价试算').click();
         await page.getByText('累计收付折合 718.00 CNY').waitFor();
         await page.getByText(/应付累计已实现损益 -18.00/).waitFor();
+        await page.getByText(/期末（Asia\/Vientiane）2026-04-30T16:59:59.999Z/).waitFor();
+        await page.getByText(/2026-05 转回时刻 2026-04-30T17:00:00.000Z/).waitFor();
+        await page.getByLabel('尾款时刻（UTC）').fill('2026-04-30T16:00');
+        await button('按核准报价试算').click();
+        await page.getByRole('alert').filter({hasText:/次期/}).waitFor();
+        await page.getByLabel('尾款时刻（UTC）').fill('2026-05-01T00:00');
         await page.getByLabel('试算原币').selectOption({ label: 'LAK' });
         await page.getByText('累计收付折合 718.00 CNY').waitFor({ state: 'detached' });
         await page.getByLabel('首次收付原额').fill('60.1');
