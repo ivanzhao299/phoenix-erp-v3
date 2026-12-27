@@ -1,3 +1,4 @@
+import { trialEnabled } from '../../r0/trial-registry';
 import { acceptedTransferCost, readTransferCost, transferCostAmount } from './transfer-cost';
 import { createHash, randomUUID } from 'node:crypto';
 import { quantityTicks } from './stock-quantity';
@@ -102,6 +103,85 @@ export class WmsService {
               OR ($7%2=0 AND $8>0 AND $4='FROZEN' AND EXISTS(SELECT FROM inv_ledger
                 WHERE lot=l.id AND doc=d.id AND version=d.version AND leg=$7-1 AND location=p.id
                 AND status IN ('AVAILABLE','RESERVED') AND qty=-$8 AND intent=$11))))
+          OR (d.kind IN ('t.restockOut','t.restockIn') AND d.data->'trade'->>'module'='31'
+            AND d.author=$9 AND $7=1 AND jsonb_array_length(d.data->'moves')=1
+            AND d.data->>'lot'=l.id::text AND d.data->>'location'=p.id::text AND d.data->>'sku'=l.sku::text
+            AND abs($8)=(d.data->>'qty')::int AND z.data->>'purpose'='成品'
+            AND l.origin->>'unit'='枚' AND l.origin->>'parent' IS NOT NULL AND l.origin->>'wip'='false'
+            AND l.origin->>'ratio'=d.data->'trade'->>'pieces'
+            AND abs($8)%nullif((l.origin->>'ratio')::int,0)=0
+            AND ($4='QUARANTINE' OR (l.expires>$5::text::date AND l.production<=$5::text::date
+              AND NOT EXISTS(SELECT FROM r1_documents c WHERE c.kind='t.recall' AND c.stage='POSTED'
+                AND c.company=d.company AND c.data->>'ref'=l.origin->>'report')))
+            AND EXISTS(SELECT FROM r0_records h JOIN r1_documents r ON r.id::text=d.data->>'ref' AND r.company=d.company
+              AND r.version=(d.data->>'referenceVersion')::int AND r.data->>'sku'=l.sku::text
+              AND r.data->'trade'->>'module'='31' AND r.data->'trade'->>'shop'=h.id::text
+              WHERE h.kind='shop' AND h.state='ACTIVE' AND h.company=p.company
+                AND h.id::text=d.data->'trade'->>'shop' AND h.data->>'terminal'=d.data->'trade'->>'terminal'
+                AND h.data->>'supply'=d.data->'trade'->>'supply' AND h.data->>'warehouse'=d.data->'trade'->>'dest'
+                AND ((d.kind='t.restockOut' AND $8<0 AND $4='AVAILABLE' AND r.kind='t.restock'
+                    AND r.stage='APPROVED' AND r.data->>'reviewer' IS NOT NULL
+                    AND r.author<>d.author AND r.data->>'reviewer'<>d.author::text
+                    AND r.anchor::text=h.data->>'warehouse' AND r.data->>'location'=h.data->>'location'
+                    AND r.data->'trade'->>'supply'=d.anchor::text AND h.data->>'supply'=d.anchor::text
+                    AND d.data->>'target'=h.data->>'location' AND d.data->>'qty'=r.data->>'qty'
+                    AND NOT EXISTS(SELECT FROM r1_documents o WHERE o.kind=d.kind AND o.id<>d.id AND o.data->>'ref'=r.id::text))
+                  OR (d.kind='t.restockIn' AND $8>0 AND $4 IN ('AVAILABLE','QUARANTINE')
+                    AND l.doc=d.id AND l.line=1 AND l.qty=$8 AND r.kind='t.restockOut' AND r.stage='POSTED'
+                    AND r.author<>d.author AND r.anchor::text=h.data->>'supply' AND h.data->>'warehouse'=d.anchor::text
+                    AND h.data->>'location'=p.id::text AND r.data->>'target'=p.id::text
+                    AND d.data->'trade'->>'status'=$4 AND r.data->>'lot'=l.origin->>'previous'
+                    AND EXISTS(SELECT FROM r1_lots src JOIN inv_ledger e ON e.lot=src.id AND e.doc=r.id AND e.leg=1
+                      AND e.qty=-(r.data->>'qty')::int AND e.status='AVAILABLE'
+                      WHERE src.id::text=r.data->>'lot' AND src.company=d.company AND src.warehouse=r.anchor
+                        AND src.sku=l.sku AND src.production=l.production AND src.expires=l.expires
+                        AND src.origin->>'report'=l.origin->>'report' AND src.origin->>'ratio'=l.origin->>'ratio'
+                        AND src.origin->>'parent'=l.origin->>'parent')
+                    AND (SELECT sum((v.data->>'qty')::int) FROM r1_documents v WHERE v.kind=d.kind
+                      AND v.stage='POSTED' AND v.data->>'ref'=r.id::text)<=(r.data->>'qty')::int))))
+          OR (d.kind='t.retailBack' AND d.data->'trade'->>'module'='31'
+            AND $7=1 AND $8>0 AND $4='QUARANTINE' AND jsonb_array_length(d.data->'moves')=1
+            AND d.data->>'lot'=l.id::text AND d.data->>'location'=p.id::text AND d.data->>'sku'=l.sku::text
+            AND z.data->>'purpose'='成品' AND $8=(d.data->>'qty')::int
+            AND EXISTS(SELECT FROM r1_documents sale
+              JOIN r1_documents req ON req.id::text=d.data->'trade'->>'request' AND req.kind='t.shopReturn'
+                AND req.stage='PENDING' AND req.author<>$9 AND req.anchor=d.anchor AND req.company=d.company
+                AND req.data->>'ref'=sale.id::text AND req.data->>'qty'=d.data->>'qty'
+                AND req.data->'trade'->>'shop'=sale.data->'trade'->>'shop'
+              JOIN r1_documents sh ON sh.id::text=d.data->'trade'->>'shift' AND sh.kind='t.shift'
+                AND sh.stage='OPEN' AND sh.author=req.author AND sh.anchor=d.anchor AND sh.company=d.company
+                AND sh.id::text=req.data->'trade'->>'shift' AND sh.data->'trade'->>'shop'=sale.data->'trade'->>'shop'
+              WHERE sale.kind='t.retail' AND sale.id::text=d.data->>'ref' AND sale.stage='POSTED'
+                AND sale.company=d.company AND sale.anchor=d.anchor AND sale.version=(d.data->>'referenceVersion')::int
+                AND sale.data->'trade'->>'shop'=d.data->'trade'->>'shop' AND sale.data->>'location'=p.id::text
+                AND sale.data->>'lot'=l.id::text AND sale.data->>'sku'=l.sku::text
+                AND (SELECT sum((r.data->>'qty')::int) FROM r1_documents r WHERE r.kind='t.retailBack'
+                  AND r.stage='POSTED' AND r.data->>'ref'=sale.id::text)<=(sale.data->>'qty')::int))
+          OR (d.kind IN ('t.ticket','t.voidTicket','t.retail') AND d.data->'trade'->>'module'='31'
+            AND d.data->>'lot'=l.id::text AND d.data->>'location'=p.id::text AND d.data->>'sku'=l.sku::text
+            AND abs($8)=(d.data->>'qty')::int AND z.data->>'purpose'='成品'
+            AND l.origin->>'parent' IS NOT NULL AND l.origin->>'wip'='false'
+            AND NOT EXISTS(SELECT FROM r1_documents r WHERE r.kind='t.recall' AND r.stage='POSTED'
+              AND r.company=d.company AND r.data->>'ref'=l.origin->>'report')
+            AND EXISTS(SELECT FROM r0_records h JOIN r1_documents sh ON sh.kind='t.shift'
+                AND sh.stage='OPEN' AND sh.anchor=d.anchor AND sh.company=d.company
+                AND sh.author=$9 AND sh.id::text=d.data->'trade'->>'shift' AND sh.data->'trade'->>'shop'=h.id::text
+              WHERE h.kind='shop' AND h.state='ACTIVE' AND h.company=p.company
+                AND h.id::text=d.data->'trade'->>'shop' AND h.data->>'terminal'=d.data->'trade'->>'terminal'
+                AND h.data->>'warehouse'=w.id::text AND h.data->>'location'=p.id::text)
+            AND (d.kind='t.ticket' OR EXISTS(SELECT FROM r1_documents r WHERE r.kind='t.ticket'
+                AND r.id::text=d.data->>'ref' AND r.company=d.company AND r.anchor=d.anchor AND r.author=$9
+                AND r.data->>'location'=p.id::text AND r.data->>'lot'=l.id::text AND r.data->>'qty'=d.data->>'qty'
+                AND r.data->'trade'->>'shift'=d.data->'trade'->>'shift'
+                AND ((d.kind='t.voidTicket' AND r.stage='VOID') OR (d.kind='t.retail' AND r.stage IN ('VERIFY','HELD')))))
+            AND (d.kind='t.voidTicket' OR l.expires>$5::text::date)
+            AND ((d.kind='t.retail' AND $7=1 AND $4='RESERVED' AND $8<0 AND jsonb_array_length(d.data->'moves')=1)
+              OR (d.kind IN ('t.ticket','t.voidTicket') AND jsonb_array_length(d.data->'moves')=2
+                AND (($7=1 AND $8<0 AND $4=CASE WHEN d.kind='t.ticket' THEN 'AVAILABLE' ELSE 'RESERVED' END)
+                  OR ($7=2 AND $8>0 AND ((d.kind='t.ticket' AND $4='RESERVED') OR
+                      (d.kind='t.voidTicket' AND ($4='QUARANTINE' OR ($4='AVAILABLE' AND l.expires>$5::text::date))))
+                    AND EXISTS(SELECT FROM inv_ledger WHERE lot=l.id AND doc=d.id AND version=d.version
+                      AND leg=1 AND qty=-$8 AND location=p.id AND intent=$11))))))
           OR (d.kind IN ('t.reserve','t.cancel','t.ship','t.back') AND d.data->>'lot'=l.id::text
             AND d.data->>'location'=p.id::text AND d.data->>'sku'=l.sku::text AND abs($8)=(d.data->>'qty')::int
             AND z.data->>'purpose'='成品' AND l.origin->>'parent' IS NOT NULL AND l.origin->>'wip'='false'
@@ -189,6 +269,8 @@ export class WmsService {
       FOR UPDATE OF d`, [row.lot,row.doc,row.location,row.status,row.inventory,row.version,row.leg,row.qty,
         row.actor,row.reversal ?? null,row.intent]);
     if (!eligible) throw new Error('Invalid inventory source or sealed day');
+    if (['t.ticket','t.voidTicket','t.retail','t.retailBack','t.restockOut','t.restockIn'].includes(eligible.kind) && !(await trialEnabled(db, '31')))
+      throw new Error('Retail inventory requires an active trial');
     if (eligible.kind==='reversal' || (eligible.kind==='inspection' && row.status==='DAMAGED' && row.qty<0)) {
       const [enabled] = await db.query("SELECT FROM r0_migrations WHERE name='Trading1798124400000'");
       if (enabled && (await db.query('SELECT FROM r2_values WHERE lot=$1',[row.lot])).length)

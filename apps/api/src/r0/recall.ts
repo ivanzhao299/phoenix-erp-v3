@@ -7,13 +7,14 @@ export function exposures(t: Business, recall: Doc, readable: Readable, viewer =
   const lots = t.lots.filter((l) => l.origin.report === recall.data.ref);
   const ids = new Set(lots.map((l) => l.id));
   const affected = (kind: string) => t.by(kind).filter((d) => ids.has(d.data.lot!));
-  const sales = affected('signed').map((d) => {
-    const qty = n(d) - total(t.by('return', d.id));
+  const sales = [...affected('signed'), ...affected('retail')].map((d) => {
+    const retail = d.kind === 't.retail';
+    const qty = n(d) - total(t.by(retail ? 'retailBack' : 'return', d.id));
     const notice = t.by('recallNotice', recall.id).find((r) => meta(r).ticket === d.id);
     return {
       id: d.id,
       code: d.code,
-      party: meta(d).party,
+      retail, party: retail ? meta(d).shop : meta(d).party,
       qty,
       original: n(d),
       notice: notice?.stage || '',
@@ -21,6 +22,7 @@ export function exposures(t: Business, recall: Doc, readable: Readable, viewer =
     };
   });
   const transit = affected('ship').map((d) => n(d) - total(t.by('signed', d.id)) - total(t.by('back', d.id)));
+  for (const d of affected('restockOut')) transit.push(n(d) - total(t.by('restockIn', d.id)));
   const packagingLoss = affected('pack')
     .filter((d) => d.stage === 'POSTED')
     .reduce((sum, p) => sum + Number(meta(p).loss), 0);
@@ -55,7 +57,7 @@ export async function recallAction(t: Business, readable: Readable) {
     t.item(report.anchor, 'house', 'release', who);
     const destinations = viewer === x ? sales : exposures(t, recall, readable, viewer).sales;
     ensure(lots.length > 0 && destinations.every((s) => s.visible), '需要全部去向的查阅权限', 403);
-    for (const s of destinations) t.item(s.party, 'customer', 'read', who);
+    for (const s of destinations) t.item(s.party, s.retail ? 'shop' : 'customer', 'read', who);
     for (const l of lots) {
       t.item(l.warehouse, 'warehouse', 'release', who);
       t.item(l.sku, 'sku', 'read', who);
@@ -96,6 +98,8 @@ export async function recallAction(t: Business, readable: Readable) {
     '尚有去向未核验通知',
   );
   ensure(sales.every((s) => s.qty === 0) && transit.every((q) => q === 0), '仍有未收回或在途数量');
+  ensure(!t.by('retailBack').some(back => sales.some(s => s.retail && s.id === back.data.ref) &&
+    !t.by('retailRefund',back.id).length), '门店退款尚未核清');
   const [movement] = await x.db.query(
     'SELECT coalesce(-sum(qty),0)::int AS amount FROM inv_ledger WHERE lot=ANY($1::uuid[]) AND doc=ANY($2::uuid[])',
     [ids, shrink.map((d) => d.id)],

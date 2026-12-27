@@ -302,7 +302,12 @@ async function month(t: Business, proof: string) {
         !(o.kind === 't.payment' && o.stage === 'APPROVED'),
       '有未处理来源或待执行资金',
     );
-    ensure(!meta(o).module || (meta(o).module === '32' && expenseSources.includes(o.kind) && o.stage !== 'DRAFT'), '扩展账务须由对应版本关账');
+    // reconcile calls checkRetail for the complete period, including approvals and sealed shifts.
+    ensure(
+      !meta(o).module || meta(o).module === '31' ||
+        (meta(o).module === '32' && expenseSources.includes(o.kind) && o.stage !== 'DRAFT'),
+      '扩展账务须由对应版本关账',
+    );
     if (o.kind === 't.ship')
       ensure(
         ['signed', 'back'].reduce(

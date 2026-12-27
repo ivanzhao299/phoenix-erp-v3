@@ -1,0 +1,372 @@
+// Uses only the ephemeral PostgreSQL cluster owned by access-check.
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { withDatabase } = require('./access-check.cjs');
+const { exercise } = require('./operations-check.cjs');
+const { configureTrial, trialModules } = require('../../apps/api/dist/r0/trials');
+
+async function run(ctx, f) {
+  const { args, appDb: db } = ctx;
+  const { member, seed, ref, peer, op, proof, call, warehouse, company, upload } = f;
+  const enable = async (on) => assert.deepEqual(await configureTrial(args, '31', on), on ? ['31'] : []);
+  assert.deepEqual(await trialModules(db.manager), []);
+  const openAccount = async (type, amount) => {
+    const account = await seed('cash', { currency: 'CNY', type, bank: 'test-' + type });
+    const opening = await op(creator, 'trade', {
+      task: 'open',
+      warehouse,
+      account,
+      amount,
+      proof,
+      file: await upload(creator, account),
+    });
+    await op(controller, 'trade', { task: 'approveOpen', warehouse, ...ref(opening), proof }, peer);
+    return account;
+  };
+  const creator = await member('open-creator31', 'treasury,attachment');
+  const controller = await member('open-controller31', 'treasury,attachment,financeView');
+  const till = await openAccount('现金', '100');
+  const clearing = await openAccount('银行', '0');
+  const terminal = 'TERMINAL-A',
+    location = f.target;
+  const shop = await seed('shop', {
+    terminal,
+    warehouse,
+    location,
+    supply: await seed('warehouse', { station: f.station, purpose: '成品' }),
+    till,
+    clearing,
+  });
+  const shelf = await seed('shelf', { shop, sku: f.sku, retailPrice: '2' });
+  const cashier = await member('cashier31', 'pos,shopLead,pay,treasury,post,attachment');
+  const lead = await member('lead31', 'shopLead,post,attachment');
+  const run = (who, task, data = {}, ds) =>
+    op(who, 'retail', { task, terminal, warehouse, shop, proof, ...data }, ds);
+  const read = (a) => call(a, 'retailBoard', { warehouse, shop });
+  const [{ id: lot }] = await db.query('SELECT id FROM r1_lots WHERE doc=$1 ORDER BY line', [f.packed.id]);
+  const inspected = await op(f.quality, 'inspect', {
+    lot,
+    location,
+    type: '放行',
+    qty: 9,
+    sample: 2,
+    value: 2,
+    proof,
+    file: await upload(f.quality, location),
+  });
+  await op(f.review, 'release', { ...ref(inspected), reason: proof }, peer);
+  await assert.rejects(run(cashier, 'openShift', { float: '100' }), /未启用/);
+  await enable(true);
+  await assert.rejects(run(cashier, 'openShift', { float: '100', terminal: 'OTHER' }), /终端/);
+  await assert.rejects(run(cashier, 'openShift', { float: '10' }), /备用金/);
+  if (process.argv.includes('--restock') || process.argv.includes('--restock-browser'))
+    return require('./restock-check.cjs').exerciseRestock(ctx, f, {
+      lot,
+      cashier,
+      lead,
+      till,
+      clearing,
+      enable,
+    });
+  const application = { qty: 3, sku: f.sku, date: f.day, external: 'SHOP-REQ' };
+  await assert.rejects(run(cashier, 'restock', { ...application, qty: 2 }), /整包/);
+  await assert.rejects(run(cashier, 'restock', { ...application, date: '2026-02-30' }), /日期/);
+  const req = await run(cashier, 'restock', application);
+  await assert.rejects(run(cashier, 'approveRestock', ref(req)), /自然人|独立/);
+  await assert.rejects(run(cashier, 'rejectRestock', ref(req)), /自然人|独立/);
+  await assert.rejects(
+    run(cashier, 'restock', { ...application, external: ' ｓｈｏｐ-Ｒｅｑ ' }, peer),
+    /编号已使用/,
+  );
+  const info = (await read(lead)).docs.find((d) => d.id === req.id).restock;
+  assert.equal(info.pieces, '3');
+  assert.equal(info.date, f.day);
+  assert.ok(info.product && info.supply);
+  const [[product]] = await db.query(
+    'UPDATE r0_records SET version=version+1 WHERE id=$1 RETURNING version',
+    [f.sku],
+  );
+  await assert.rejects(run(lead, 'approveRestock', ref(req), peer), /资料已变/);
+  await run(lead, 'rejectRestock', ref(req), peer);
+  await assert.rejects(run(cashier, 'restock', application), /编号已使用/);
+  assert.ok(product.version > 1);
+  const applicant = await member('applicant31', 'pos');
+  const revoked = await run(applicant, 'restock', { ...application, external: 'REVOKED' });
+  await db.query("UPDATE r0_records SET state='FROZEN' WHERE id=$1", [applicant.grant]);
+  await assert.rejects(run(lead, 'approveRestock', ref(revoked), peer), /授权|权限|无权|范围/);
+  await run(lead, 'rejectRestock', ref(revoked), peer);
+  const live = await run(cashier, 'restock', { ...application, external: 'LIVE' });
+  await run(lead, 'approveRestock', ref(live), peer);
+  await assert.rejects(run(lead, 'rejectRestock', ref(live)), /单据|状态|版本/);
+  assert.equal((await read(cashier)).docs.find((d) => d.id === live.id).stage, 'APPROVED');
+  if (process.argv.includes('--retail-period')) {
+    const approved = (await read(lead)).docs.find((d) => d.id === live.id);
+    await run(lead, 'cancelRestock', ref(approved));
+  }
+  console.log('R31_RESTOCK_REVIEW=PASS duplicate=denied revoked=denied stale=denied independent=approved');
+  if (process.argv.includes('--retail-browser')) {
+    await require('./trial-browser.cjs').browserTrial(
+      ctx,
+      f,
+      '门店收银',
+      'pos,attachment',
+      async ({ button, page, submit, id, signIn }) => {
+        await button('申请补货').click();
+        await page.locator('select[name=sku]').selectOption(f.sku);
+        await page.getByLabel('数量（枚）').fill('3');
+        await page.getByLabel('期望日期').fill(f.day);
+        await page.getByLabel('外部凭据号').fill('SHOP-BROWSER');
+        await submit('申请补货');
+        const supervisor = await signIn('supervisor31', 'shopLead,attachment');
+        const row = supervisor.page.locator('article').filter({ hasText: 'shop-browser' });
+        await row.getByText('每包 3 枚', { exact: false }).waitFor();
+        await row.getByRole('button', { name: '核准补货' }).click();
+        await supervisor.submit('核准补货');
+        await row.getByText('已核准', { exact: true }).waitFor();
+        await button('开班').click();
+        await page.getByLabel('实收备用金').fill('100');
+        await submit('开班');
+        await button('点收交班').click();
+        await page.getByLabel('实点现金').fill('100');
+        await submit('点收交班');
+        await page.getByText('待复点', { exact: true }).first().waitFor();
+        const [toSeal] = await db.query(
+          "SELECT * FROM r1_documents WHERE kind='t.shift' AND stage='COUNTED' AND author=$1",
+          [id],
+        );
+        await run(lead, 'sealShift', { ...ref(toSeal), actual: '100' });
+      },
+    );
+  }
+  const shift = await run(cashier, 'openShift', { float: '100' });
+  await assert.rejects(run(cashier, 'openShift', { float: '100' }, peer), /未结/);
+  const input = {
+    key: randomUUID(),
+    shelf,
+    qty: 3,
+    lot,
+    tender: '10',
+    electronic: '0',
+    external: 'TICKET-001',
+  };
+  await assert.rejects(run(cashier, 'ticket', { ...input, qty: 2 }), /整包/);
+  await assert.rejects(run(cashier, 'ticket', { ...input, electronic: '1' }), /未核准电子渠道/);
+  if (process.argv.includes('--electronic')) {
+    const { connection } = require('../../apps/api/dist/r0/storage');
+    const owner = await connection(args, true).initialize();
+    try {
+      await owner.query("INSERT INTO r3_merchant(shop,merchant) VALUES($1,'TEST31')", [shop]);
+      const register = (id, reference, direction) =>
+        owner.query(
+          "INSERT INTO r3_channel(merchant,reference,ticket,direction,currency,amount,outcome) VALUES('TEST31',$1,$2,$3,'CNY',1200,'CONFIRMED')",
+          [reference, id, direction],
+        );
+      const ticket = await run(cashier, 'ticket', {
+        ...input,
+        key: randomUUID(),
+        external: 'ET-1',
+        qty: 6,
+        electronic: '12',
+        tender: '0',
+      });
+      await assert.rejects(run(cashier, 'checkout', ref(ticket)), /待核/);
+      await register(ticket.id, 'PAY-1', 'PAY');
+      const sold = await run(cashier, 'checkout', ref(ticket), peer);
+      const issue = { ...ref(sold), qty: 6, external: 'ET-RET', file: await upload(cashier, location) };
+      await assert.rejects(run(cashier, 'returnTicket', { ...issue, qty: 3 }), /整票/);
+      const requested = await run(cashier, 'returnTicket', issue);
+      const back = await run(lead, 'authorizeBack', ref(requested), peer);
+      const refund = { ...ref(back), external: 'RF-E', file: await upload(cashier, location) };
+      await register(back.id, 'WRONG-1', 'REFUND');
+      await assert.rejects(run(cashier, 'payBack', refund), /原路退款待核/);
+      await register(ticket.id, 'RF-1', 'REFUND');
+      const paid = await run(cashier, 'payBack', refund, peer);
+      const entries = await db.query(
+        'SELECT debit,credit,amount::text,account FROM r2_journal WHERE doc=$1',
+        [paid.id],
+      );
+      assert.deepEqual(entries, [{ debit: 'DUE_OUT', credit: 'CASH', amount: '1200', account: clearing }]);
+      assert.deepEqual(
+        await db.query('SELECT status,qty::int FROM inv_batches WHERE lot=$1 ORDER BY status', [lot]),
+        [
+          { status: 'AVAILABLE', qty: 3 },
+          { status: 'QUARANTINE', qty: 6 },
+        ],
+      );
+      console.log(
+        'R31_ELECTRONIC=PASS fixture=1 wrong-ticket=denied partial=denied original=1200 quarantine=6',
+      );
+      return;
+    } finally {
+      await owner.destroy();
+    }
+  }
+  const t = await run(cashier, 'ticket', input);
+  assert.equal((await run(cashier, 'ticket', input, peer)).id, t.id);
+  await assert.rejects(run(cashier, 'countShift', { ...ref(shift), actual: '100' }), /待核|未决/);
+  await db.query('UPDATE r0_records SET version=version+1 WHERE id=$1', [shelf]);
+  await assert.rejects(run(cashier, 'checkout', ref(t)), /价目已变化/);
+  await run(cashier, 'voidTicket', ref(t));
+  await assert.rejects(run(cashier, 'ticket', { ...input, key: randomUUID() }), /交易号已登记/);
+  const qty = async () => db.query('SELECT status,qty::int FROM inv_batches WHERE lot=$1', [lot]);
+  assert.deepEqual(await qty(), [{ status: 'AVAILABLE', qty: 9 }]);
+  const second = await run(cashier, 'ticket', { ...input, key: randomUUID(), external: 'TICKET-002' });
+  const pay = { ...ref(second), key: randomUUID() };
+  const sale = await run(cashier, 'checkout', pay, peer);
+  assert.equal((await run(cashier, 'checkout', pay)).id, sale.id);
+  assert.deepEqual(await qty(), [{ status: 'AVAILABLE', qty: 6 }]);
+  assert.deepEqual(
+    (
+      await db.query('SELECT debit,credit,amount::text FROM r2_journal WHERE doc=$1 ORDER BY line', [sale.id])
+    ).map((r) => [r.debit, r.credit, r.amount]),
+    [
+      ['CASH', 'SALES', '600'],
+      ['COGS', 'STOCK', '72'],
+    ],
+  );
+  const counted = await run(cashier, 'countShift', { ...ref(shift), actual: '106' });
+  await assert.rejects(run(cashier, 'sealShift', { ...ref(counted), actual: '106' }), /不同自然人/);
+  await assert.rejects(run(lead, 'sealShift', { ...ref(counted), actual: '105' }), /复点/);
+  await run(lead, 'sealShift', { ...ref(counted), actual: '106' }, peer);
+  const open2 = await run(cashier, 'openShift', { float: '106' });
+  const recallBy = (who) =>
+    op(who, 'trade', { task: 'recall', warehouse, lot, external: 'R31-recall', proof });
+  await assert.rejects(recallBy(f.review), /全部销售去向权限/);
+  const inspector = await member('recall31', 'release,shopLead,attachment');
+  const recalled = await recallBy(inspector);
+  const result = await call(inspector, 'tradeBoard', { warehouse });
+  const tickets = result.recalls.find((r) => r.id === recalled.id).tickets;
+  assert.deepEqual(
+    tickets.map((r) => [r.id, r.qty]),
+    [[sale.id, 3]],
+  );
+  assert.deepEqual(await qty(), [{ status: 'FROZEN', qty: 6 }]);
+  const issue = { ...ref(sale), qty: 3, external: 'return-31', file: await upload(cashier, location) };
+  await assert.rejects(run(cashier, 'returnTicket', { ...issue, qty: 6 }), /累计数量/);
+  const requested = await run(cashier, 'returnTicket', issue);
+  await assert.rejects(run(cashier, 'returnTicket', issue), /待审退货/);
+  await assert.rejects(run(cashier, 'authorizeBack', ref(requested)), /不同自然人/);
+  const role = await seed('role', { set: await seed('set', { actions: 'pos' }, 'ROOT') }, 'ROOT');
+  const denied = await seed('grant', {
+    role,
+    member: cashier.id,
+    scope: warehouse,
+    target: 'shop',
+    effect: '拒绝',
+  });
+  await assert.rejects(run(lead, 'authorizeBack', ref(requested)), /权限|授权/);
+  await db.query("UPDATE r0_records SET state='FROZEN' WHERE id=$1", [denied]);
+  const back = await run(lead, 'authorizeBack', ref(requested), peer);
+  assert.deepEqual(
+    (await qty()).sort((a, b) => a.status.localeCompare(b.status)),
+    [
+      { status: 'FROZEN', qty: 6 },
+      { status: 'QUARANTINE', qty: 3 },
+    ],
+  );
+  await assert.rejects(run(cashier, 'countShift', { ...ref(open2), actual: '106' }), /退款/);
+  const refund = {
+    ...ref(back),
+    external: 'RF-31',
+    file: await upload(cashier, location),
+    key: randomUUID(),
+  };
+  const paid = await run(cashier, 'payBack', refund);
+  assert.equal((await run(cashier, 'payBack', refund, peer)).id, paid.id);
+  await assert.rejects(run(cashier, 'payBack', { ...refund, key: randomUUID() }), /已退款/);
+  const due = (
+    await db.query('SELECT debit,credit,amount::text FROM r2_journal WHERE debt=$1 ORDER BY debit', [back.id])
+  )
+    .map((r) => [r.debit, r.credit, r.amount])
+    .sort();
+  assert.deepEqual(
+    due,
+    [
+      ['DUE_OUT', 'CASH', '600'],
+      ['SALES', 'DUE_OUT', '600'],
+      ['STOCK', 'COGS', '72'],
+    ].sort(),
+  );
+  const seen = await call(inspector, 'tradeBoard', { warehouse });
+  assert.equal(seen.recalls.find((r) => r.id === recalled.id).tickets[0].qty, 0);
+  const noticeKey = randomUUID();
+  const notice = await op(inspector, 'trade', {
+    key: noticeKey,
+    task: 'notifyRecall',
+    warehouse,
+    ...ref(recalled),
+    ticket: sale.id,
+    external: 'R31-notice',
+    proof,
+    file: await upload(inspector, warehouse),
+  });
+  assert.equal((await call(inspector, 'opsReceipt', { intent: noticeKey }, peer)).code, notice.code);
+  assert.ok((await call(inspector, 'tradeBoard', { warehouse })).recalls.some((d) => d.id === notice.id));
+  if (process.argv.includes('--retail-period')) {
+    const peerInspector = await member('peer31', 'release,shopLead,attachment');
+    const recallAction = (actor, task, data) => op(actor, 'trade', { task, warehouse, proof, ...data });
+    await recallAction(peerInspector, 'ackRecall', ref(notice));
+    const request = await recallAction(inspector, 'requestRecovery', {
+      ...ref(recalled),
+      external: 'CLOSE31',
+      file: await upload(inspector, warehouse),
+    });
+    await recallAction(peerInspector, 'verifyRecovery', ref(request));
+  }
+  const diff = await run(cashier, 'countShift', {
+    ...ref(open2),
+    actual: '99',
+    file: await upload(cashier, location),
+  });
+  await assert.rejects(run(lead, 'sealShift', { ...ref(diff), actual: '100' }), /盘差/);
+  await assert.rejects(run(cashier, 'requestRecount', ref(diff)), /不同自然人/);
+  const recount = await run(
+    lead,
+    'requestRecount',
+    { ...ref(diff), file: await upload(lead, location) },
+    peer,
+  );
+  await assert.rejects(
+    run(cashier, 'ticket', { ...input, key: randomUUID(), external: 'DENY-REOPEN' }),
+    /复点期间/,
+  );
+  await assert.rejects(run(cashier, 'countShift', { ...ref(diff), actual: '100' }), /版本/);
+  const corrected = await run(cashier, 'countShift', { ...ref(recount), actual: '100' });
+  await run(lead, 'sealShift', { ...ref(corrected), actual: '100' }, peer);
+  assert.equal(
+    (
+      await db.query(
+        "SELECT snapshot->'data'->'trade'->>'actual' AS actual FROM r1_steps WHERE doc=$1 AND version=$2",
+        [diff.id, diff.version],
+      )
+    )[0].actual,
+    '9900',
+  );
+  await enable(false);
+  assert.equal((await read(cashier)).enabled, false);
+  await assert.rejects(run(cashier, 'openShift', { float: '106' }), /未启用/);
+  console.log(
+    'R31_RETAIL=PASS qty=9->6 void=restored sales=600 COGS=72 replay=1 sealed=independent variance=denied recount=sealed recall=3+6 refund=600 quarantine=3 OFF=read-only',
+  );
+}
+const { check } = require('./valuation-check.cjs');
+module.exports = { run };
+if (require.main === module)
+  withDatabase(
+    (ctx) => exercise(ctx, (f) => check(ctx, f, (data) => run(ctx, data))),
+    true,
+    false,
+    false,
+    true,
+  ).catch((e) => {
+    console.error(
+      'R31_FAIL',
+      e.code || e.name,
+      e.message?.slice(0, 134),
+      e.stack
+        ?.split('\n')
+        .filter((s) => s.includes('/r0/'))
+        .slice(0, 5),
+    );
+    process.exitCode = 1;
+  });

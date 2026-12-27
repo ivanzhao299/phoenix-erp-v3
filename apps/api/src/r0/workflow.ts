@@ -151,9 +151,23 @@ export async function protectStock(db: Db, c: Catalog, r: Item) {
   }
 }
 async function check(db: Db, c: Catalog, a: Actor, r: Entry, review = false) {
+  if (['shop', 'shelf'].includes(r.kind)) ensure(await trialEnabled(db, '31'), '模块已停用，仅可查看历史', 403);
   if (r.kind === 'sensor') ensure(await trialEnabled(db, '36'), '模块已停用，仅可查看历史', 403);
   ensure(allowed(c, a, r, review) && !hasPrivate(c, a, r), '档案或字段超出授权', 403);
   const old = c.index.get(r.id);
+  if (old && r.kind === 'shop') {
+    const [open] = await db.query(
+      "SELECT 1 FROM r1_documents WHERE data->'trade'->>'shop'=$1 AND kind IN ('t.shift','t.ticket','t.restock','t.shopReturn','t.shrink','t.shopExcess') AND (stage<>'APPROVED' OR kind='t.restock') AND stage IN ('OPEN','COUNTED','DIFFERENCE','PENDING','HELD','VERIFY','SENT','APPROVED','REFUND','CUSTODY') LIMIT 1",
+      [r.id],
+    );
+    ensure(!open, '门店还有未结班次、补货或退款');
+    ensure(
+      ['warehouse', 'location', 'till', 'clearing', 'terminal', 'supply'].every(
+        (k) => r.data[k] === old.data[k],
+      ),
+      '门店归属与资金绑定变更应建立新档',
+    );
+  }
   if (old && r.kind === 'company')
     ensure(
       old.data.currency === r.data.currency &&
@@ -619,6 +633,7 @@ export async function freeze(db: Db, a: Actor, c: Catalog, b: Body, trace: strin
   );
   ensure(r.kind !== 'grant' || r.data.effect !== '拒绝', '解除明确拒绝需要独立复核', 403);
   ensure(r.state === 'ACTIVE' && r.version === b.version, '版本已变化');
+  ensure(!(['shop', 'shelf'].includes(r.kind)), '扩围档案停用须独立复核', 403);
   ensure(!(r.kind === 'sensor'), '扩围档案停用须独立复核', 403);
   await protectStock(db, c, r);
   const reason = field(b.reason, '冻结理由');

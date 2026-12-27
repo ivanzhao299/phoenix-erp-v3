@@ -87,6 +87,16 @@ export const definitions: Record<string, Definition> = {
     unitPrice: '含税每枚单价number',
     channel: '渠道',
   }),
+  shop: def('门店与终端', {
+    warehouse: '门店仓@warehouse',
+    location: '店内成品位@location',
+    supply: '补货仓@warehouse',
+    till: '现金账户@cash',
+    clearing: '电子结算账户@cash',
+    terminal: '终端标识',
+    channel: '收款渠道',
+  }),
+  shelf: def('门店价目', { shop: '门店@shop', sku: '整包成品@sku', retailPrice: '每枚售价number' }),
   sensor: def('环境监测通道', {
     house: '所属鸡舍@house',
     vendor: '采集来源',
@@ -225,6 +235,8 @@ export const actions = [
   'accept',
   'cost',
   'consume',
+  'pos',
+  'shopLead',
   'expense',
   'claim',
   'expenseReview',
@@ -329,6 +341,8 @@ const owners: Partial<Record<string, [string, string]>> = {
   location: ['zone', 'zone'],
   zone: ['warehouse', 'warehouse'],
   warehouse: ['station', 'station'],
+  shop: ['warehouse', 'warehouse'],
+  shelf: ['shop', 'shop'],
   sensor: ['house', 'house'],
   house: ['farm', 'farm'],
   farm: ['station', 'station'],
@@ -793,6 +807,42 @@ export class Catalog {
           [d.pieces, d.packs].every((v) => /^[1-9]\d{0,5}$/.test(v)),
           '包装换算须为正整数',
         );
+        break;
+      case 'shop': {
+        const zone = this.index.get(this.index.get(d.location)!.data.zone)!;
+        ensure(
+          // D1 packs in a finished-goods zone of the originating warehouse.
+          d.warehouse !== d.supply && ['原料', '成品'].includes(this.index.get(d.supply)?.data.purpose || '') &&
+            zone.data.warehouse === d.warehouse &&
+            zone.data.purpose === '成品' &&
+            this.index.get(d.warehouse)?.data.purpose === '成品',
+          '门店须独立成品仓及对应库位',
+        );
+        ensure(
+          d.till !== d.clearing &&
+            this.index.get(d.till)?.data.type === '现金' &&
+            this.index.get(d.clearing)?.data.type === '银行',
+          '必须分别设置现金、电子结算账户',
+        );
+        ensure(
+          !same.some(
+            (s) =>
+              s.state === 'ACTIVE' &&
+              (s.data.warehouse === d.warehouse || s.data.till === d.till || s.data.clearing === d.clearing),
+          ),
+          '门店仓或账户已绑定',
+        );
+        key = normalize(d.terminal);
+        break;
+      }
+      case 'shelf':
+        ensure(
+          this.index.get(d.sku)?.data.use === '包装成品' &&
+            Number(d.retailPrice) > 0 &&
+            (d.retailPrice.split('.')[1] || '').length <= Number(this.index.get(r.company)?.data.digits),
+          '仅允许本币正价整包成品',
+        );
+        key = d.shop + ':' + d.sku;
         break;
       case 'sensor': {
         const start = Date.parse(d.since),

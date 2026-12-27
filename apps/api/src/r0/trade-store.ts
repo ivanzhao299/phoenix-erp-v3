@@ -245,8 +245,8 @@ export class Business {
       const last = moves[moves.length - 1],
         m = fresh.wip && fresh.wip < Number(trade.good) ? moves[moves.length - 2] : last;
       ensure(
-        (fresh.expires > day || (kind === 'transferIn' && m.status === 'QUARANTINE')) &&
-          (fresh.production <= day || ['pack', 'transferIn'].includes(kind)),
+        (fresh.expires > day || (['transferIn', 'restockIn'].includes(kind) && m.status === 'QUARANTINE')) &&
+          (fresh.production <= day || ['pack', 'transferIn'].includes(kind) || (kind === 'restockIn' && m.status === 'QUARANTINE')),
         '批次生产日或效期无效',
       );
       const add = async (row: Move, line: number, amount: bigint, wip: boolean) => {

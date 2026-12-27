@@ -29,7 +29,9 @@ async function browserTrial({ runtime, appDb }, { company, seed, proof }, name, 
         password,
         otp: new TOTP({ secret }).generate(),
       });
-      const page = await browser.newPage({ viewport: { width: 1360, height: 880 } });
+      // Separate identity per role, with multiple tabs sharing that role's pending requests.
+      const context = await browser.newContext({ viewport: { width: 1360, height: 880 } });
+      const page = await context.newPage();
       page.setDefaultTimeout(12000);
       page.on('pageerror', (e) => errors.push(e.name));
       const button = (name) => page.getByRole('button', { name, exact: true });
