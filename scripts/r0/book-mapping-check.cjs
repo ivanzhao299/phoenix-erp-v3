@@ -179,25 +179,56 @@ exports.checkMappings = async ({ owner, first, appDb, scope, fresh, a, sample })
   Object.assign(futureBatch.pages[0], future);
   assert.ok((await worker.finish(await worker.acquire(30), futureBatch)).published);
   const next = bookMapping(owner, future, reader.uid);
-  const replacement = bookMapping(owner, future, maker.uid);
-  const after = bookMapping(owner, future, checker.uid);
+  // Only the isolated test connection substitutes an instant in the guarded INSERT.
+  // Postgres still performs the actual company-timezone, month-end and date comparison.
+  const at = (instant) => ({
+    transaction: (mode, work) =>
+      owner.transaction(mode, (tx) =>
+        work({
+          query(sql, params) {
+            if (/INSERT INTO r34\.(proposal|decision|stop_request|stopped)\(/.test(sql)) {
+              assert.ok(sql.includes('clock_timestamp()'));
+              return tx.query(sql.replace('clock_timestamp()', '$' + (params.length + 1) + '::timestamptz'), [
+                ...params,
+                instant,
+              ]);
+            }
+            return tx.query(sql, params);
+          },
+        }),
+      ),
+  });
+  const simulated = at('2097-01-31T12:00:00Z');
+  const replacement = bookMapping(simulated, future, maker.uid);
+  const after = bookMapping(simulated, future, checker.uid);
   const newCustomer = mapped.customer === customer ? other : customer;
-  const attempt = await replacement.propose({
+  const newPlan = {
     ...plan,
     since: '2097-01-01',
     customer: newCustomer,
     proof: await file(newCustomer),
     digest: (await worker.latest()).snapshot.digest,
     revision: '1',
-  });
+  };
+  await assert.rejects(bookMapping(owner, future, maker.uid).propose(newPlan), /截止日/);
+  const attempt = await replacement.propose(newPlan);
   await assert.rejects(after.decide(attempt, 'APPROVED'), /重叠/);
   await assert.rejects(maker.requestStop(mapped.revision, '2026-01-01', await file(mapped.customer)), /未来/);
-  const request = await maker.requestStop(mapped.revision, '2097-01-01', await file(mapped.customer));
+  // The lookup still sees a future stop date, the INSERT sees local midnight.
+  const crossed = at('2096-12-31T17:00:00Z');
+  const stopFile = await file(mapped.customer);
+  await assert.rejects(
+    bookMapping(crossed, scope, maker.uid).requestStop(mapped.revision, '2097-01-01', stopFile),
+    /未来停用/,
+  );
+  const request = await maker.requestStop(mapped.revision, '2097-01-01', stopFile);
+  await assert.rejects(bookMapping(crossed, scope, checker.uid).approveStop(request), /未来停用/);
   await assert.rejects(alias.approveStop(request), /独立/);
   assert.equal((await next.projection())[0].customer, mapped.customer);
   await checker.approveStop(request);
   await assert.rejects(checker.approveStop(request), /停止/);
   assert.deepEqual(await next.projection(), []);
+  await assert.rejects(bookMapping(owner, future, checker.uid).decide(attempt, 'APPROVED'), /截止日/);
   await after.decide(attempt, 'APPROVED');
   assert.equal((await next.projection())[0].customer, newCustomer);
   assert.equal((await reader.projection())[0].customer, mapped.customer);
@@ -205,7 +236,44 @@ exports.checkMappings = async ({ owner, first, appDb, scope, fresh, a, sample })
   assert.equal(rows[0].until, '2099-02-01');
   assert.deepEqual((await reader.edition(frozen.cursor)).rows, frozen.rows);
   assert.equal((await next.edition(frozen.cursor)).rows[0].customer, mapped.customer);
-  console.log('R34_REMAP=PASS independent=1 future-only=1 overlap=denied historical=preserved');
+  console.log(
+    'R34_REMAP=PASS independent=1 midnight=blocked-twice future-only=1 overlap=denied historical=preserved',
+  );
+  const leap = { ...scope, period: '2024-02', cutoff: '2024-02-28' };
+  const leapWorker = require('../../apps/api/dist/r0/book-capture').captureWorker(first, leap);
+  const leapBatch = sample('1');
+  Object.assign(leapBatch.pages[0], leap);
+  assert.ok((await leapWorker.finish(await leapWorker.acquire(30), leapBatch)).published);
+  const leapPlan = {
+    ...plan,
+    proof: await file(),
+    since: '2024-02-01',
+    until: '2024-03-01',
+    revision: '1',
+    digest: (await leapWorker.latest()).snapshot.digest,
+  };
+  const beforeMidnight = bookMapping(at('2024-02-28T16:59:59Z'), leap, maker.uid);
+  const midnight = at('2024-02-28T17:00:00Z');
+  const late = await beforeMidnight.propose(leapPlan);
+  await assert.rejects(bookMapping(midnight, leap, checker.uid).decide(late, 'APPROVED'), /截止日/);
+  await assert.rejects(bookMapping(owner, leap, maker.uid).propose(leapPlan), /截止日/);
+  await bookMapping(owner, leap, maker.uid).decide(late, 'WITHDRAWN');
+  const monthEnd = { ...leap, cutoff: '2024-02-29' };
+  const endWorker = require('../../apps/api/dist/r0/book-capture').captureWorker(first, monthEnd);
+  const endBatch = sample('2');
+  Object.assign(endBatch.pages[0], monthEnd);
+  assert.ok((await endWorker.finish(await endWorker.acquire(30), endBatch)).published);
+  const end = await bookMapping(midnight, monthEnd, maker.uid).propose({
+    ...leapPlan,
+    proof: await file(),
+    revision: '2',
+    digest: (await endWorker.latest()).snapshot.digest,
+  });
+  await bookMapping(owner, monthEnd, checker.uid).decide(end, 'APPROVED');
+  assert.equal((await bookMapping(owner, monthEnd, reader.uid).projection())[0].customer, customer);
+  console.log(
+    'R34_CUTOFF=PASS company-midnight=guarded leap=accepted incomplete=denied future=denied withdrawal=allowed',
+  );
   await set(reader.grant, 'FROZEN');
   await assert.rejects(reader.projection(), /账套|权限/);
   await assert.rejects(reader.edition(frozen.cursor), /账套|权限/);

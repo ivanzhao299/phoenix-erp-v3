@@ -34,6 +34,13 @@ type Proposal = {
   until: string;
 };
 
+// The adapter receives calendar dates, not trustworthy source timestamps.
+// For new decisions the ERP company's local day governs. Read the clock in
+// the guarded INSERT, after serialization and any authorization waits.
+const cutoffGuard = (dateParam: number, zoneParam: number) =>
+  `$${dateParam}::date = LEAST((clock_timestamp() AT TIME ZONE $${zoneParam}::text)::date,
+    (date_trunc('month', $${dateParam}::date::timestamp) + interval '1 month - 1 day')::date)`;
+
 // Internal adapter for an authenticated review service. Bind the principal and book on the
 // server. Capture logins and the ERP runtime have no access to this registry.
 export function bookMapping(db: DataSource, authorized: BookScope, principal: string) {
@@ -128,9 +135,9 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
       const { run, snapshot } = await basis(tx, p.stable);
       ensure(snapshot.digest === p.digest && snapshot.version === p.revision, '采集版本已变化');
       const id = randomUUID();
-      await tx.query(
+      const [submitted] = await tx.query(
         `INSERT INTO r34.proposal(id,run,company,book,stable,customer,version,since,until_date,maker,person,proof)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12 WHERE ${cutoffGuard(13, 14)} RETURNING id`,
         [
           id,
           run,
@@ -144,8 +151,11 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
           who.actor.id,
           who.actor.person,
           p.proof,
+          cutoff,
+          who.zone,
         ],
       );
+      ensure(submitted, '映射截止日须为公司当地当日或历史月末');
       return id;
     });
   }
@@ -191,12 +201,13 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
         );
         ensure(!conflict, '客户映射有效期重叠');
       } else ensure(who.actor.id === p.maker && who.actor.person === p.person, '仅经办人可撤回', 403);
-      await tx.query('INSERT INTO r34.decision(id,verdict,actor,person) VALUES($1,$2,$3,$4)', [
-        id,
-        verdict,
-        who.actor.id,
-        who.actor.person,
-      ]);
+      // An obsolete proposal must still be withdrawable by its own maker.
+      const [decided] = await tx.query(
+        `INSERT INTO r34.decision(id,verdict,actor,person)
+          SELECT $1,$2::text,$3,$4 WHERE $2::text='WITHDRAWN' OR ${cutoffGuard(5, 6)} RETURNING id`,
+        [id, verdict, who.actor.id, who.actor.person, cutoff, who.zone],
+      );
+      ensure(decided, '映射截止日已变化，请重新采集后申报');
       return id;
     });
   }
@@ -221,11 +232,12 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
       who.customer(customer);
       await evidence(tx, customer, principal, proof);
       const id = randomUUID();
-      await tx.query(
+      const [request] = await tx.query(
         `INSERT INTO r34.stop_request(id,proposal,stop_date,maker,person,proof)
-        VALUES($1,$2,$3,$4,$5,$6)`,
-        [id, proposal, until, principal, who.actor.person, proof],
+        SELECT $1,$2,$3::date,$4,$5,$6 WHERE $3::date>(clock_timestamp() AT TIME ZONE $7)::date RETURNING id`,
+        [id, proposal, until, principal, who.actor.person, proof, who.zone],
       );
+      ensure(request, '仅可申请未来停用，请重新选择日期');
       return id;
     });
   }
@@ -248,12 +260,12 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
       who.customer(customer);
       maker.customer(customer);
       await evidence(tx, customer, r.maker, r.proof);
-      await tx.query('INSERT INTO r34.stopped(id,proposal,reviewer,person) VALUES($1,$2,$3,$4)', [
-        id,
-        r.proposal,
-        principal,
-        who.actor.person,
-      ]);
+      const [stopped] = await tx.query(
+        `INSERT INTO r34.stopped(id,proposal,reviewer,person)
+        SELECT $1,$2,$3,$4 WHERE $5::date>(clock_timestamp() AT TIME ZONE $6)::date RETURNING id`,
+        [id, r.proposal, principal, who.actor.person, r.until, who.zone],
+      );
+      ensure(stopped, '仅可批准未来停用，请重新申请');
       return id;
     });
   }
