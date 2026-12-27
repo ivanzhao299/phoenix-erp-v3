@@ -236,6 +236,104 @@ exports.checkFailure = async ({
       await db.query('SELECT 1 FROM r2_journal WHERE doc=ANY($1::uuid[])', [[own.id, cancelled.id]]),
       [],
     );
+    // Confirmed money returned before sale must leave no cash or sales journal.
+    const paid = await run(cashier, 'ticket', {
+      ...input,
+      key: randomUUID(),
+      external: 'REFUNDED-31',
+      tender: '0',
+      electronic: '6',
+    });
+    const refundKey = { ...ref(paid), key: randomUUID() };
+    const insertReceipt = (direction, reference, cents, when) =>
+      controller.query(
+        "INSERT INTO r3_channel(merchant,reference,ticket,direction,currency,amount,outcome,verified_at) VALUES('TEST31',$1,$2,$3,'CNY',$4,'CONFIRMED',coalesce($5::timestamptz,clock_timestamp()))",
+        [reference, paid.id, direction, cents, when ?? null],
+      );
+    await insertReceipt('PAY', 'CHARGED-31', 600);
+    await assert.rejects(run(cashier, 'voidTicket', ref(paid)), /原路退回/);
+    await insertReceipt('REFUND', 'CREDITED-31', 599);
+    await assert.rejects(run(cashier, 'voidTicket', ref(paid)), /金额/);
+    const refundLine = " WHERE ticket=$1 AND direction='REFUND'";
+    const setRefund = (sql) => controller.query('UPDATE r3_channel SET ' + sql + refundLine, [paid.id]);
+    await setRefund("amount=600,verified_at=clock_timestamp()+interval '1 hour'");
+    await assert.rejects(run(cashier, 'voidTicket', ref(paid)), /回执/);
+    await setRefund("verified_at=clock_timestamp()-interval '1 day'");
+    await assert.rejects(run(cashier, 'voidTicket', ref(paid)), /回执/);
+    await setRefund('verified_at=clock_timestamp()');
+    await controller.query('GRANT UPDATE(reference) ON r3_channel TO ' + role);
+    await assert.rejects(run(cashier, 'voidTicket', ref(paid)), /回执/);
+    await controller.query('REVOKE UPDATE(reference) ON r3_channel FROM ' + role);
+    assert.deepEqual(await stock(), heldStock);
+    const credited = await run(cashier, 'voidTicket', refundKey);
+    assert.equal((await run(cashier, 'voidTicket', refundKey, peer)).id, credited.id);
+    assert.deepEqual(await stock(), [{ status: 'AVAILABLE', qty: 9 }]);
+    assert.deepEqual(
+      await db.query('SELECT 1 FROM r2_journal WHERE doc=ANY($1::uuid[])', [[paid.id, credited.id]]),
+      [],
+    );
+    // Re-read the real rows with the runtime identity after voiding. Change the
+    // verifier's receipts through the separate disposable owner connection.
+    const { load } = require('../../apps/api/dist/r0/workflow');
+    const { Operations } = require('../../apps/api/dist/r0/operations-store');
+    const { Business } = require('../../apps/api/dist/r0/trade-store');
+    const { verifyRefundedVoids } = require('../../apps/api/dist/r0/refunded-ticket');
+    const { WmsService } = require('../../apps/api/dist/modules/wms/wms.service');
+    await db.transaction(async (tx) => {
+      const catalog = await load(tx);
+      const x = await new Operations(tx, catalog, cashier, {}, randomUUID()).init();
+      const doc = x.docs.find((d) => d.id === credited.id);
+      const ledger = await new Business(x, catalog.index.get(doc.anchor)).init();
+      const replay = () => verifyRefundedVoids(ledger, [doc]);
+      assert.ok((await replay()).has(doc.id));
+      for (const [direction, change, restore] of [
+        ['PAY', "outcome='FAILED'", "outcome='CONFIRMED'"],
+        ['REFUND', 'amount=599', 'amount=600'],
+        ['PAY', "currency='THB'", "currency='CNY'"],
+        ['REFUND', "reference='REPLACED-31'", "reference='CREDITED-31'"],
+        [
+          'PAY',
+          "verified_at=verified_at-interval '1 microsecond'",
+          "verified_at=verified_at+interval '1 microsecond'",
+        ],
+      ]) {
+        const alter = (sql) =>
+          controller.query('UPDATE r3_channel SET ' + sql + ' WHERE ticket=$1 AND direction=$2', [
+            paid.id,
+            direction,
+          ]);
+        await alter(change);
+        try {
+          await assert.rejects(replay(), /原路退回/);
+          await assert.rejects(
+            WmsService.postPilotLeg(tx, {
+              doc: doc.id,
+              version: doc.version,
+              actor: cashier.id,
+              lot: input.lot,
+              location,
+              leg: 1,
+              inventory: doc.data.inventoryDay,
+              policy: {},
+              intent: randomUUID(),
+              qty: -3,
+              status: 'RESERVED',
+              refundedVoid: true,
+            }),
+            /Invalid inventory source/,
+          );
+        } finally {
+          await alter(restore);
+        }
+        assert.ok((await replay()).has(doc.id));
+      }
+    });
+    await assert.rejects(run(cashier, 'checkout', ref(paid)), /状态|版本/);
+    assert.deepEqual(await stock(), [{ status: 'AVAILABLE', qty: 9 }]);
+    console.log('R31_REFUNDED_RECEIPT=PASS after-void=5 wms=5 restored=5 resale=denied');
+    console.log(
+      'R31_REFUNDED_VOID=PASS partial=denied future=denied order=denied writable=denied replay=once journal=0',
+    );
     console.log(
       'R31_CASHIER_FAILED=PASS mutable=denied conflict=denied writable=denied replay=once journal=0',
     );

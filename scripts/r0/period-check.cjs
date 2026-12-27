@@ -140,6 +140,20 @@ async function periodCheck({
           row[key] = saved;
         }
         console.log('R31_CASHIER_CLOSE=PASS tamper=6');
+        const credited=rows.find(d=>d.kind==='t.voidTicket' && d.data.trade.providerRef==='CREDITED-31');
+        assert.ok(credited);
+        for(const [row,key,wrong] of [
+          [credited.data.trade,'paymentReference','CHANGED'],[credited.data.trade,'providerRef','WRONG'],
+          [credited.data.trade,'paidAt','1'],[credited.data.trade,'refundedAt','2'],
+          [credited.data.trade,'paymentMerchant','OTHER'],[credited.data.trade,'currency','THB'],
+          [credited.data,'referenceVersion',1],[credited.data,'proof','changed'],
+          [credited,'author',id()],[credited.data,'ref',direct.data.ref],
+        ]) {
+          const saved=row[key];row[key]=wrong;
+          await assert.rejects(reconcile(t,rows,end,original),/原路退回|渠道/);
+          row[key]=saved;
+        }
+        console.log('R31_REFUNDED_CLOSE=PASS bound=pair tamper=10');
         for (const [row,key,wrong] of [[release.data.trade,'failedRef','wrong'],
           [release.data.trade,'failedMerchant','other'],[release.data.trade,'failedEvidence','tampered'],[release.data,'referenceVersion',1],
           [release.data,'file',id()],[release,'author',id()]]) {

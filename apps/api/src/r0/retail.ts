@@ -1,3 +1,4 @@
+import { refundedVoid } from './refunded-ticket';
 import { cashierFailure, failureActions, resolveFailure } from './failed-ticket';
 import { independentCount, reliefChoices } from './shift-relief';
 import { depositAccounts, transferView, remit } from './retail-cash';
@@ -370,10 +371,10 @@ export async function retail(ops: Operations) {
         accountOf(t, s.clearing);
         const reversal = await channel(t, shop, d, electronic, 'REFUND');
         ensure(reversal?.outcome === 'CONFIRMED', '已扣款，请等待原路退回确认');
-        basis.providerRef = reversal.reference;
-        basis.paymentReference = result.reference;
+        Object.assign(basis, await refundedVoid(t, d, result.reference, reversal.reference));
       }
       const data: Data = { ref: d.id, lot: l.id, sku: l.sku, location: loc.id, qty, proof };
+      if (result?.outcome === 'CONFIRMED') data.referenceVersion = d.version;
       if (result && result.outcome !== 'CONFIRMED') {
         ensure(result.outcome === 'FAILED', '渠道结果待核，请查原票');
         const final = await cashierFailure(t, d, result.reference);

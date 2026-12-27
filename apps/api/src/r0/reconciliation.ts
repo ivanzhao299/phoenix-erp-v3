@@ -1,3 +1,4 @@
+import { verifyRefundedVoids } from './refunded-ticket';
 import { verifyFailures } from './failed-ticket';
 import { verifyRelief } from './shift-relief';
 import { checkRetail } from './retail-ledger';
@@ -11,7 +12,8 @@ import { allocation, Business, meta } from './trade-store';
 export async function reconcile(t: Business, sources: Doc[], end: string, books: Fields) {
   const final = sources.filter((d) => ['POSTED', 'CLOSED'].includes(d.stage));
   checkExpenses(t, final, end);
-  const retail = checkRetail(t, sources, end);
+  const refunded = await verifyRefundedVoids(t, sources);
+  const retail = checkRetail(t, sources, end, refunded);
   await verifyRelief(t, sources);
   await verifyFailures(t, sources);
   const movements = await t.x.db.query(
