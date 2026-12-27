@@ -61,6 +61,7 @@ export type Data = {
   assignedBy?: string;
   assignmentReason?: string;
   correction?: string;
+  reversalReviewer?: string;
   returnReason?: string;
   type?: string;
   lines?: Line[];
@@ -214,6 +215,29 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
     const p = c.index.get(id);
     return !!p && c.can(actor, 'read', p);
   };
+  if (d.kind === 't.groupOffer' || d.kind === 't.groupPair') {
+    if (r.trade?.module !== '33' || w.company !== d.company || w.kind !== 'warehouse') return false;
+    const side = (offer: Doc | undefined, role:'groupMatch'|'groupReview') => {
+      if (!offer || offer.kind !== 't.groupOffer' || offer.data.trade?.module !== '33') return false;
+      const v = offer.data.trade, ar = v.book === 'AR';
+      const scope = c.index.get(v.scopeId), party = c.index.get(v.party), hub = c.index.get(offer.anchor);
+      const peer = c.index.get(v.peer);
+      const src = docs.find(q=>q.id===offer.data.ref && q.kind===(ar?'t.signed':'t.receipt'));
+      return !!(src && src.company===offer.company && src.anchor===offer.anchor && src.stage==='POSTED' &&
+        src.data.trade?.party===v.party && src.version===offer.data.referenceVersion &&
+        (ar || v.book==='AP') && peer?.kind==='company' && peer.id!==offer.company && c.active(peer) && read(peer.id) &&
+        scope?.kind===(ar?'internalCustomer':'internalSupplier') && scope.data.peer===peer.id &&
+        scope.data.party===v.party && scope.data.warehouse===offer.anchor && party?.kind===(ar?'customer':'supplier') &&
+        hub?.kind==='warehouse' && [hub,party,scope].every(item=>item.company===offer.company && c.active(item) &&
+          read(item.id) && c.can(actor,role,item)) && c.can(actor,'financeView',hub) &&
+        operationVisible(c,actor,src,docs));
+    };
+    const ar = docs.find(q=>q.id===r.ref), ap = docs.find(q=>q.id===r.trade?.other);
+    return (['groupMatch','groupReview'] as const).some(role=> d.kind==='t.groupOffer' ? side(d,role) :
+      ar?.company===d.company && ar.anchor===d.anchor && ar.data.trade?.book==='AR' &&
+      ap?.data.trade?.book==='AP' && ar.data.trade.peer===ap.company && ap.data.trade.peer===ar.company &&
+      side(ar,role) && side(ap,role));
+  }
   if (r.trade?.module === '33' || d.kind === 't.fxQuote') {
     const unit = r.trade && c.index.get(r.trade.unitId);
     return d.kind === 't.fxQuote' && r.trade?.module === '33' && w.kind === 'warehouse' && w.company === d.company &&

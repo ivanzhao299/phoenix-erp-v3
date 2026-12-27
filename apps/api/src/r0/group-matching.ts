@@ -1,0 +1,340 @@
+import { ensure, field, normalize, type Actor } from './core';
+import { operationVisible, type Doc, type Operations } from './operations-store';
+import { Business, meta } from './trade-store';
+import { registeredTrials, trialEnabled } from './trial-registry';
+
+type Duty = 'groupMatch' | 'groupReview';
+const visible = (x: Operations, user: Actor, d: Doc) => operationVisible(x.c, user, d, x.docs);
+function relation(x: Operations, d: Doc, who: Actor, duty: Duty) {
+  const side = d.kind === 't.signed' ? 'internalCustomer' : 'internalSupplier';
+  if (!['t.signed', 't.receipt'].includes(d.kind) || d.stage !== 'POSTED' || !visible(x, who, d)) return;
+  const w = x.c.index.get(d.anchor),
+    party = x.c.index.get(meta(d).party);
+  if (
+    !w ||
+    !party ||
+    w.kind !== 'warehouse' ||
+    !x.c.can(who, 'financeView', w) ||
+    party.kind !== (side === 'internalCustomer' ? 'customer' : 'supplier')
+  )
+    return;
+  const rows = x.c.items.filter(
+    (m) =>
+      m.kind === side &&
+      m.data.party === party.id &&
+      m.data.warehouse === w.id &&
+      m.company === d.company &&
+      x.c.active(m),
+  );
+  if (rows.length !== 1) return;
+  const r = rows[0],
+    peer = x.c.index.get(r.data.peer);
+  if (
+    peer?.kind === 'company' &&
+    peer.id !== r.company &&
+    x.c.active(peer) &&
+    x.c.can(who, 'read', peer) &&
+    [w, party, r].every(
+      (item) =>
+        item.company === d.company &&
+        x.c.active(item) &&
+        x.c.can(who, 'read', item) &&
+        x.c.can(who, duty, item),
+    )
+  )
+    return r;
+}
+
+// Pair original transaction amounts, not open balances. Collection or payment
+// changes receivables and payables, but never changes the transaction amount. Matching
+// never pays, writes off, reserves stock or changes a company's subledger.
+async function source(x: Operations, d: Doc, cache = new Map<string, Business>()) {
+  let t = cache.get(d.anchor);
+  if (!t) {
+    t = await new Business(x, x.item(d.anchor, 'warehouse', d.company)).init();
+    cache.set(d.anchor, t);
+  }
+  const ar = d.kind === 't.signed',
+    v = meta(d);
+  const facts = t.facts.filter((f) => f.doc === d.id && (ar ? f.debit === 'AR' : f.credit === 'AP'));
+  const f = facts[0];
+  ensure(
+    facts.length === 1 &&
+      f.version === d.version &&
+      f.party === v.party &&
+      f.debt === d.id &&
+      'currency' in f &&
+      f.currency === t.currency &&
+      f.amount === v.amount &&
+      f.day === d.data.day &&
+      f.lot === d.data.lot &&
+      (ar ? f.credit === 'SALES' : f.debit === 'STOCK') &&
+      v.currency === t.currency &&
+      v.digits === String(t.digits),
+    '原单分录或币种不一致',
+  );
+  return { gross: BigInt(f.amount), t };
+}
+
+function committed(x: Operations, id: string, except?: string) {
+  return x.docs
+    .filter(
+      (p) =>
+        p.kind === 't.groupPair' &&
+        ['PENDING', 'ACTIVE', 'REVERSING'].includes(p.stage) &&
+        p.id !== except &&
+        (p.data.ref === id || meta(p).other === id),
+    )
+    .reduce((sum, p) => sum + BigInt(meta(p).amount), 0n);
+}
+
+function checkOffer(x: Operations, offer: Doc, actor: Actor, duty: Duty) {
+  const v = meta(offer);
+  ensure(visible(x, actor, offer), '双边范围不足', 403);
+  const doc = x.get(
+    offer.data.ref,
+    v.book === 'AR' ? 't.signed' : 't.receipt',
+    ['POSTED'],
+    offer.data.referenceVersion,
+  );
+  const rule = relation(x, doc, actor, duty);
+  ensure(
+    rule &&
+      rule.id === v.scopeId &&
+      String(rule.version) === v.scopeVersion &&
+      rule.data.peer === v.peer &&
+      meta(doc).party === v.party &&
+      meta(doc).currency === v.currency &&
+      meta(doc).digits === v.digits,
+    '申报关系已变化或授权不足',
+    403,
+  );
+  return doc;
+}
+
+function opposite(a: Doc, b: Doc) {
+  const u = meta(a),
+    v = meta(b);
+  return (
+    a.company !== b.company &&
+    u.book === 'AR' &&
+    v.book === 'AP' &&
+    u.peer === b.company &&
+    v.peer === a.company &&
+    u.internal === v.internal &&
+    u.currency === v.currency &&
+    u.digits === v.digits
+  );
+}
+const base = (d: Doc) => ({ id: d.id, version: d.version, code: d.code, kind: d.kind, stage: d.stage });
+
+export async function groupBoard(x: Operations) {
+  ensure((await registeredTrials(x.db)).includes('33'), '未登记内部往来', 403);
+  const w = x.item(x.b.warehouse, 'warehouse');
+  x.right(w, 'financeView');
+  ensure(x.c.can(x.a, 'groupMatch', w) || x.c.can(x.a, 'groupReview', w), '无内部往来权限', 403);
+  const enabled = await trialEnabled(x.db, '33');
+  const docs = x.docs.filter((d) => ['t.groupPair', 't.groupOffer'].includes(d.kind) && visible(x, x.a, d));
+  const rows = [];
+  const cache = new Map<string, Business>();
+  if (enabled)
+    for (const d of x.docs.filter(
+      (d) => d.anchor === w.id && d.company === w.company && ['t.signed', 't.receipt'].includes(d.kind),
+    )) {
+      const rule = relation(x, d, x.a, 'groupMatch');
+      if (
+        !rule ||
+        x.docs.some((q) => q.kind === 't.groupOffer' && q.stage === 'ACTIVE' && q.data.ref === d.id)
+      )
+        continue;
+      const { gross } = await source(x, d, cache);
+      if (gross > 0n)
+        rows.push({
+          ...base(d),
+          peer: x.c.index.get(rule.data.peer)!.data.name,
+          party: x.c.index.get(rule.data.party)!.data.name,
+          scopeId: rule.id,
+          scopeVersion: rule.version,
+          amount: String(gross),
+          currency: meta(d).currency,
+          digits: +meta(d).digits,
+        });
+    }
+  const offers = docs.filter((d) => d.kind === 't.groupOffer' && d.stage === 'ACTIVE');
+  const pairs = docs.filter(
+    (d) =>
+      d.kind === 't.groupPair' &&
+      (d.anchor === w.id || offers.some((o) => o.id === meta(d).other && o.anchor === w.id)),
+  );
+  const available = async (d: Doc) => {
+    const original = x.get(d.data.ref, meta(d).book === 'AR' ? 't.signed' : 't.receipt', ['POSTED']);
+    const { gross } = await source(x, original, cache);
+    const used = committed(x, d.id);
+    ensure(gross === BigInt(meta(d).amount) && gross >= used, '原单基础或配对合计不符');
+    return String(gross - used);
+  };
+  const details = [];
+  for (const d of offers.filter((q) => q.anchor === w.id)) {
+    const links = [];
+    for (const other of offers.filter((o) => opposite(d, o) || opposite(o, d))) {
+      const amount = await available(other);
+      if (BigInt(amount) > 0n && x.c.can(x.a, 'groupMatch', x.c.index.get(other.anchor)!))
+        links.push({ ...base(other), amount });
+    }
+    details.push({
+      ...base(d),
+      internal: meta(d).internal,
+      book: meta(d).book,
+      currency: meta(d).currency,
+      digits: +meta(d).digits,
+      amount: await available(d),
+      links,
+      own: d.author === x.a.id,
+      used: committed(x, d.id) > 0n,
+    });
+  }
+  return {
+    enabled,
+    rows,
+    offers: details,
+    pairs: pairs.map((d) => ({
+      ...base(d),
+      own: x.a.id === d.author,
+      origin: d.anchor === w.id,
+      reversing: x.a.id === d.data.signer,
+      internal: meta(d).internal,
+      amount: meta(d).amount,
+      digits: +meta(d).digits,
+      currency: meta(d).currency,
+      sale: x.docs.find((q) => q.id === d.data.ref)!.code,
+      buy: x.docs.find((q) => q.id === meta(d).other)!.code,
+    })),
+  };
+}
+
+export async function group(x: Operations) {
+  ensure(await trialEnabled(x.db, '33'), '内部往来未启用', 403);
+  const { b, a } = x,
+    proof = field(b.proof, '办理依据'),
+    w = x.item(b.warehouse, 'warehouse');
+  const task = field(b.task, '内部往来动作');
+  if (task === 'declare') {
+    const d = x.current(b.book === 'AR' ? 't.signed' : 't.receipt', 'POSTED');
+    const rule = relation(x, d, a, 'groupMatch');
+    ensure(
+      rule &&
+        rule.id === b.scopeId &&
+        rule.version === b.scopeVersion &&
+        d.anchor === w.id &&
+        b.book === (d.kind === 't.signed' ? 'AR' : 'AP'),
+      '申报范围或版本不一致',
+      403,
+    );
+    ensure(
+      !x.docs.some((p) => p.kind === 't.groupOffer' && p.stage === 'ACTIVE' && p.data.ref === d.id),
+      '原单已申报',
+    );
+    const { gross, t } = await source(x, d);
+    ensure(gross > 0n && b.amount === String(gross), '原单金额已变化');
+    const internal = normalize(field(b.internal, '内部对账编号', 64));
+    ensure(/^[a-z0-9][a-z0-9._-]{0,63}$/.test(internal), '内部对账编号无效');
+    return x.create('t.groupOffer', 'ACTIVE', w, {
+      ref: d.id,
+      referenceVersion: d.version,
+      proof,
+      trade: {
+        module: '33',
+        scopeId: rule.id,
+        scopeVersion: String(rule.version),
+        book: d.kind === 't.signed' ? 'AR' : 'AP',
+        internal,
+        party: rule.data.party,
+        peer: rule.data.peer,
+        currency: t.currency,
+        digits: String(t.digits),
+        amount: String(gross),
+      },
+    });
+  }
+  if (task === 'withdraw') {
+    const d = x.current('t.groupOffer', 'ACTIVE');
+    ensure(
+      d.anchor === w.id && d.author === a.id && visible(x, a, d) && !committed(x, d.id),
+      '申报已占用或未授权',
+      403,
+    );
+    return x.change(d, 'VOID', { reason: proof });
+  }
+  const match = task === 'match',
+    reverse = task === 'reverse',
+    cancel = task === 'reject';
+  ensure(match || reverse || cancel || task === 'approve' || task === 'confirmReverse', '内部往来动作无效');
+  const p = match
+    ? undefined
+    : x.current('t.groupPair', reverse ? 'ACTIVE' : task === 'confirmReverse' ? 'REVERSING' : 'PENDING');
+  if (p) ensure(p.anchor === w.id && visible(x, a, p), '无双边授权', 403);
+  const left = p
+    ? x.get(p.data.ref, 't.groupOffer', ['ACTIVE'], p.data.referenceVersion)
+    : x.current('t.groupOffer', 'ACTIVE');
+  const right = x.get(
+    p ? meta(p).other : b.other,
+    't.groupOffer',
+    ['ACTIVE'],
+    p ? Number(meta(p).otherVersion) : b.otherVersion,
+  );
+  ensure(
+    left.anchor === w.id && opposite(left, right) && (p || b.otherVersion === right.version),
+    '双边申报不匹配',
+  );
+  const role = match || reverse ? 'groupMatch' : 'groupReview';
+  if (cancel && p) {
+    // Reject can release a hold after its author leaves. It never applies an offset.
+    x.right(w, 'groupReview');
+    const [maker] = await x.db.query('SELECT person FROM r0_users WHERE id=$1', [p.author]);
+    ensure(maker && maker.person !== a.person, '须独立复核', 403);
+    for (const offer of [left, right]) {
+      const original = x.get(offer.data.ref, meta(offer).book === 'AR' ? 't.signed' : 't.receipt', [
+        'POSTED',
+      ]);
+      ensure(relation(x, original, a, 'groupReview'), '无双边复核授权', 403);
+    }
+    return x.change(p, 'VOID', { reviewer: a.id, reason: proof });
+  }
+  const amount = p ? BigInt(meta(p).amount) : new Business(x, w).amount(b.amount);
+  ensure(amount > 0n, '金额须为正');
+  for (const d of [left, right]) {
+    const src = checkOffer(x, d, a, role);
+    if (!reverse && task !== 'confirmReverse') {
+      checkOffer(x, d, x.user(d.author), 'groupMatch');
+      if (p) checkOffer(x, d, x.user(p.author), 'groupMatch');
+      const { gross } = await source(x, src);
+      const used = committed(x, d.id, p?.id);
+      ensure(used + amount <= gross && gross === BigInt(meta(d).amount), '金额超过双边可配余额');
+    } else if (p && task === 'confirmReverse') checkOffer(x, d, x.user(p.data.signer), 'groupMatch');
+  }
+  const v = meta(left);
+  if (!p) {
+    x.independent(left.author, right.author, a.id);
+    return x.create('t.groupPair', 'PENDING', w, {
+      ref: left.id,
+      referenceVersion: left.version,
+      proof,
+      trade: {
+        module: '33',
+        internal: v.internal,
+        other: right.id,
+        otherVersion: String(right.version),
+        amount: String(amount),
+        currency: v.currency,
+        digits: v.digits,
+      },
+    });
+  }
+  if (reverse) return x.change(p, 'REVERSING', { reason: proof, signer: a.id });
+  if (task === 'confirmReverse') {
+    x.independent(a.id, p.data.signer);
+    return x.change(p, 'REVERSED', { reversalReviewer: a.id, correction: proof });
+  }
+  x.independent(left.author, right.author, p.author, a.id);
+  return x.change(p, 'ACTIVE', { reviewer: a.id, signProof: proof });
+}
