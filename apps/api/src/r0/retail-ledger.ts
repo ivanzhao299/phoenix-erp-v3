@@ -1,3 +1,4 @@
+import { checkHandover, shiftHistory } from './shift-handover';
 import { restockTrace } from './restock-trace';
 import { ensure } from './core';
 import { Doc } from './operations-store';
@@ -27,6 +28,14 @@ export function checkRetail(t: Business, sources: Doc[], end: string) {
     (d) =>
       d.stage !== 'VOID' && (meta(d).module === '31' || Object.prototype.hasOwnProperty.call(stages, d.kind)),
   );
+  const prior = new Map<string, Doc>();
+  for (const shift of shiftHistory(rows)) {
+    const v = meta(shift), previous = prior.get(v.shop);
+    const { ref, referenceVersion } = shift.data;
+    ensure(ref === previous?.id && referenceVersion === previous?.version, '门店交接班版本断链');
+    if (previous) checkHandover(previous, v.shop, v.terminal, v.account, v.float);
+    prior.set(v.shop, shift);
+  }
   const index = new Map(rows.map((d) => [d.id, d]));
   const related = (kind: string, id: string) =>
     rows.filter((d) => d.kind === 't.' + kind && d.data.ref === id);
