@@ -3,6 +3,8 @@ import { Choice, money, TrialPanel, type Source, type TrialProps } from './trial
 
 type Ticket = Source & {
   recount: boolean;
+  counter: boolean;
+  relief?: { id: string; label: string }[];
   transfer?: { external: string; destination: string; canReceive: boolean };
   canRecordExcess: boolean;
   shortage?: {
@@ -161,7 +163,7 @@ export function RetailDesk(props: TrialProps) {
           );
           const inTransit = docs.some((d) => d.kind === 't.tillOut' && d.stage === 'SENT');
           const targets = items.filter((r) => r.kind === 'cash' && depositAccounts?.includes(r.id));
-          const counting = enabled && !inTransit && shift?.stage === 'OPEN' && shift.own && pos;
+          const counting = enabled && !inTransit && shift?.stage === 'OPEN' && shift.counter && pos;
           const open = counting && !shift.recount;
           const act = (d: Ticket, task: string, label: string) => (
             <button onClick={() => edit({ doc: d, task, label })}>{label}</button>
@@ -258,7 +260,21 @@ export function RetailDesk(props: TrialProps) {
                       点收交班
                     </button>
                   )}
-                  {enabled && shift?.stage === 'DIFFERENCE' && lead && !shift.own && (
+                  {enabled && lead && shift?.relief && (
+                    <button onClick={() => edit({
+                      label: '指定代点', task: 'relieveShift', doc: shift, fileScope: location,
+                      form: (
+                        <label>
+                          代点人（仅可清点，须另行复核封班）
+                          <select required name="assignee" defaultValue="">
+                            <option value="" disabled>请选择代点人</option>
+                            {shift.relief?.map(u => <option key={u.id} value={u.id}>{u.label}</option>)}
+                          </select>
+                        </label>
+                      ),
+                    })}>指定代点</button>
+                  )}
+                  {enabled && shift?.stage === 'DIFFERENCE' && lead && !shift.own && !shift.counter && !shift.relief && (
                     <button
                       onClick={() =>
                         edit({
@@ -272,7 +288,7 @@ export function RetailDesk(props: TrialProps) {
                       退回复点
                     </button>
                   )}
-                  {enabled && shift?.stage === 'COUNTED' && lead && !shift.own && (
+                  {enabled && shift?.stage === 'COUNTED' && lead && !shift.own && !shift.counter && !shift.relief && (
                     <button
                       onClick={() =>
                         edit({
