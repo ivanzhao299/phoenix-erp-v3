@@ -79,6 +79,65 @@ async function check(ctx, f) {
   await assert.rejects(open(maker));
   await configureTrial(args, '33', true);
   const unitId = await seed('fxUnit', { currency: 'USD', digits: '2' });
+  async function settlementPreview() {
+    const spans = [
+      ['交易','7.00','04','06'], ['收付','7.10','04','05'],
+      ['期末','7.20','04','05'], ['收付','7.30','05','06'],
+    ];
+    async function prepare(unitId) {
+    const prices = [];
+    for (const [use, value, from, until] of spans) {
+      const d = await op(maker,'fx',{...rate,unitId,use,rate:value,file:await upload(maker,warehouse),
+        from:'2026-'+from+'-01T00:00:00Z',until:'2026-'+until+'-01T00:00:00Z'});
+      const approved = await op(lead,'fx',{...ref(d),task:'approveQuote',warehouse,proof},peer);
+      prices.push({...ref(approved),rate:value});
+    }
+    return prices;
+    }
+    const prices = await prepare(unitId);
+    const data = {warehouse,unitId,preview:'settlement',prices,principal:'100',firstAmount:'60',
+      initialAt:'2026-04-01T00:00:00Z', firstAt:'2026-04-10T00:00:00Z',
+      markAt:'2026-04-30T23:59:59Z',lastAt:'2026-05-01T00:00:00Z'};
+    const preview = (patch={}, user=lead) => call(user,'fxBoard',{...data,...patch});
+    const counts = () => appDb.query('SELECT (SELECT count(*) FROM r1_documents) AS docs,(SELECT count(*) FROM r2_journal) AS entries');
+    const secondary=await seed('warehouse',{station:f.station,purpose:'成品'});
+    const before = await counts();
+    const {preview:r}=await preview();
+    assert.deepEqual((await preview({warehouse:secondary})).preview,r);
+    const desk=await call(lead,'fxBoard',{warehouse:secondary});
+    assert.equal(desk.rows.length,0);
+    assert.ok(desk.prices.every(p=>!p.file&&!p.provider));
+    assert.equal(r.paid,'71800');
+    assert.deepEqual(r.stages.map(s => s.local),['70000','42600','28800','29200']);
+    assert.deepEqual(r.receivable,{first:'600',mark:'800',reverse:'-800',last:'1200',realized:'1800',remaining:'0',carrying:'0'});
+    assert.deepEqual(r.payable,{first:'-600',mark:'-800',reverse:'800',last:'-1200',realized:'-1800',remaining:'0',carrying:'0'});
+    for(const change of [{rate:'7.01'},{version:99},{id:prices[2].id}])
+      await assert.rejects(preview({prices:[{...prices[0],...change},...prices.slice(1)]}),/版本/);
+    await assert.rejects(preview({firstAmount:'100'}),/首次收付/);
+    await assert.rejects(preview({firstAmount:'0.001'}),/精度/);
+    await assert.rejects(preview({markAt:data.firstAt}),/依次/);
+    await assert.rejects(preview({lastAt:'2026-06-01T00:00:00Z'}),/直接报价/);
+    await assert.rejects(preview({},outsider),/权限/);
+    assert.deepEqual(await counts(),before);
+    if (process.argv.includes('--preview') || process.argv.includes('--browser')) {
+      // Test-only precision fixtures; the selection comes from the approved FX unit.
+      for (const [currency,digits] of [['LAK','0'],['THB','3']]) {
+        const unitId=await seed('fxUnit',{currency,digits});
+        const other={unitId, prices:await prepare(unitId)};
+        const {preview:alt}=await preview(other);
+        assert.equal(alt.fromDigits,Number(digits));
+        assert.deepEqual(alt.receivable,r.receivable);
+        await assert.rejects(preview({...other,firstAmount:digits==='0'?'60.1':'60.0001'}),/精度/);
+        if (digits==='3') {
+          const {preview:rounded} = await preview({...other,principal:'1.005',firstAmount:'0.001'});
+          assert.equal(rounded.stages[0].local,'704');
+          assert.equal(rounded.receivable.carrying,'0');
+        }
+      }
+    }
+    console.log('R33_N24=PASS approved=4 AR=+18 AP=-18 mark=8 reverse=-8 paid=718 stale=denied journal_delta=0');
+    return data;
+  }
   if (process.argv.includes('--browser')) {
     const sharp = require('../../apps/api/node_modules/sharp');
     return require('./trial-browser.cjs').browserTrial(
@@ -123,6 +182,34 @@ async function check(ctx, f) {
         await reader.page.getByText('已替代', { exact: true }).first().waitFor();
         await button('刷新业务').click();
         await page.getByText('替代原报价', { exact: false }).first().waitFor();
+        const preview=await settlementPreview();
+        await button('刷新业务').click();
+        await page.getByText('分次收付与汇差试算',{exact:true}).click();
+        await page.getByLabel('试算原币').selectOption(unitId);
+        for(const name of ['principal','firstAmount','initialAt','firstAt','markAt','lastAt'])
+          await page.locator('input[name='+name+']').fill(preview[name].replace(/:00Z$/,'').replace(/Z$/,''));
+        await button('按核准报价试算').click();
+        await page.getByText('累计收付折合 718.00 CNY').waitFor();
+        await page.getByText(/应付累计已实现损益 -18.00/).waitFor();
+        await page.getByLabel('试算原币').selectOption({ label: 'LAK' });
+        await page.getByText('累计收付折合 718.00 CNY').waitFor({ state: 'detached' });
+        await page.getByLabel('首次收付原额').fill('60.1');
+        await button('按核准报价试算').click();
+        await page.getByRole('alert').filter({ hasText: /精度/ }).waitFor();
+        await page.getByLabel('首次收付原额').fill('60');
+        await button('按核准报价试算').click();
+        await page.getByText(/100 LAK × 7[.]00 = 700[.]00 CNY/).waitFor();
+        await page.getByLabel('试算原币').selectOption({ label: 'THB' });
+        await page.getByLabel('原币总额').fill('1.005');
+        await page.getByLabel('首次收付原额').fill('0.001');
+        await button('按核准报价试算').click();
+        await page.getByText(/1[.]005 THB × 7[.]00 = 7[.]04 CNY/).waitFor();
+        console.log('R33_N24_BROWSER=PASS precision=0,2,3 rounding=7.04 stale=cleared');
+        await page.context().setOffline(true);
+        await page.getByText('分次收付与汇差试算',{exact:true}).waitFor({state:'detached'});
+        await page.context().setOffline(false);
+        await page.getByText('分次收付与汇差试算',{exact:true}).waitFor();
+        assert.equal(await page.getByText(/累计收付折合/).count(),0);
       },
     );
   }
@@ -242,13 +329,16 @@ async function check(ctx, f) {
   await assert.rejects(replay(lead, { rate: newest.rate }), /版本/);
   assert.notEqual(lockAmount([newest], direction, base.from, 10000n, 2, 2).local, saved.local);
   console.log('R33_REPLACEMENT=PASS concurrent=1 chain=3 history=retained scope=locked');
+  const runPreview = process.argv.includes('--preview');
+  const scenario = runPreview ? await settlementPreview() : null;
   // An unapproved quote cannot change or block the R2 close.
   await submit({ use: '期末' });
   await configureTrial(args, '33', false);
   await assert.rejects(submit(), /未启用/);
   assert.equal((await open(lead)).enabled, false);
   const history = (await open(lead)).rows;
-  assert.equal(history.length, 7);
+  assert.equal(history.length, runPreview ? 19 : 7);
+  if (scenario) await assert.rejects(call(lead,'fxBoard',scenario), /未启用/);
   assert.deepEqual(await replay(lead), saved);
   assert.equal(history.filter((r) => r.stage === 'PENDING').length, 1);
   assert.equal(
