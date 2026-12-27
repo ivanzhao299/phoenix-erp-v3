@@ -1,3 +1,4 @@
+import { checkHandover, shiftHistory } from './shift-handover';
 import { restockTrace } from './restock-trace';
 import { restock, restockActions, packs, safe, own, dispatchChoices } from './restock';
 import { ensure, field, Fields, Item, normalize } from './core';
@@ -51,7 +52,10 @@ export async function retailBoard(x: Operations) {
       .filter((d) => canInspect && d.kind === 't.restockOut')
       .map((d) => [d.id, restockTrace(d, (kind, id) => t.by(kind, id))]),
   );
+  const previous = canSell && enabled ? shiftHistory(docs).at(-1) : undefined;
   return {
+    // Do not disclose the previous till amount before the incoming count.
+    handover: previous?.stage === 'SEALED' ? previous.id : undefined,
     enabled,
     digits: t.digits,
     currency: t.currency,
@@ -189,11 +193,17 @@ export async function retail(ops: Operations) {
     }
     const opening = t.amount(b.float, true);
     ensure(opening === spendable(t, s.till), '备用金与现金账不符');
+    const previous = shiftHistory(t.by('shift').filter((o) => meta(o).shop === shop.id)).at(-1);
+    if (previous) {
+      ensure(b.id === previous.id && b.version === previous.version, '请刷新并核对上一封班版本');
+      ensure(previous.anchor === w.id && operationVisible(x.c, a, previous, x.docs), '无上班交接权限', 403);
+      checkHandover(previous, shop.id, s.terminal, s.till, String(opening));
+    } else ensure(b.id === undefined && b.version === undefined, '首次开班不能指定上班');
     return t.create(
       'shift',
       'OPEN',
       { ...base, float: String(opening), account: s.till, clearing: s.clearing },
-      { proof },
+      { proof, ...(previous ? { ref: previous.id, referenceVersion: previous.version } : {}) },
     );
   }
   ensure(current, '请先开班');

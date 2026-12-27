@@ -104,6 +104,7 @@ async function run(ctx, f) {
     await run(lead, 'cancelRestock', ref(approved));
   }
   console.log('R31_RESTOCK_REVIEW=PASS duplicate=denied revoked=denied stale=denied independent=approved');
+  let lastShift;
   if (process.argv.includes('--retail-browser')) {
     await require('./trial-browser.cjs').browserTrial(
       ctx,
@@ -134,11 +135,26 @@ async function run(ctx, f) {
           "SELECT * FROM r1_documents WHERE kind='t.shift' AND stage='COUNTED' AND author=$1",
           [id],
         );
-        await run(lead, 'sealShift', { ...ref(toSeal), actual: '100' });
+        const sealed = await run(lead, 'sealShift', { ...ref(toSeal), actual: '100' });
+        const next = await signIn('incoming31', 'pos,attachment');
+        await next.button('接班开班').click();
+        await next.page.getByText('接收上一封班 ' + toSeal.code, { exact: false }).first().waitFor();
+        await next.page.getByLabel('实收备用金').fill('100');
+        await next.submit('接班开班');
+        const [opened] = await db.query("SELECT * FROM r1_documents WHERE kind='t.shift' AND stage='OPEN' AND author=$1",[next.id]);
+        assert.equal(opened.data.ref, sealed.id);
+        assert.equal(opened.data.referenceVersion, sealed.version);
+        await next.button('点收交班').click();
+        await next.page.getByLabel('实点现金').fill('100');
+        await next.submit('点收交班');
+        const [again] = await db.query("SELECT * FROM r1_documents WHERE id=$1 AND stage='COUNTED'",[opened.id]);
+        lastShift = await run(lead, 'sealShift', { ...ref(again), actual: '100' });
+        await assert.rejects(run(cashier,'openShift',{float:'100',...ref(sealed)}), /上一封班/);
       },
     );
   }
-  const shift = await run(cashier, 'openShift', { float: '100' });
+  if (!lastShift) await assert.rejects(run(cashier,'openShift',{float:'100',id:randomUUID(),version:1}),/首次开班/);
+  const shift = await run(cashier, 'openShift', { float: '100', ...(lastShift ? ref(lastShift) : {}) });
   await assert.rejects(run(cashier, 'openShift', { float: '100' }, peer), /未结/);
   const input = {
     key: randomUUID(),
@@ -227,8 +243,24 @@ async function run(ctx, f) {
   const counted = await run(cashier, 'countShift', { ...ref(shift), actual: '106' });
   await assert.rejects(run(cashier, 'sealShift', { ...ref(counted), actual: '106' }), /不同自然人/);
   await assert.rejects(run(lead, 'sealShift', { ...ref(counted), actual: '105' }), /复点/);
-  await run(lead, 'sealShift', { ...ref(counted), actual: '106' }, peer);
-  const open2 = await run(cashier, 'openShift', { float: '106' });
+  const sealed = await run(lead, 'sealShift', { ...ref(counted), actual: '106' }, peer);
+  assert.equal((await read(cashier)).handover, sealed.id);
+  await assert.rejects(run(cashier, 'openShift', { float:'106' }), /上一封班/);
+  await assert.rejects(run(cashier, 'openShift', { float:'106', ...ref(counted) }), /上一封班/);
+  await assert.rejects(run(cashier, 'openShift', { float:'105', ...ref(sealed) }), /备用金/);
+  const handover = { float: '106', ...ref(sealed), key: randomUUID() };
+  const requests = [handover, {...handover,key:randomUUID()}];
+  const race = await Promise.allSettled(requests.map((b,i) => run(cashier,'openShift',b,i?peer:undefined)));
+  assert.equal(race.filter(r => r.status==='fulfilled').length,1);
+  assert.match(String(race.find(r=>r.status==='rejected').reason),/未结/);
+  const winner = race.findIndex(r=>r.status==='fulfilled');
+  const open2 = race[winner].value;
+  assert.equal((await run(cashier,'openShift',requests[winner])).id,open2.id);
+  const [stored]=await db.query('SELECT data FROM r1_documents WHERE id=$1',[open2.id]);
+  assert.equal(stored.data.ref,sealed.id);
+  assert.equal(stored.data.referenceVersion,sealed.version);
+  assert.equal((await read(cashier)).handover, undefined);
+  console.log('R31_HANDOVER=PASS stale=denied cash=10600 concurrent=1 replay=1');
   const recallBy = (who) =>
     op(who, 'trade', { task: 'recall', warehouse, lot, external: 'R31-recall', proof });
   await assert.rejects(recallBy(f.review), /全部销售去向权限/);

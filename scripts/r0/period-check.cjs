@@ -129,6 +129,15 @@ async function periodCheck({
       }
       const shopShift = rows.find((d) => d.kind === 't.shift');
       if (shopShift) {
+        const incoming = rows.find(d => d.kind === 't.shift' && d.data.ref);
+        assert.ok(incoming);
+        const previous = incoming.data.ref;
+        incoming.data.ref = id();
+        await assert.rejects(reconcile(t,rows,end,original), /交接班版本/);
+        incoming.data.ref = previous;
+        incoming.data.referenceVersion++;
+        await assert.rejects(reconcile(t,rows,end,original), /交接班版本/);
+        incoming.data.referenceVersion--;
         const shift = shopShift.data.trade;
         const electronic = shift.electronic;
         shift.electronic = '1';

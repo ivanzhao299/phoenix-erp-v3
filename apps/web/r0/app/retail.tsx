@@ -36,6 +36,7 @@ type Ticket = Source & {
   pending?: boolean;
 };
 type Board = {
+  handover?: string;
   enabled: boolean;
   currency: string;
   digits: number;
@@ -146,7 +147,8 @@ export function RetailDesk(props: TrialProps) {
         scope={{ warehouse, shop: shop.id, terminal }}
         op="retail"
       >
-        {({ enabled, docs, batches, dispatch, clearing, currency, digits }, edit) => {
+        {({ enabled, docs, batches, dispatch, clearing, currency, digits, handover }, edit) => {
+          const previous = docs.find((d) => d.id === handover && d.kind === 't.shift' && d.stage === 'SEALED');
           const shift = docs.find(
             (d) => d.kind === 't.shift' && ['OPEN', 'COUNTED', 'DIFFERENCE'].includes(d.stage),
           );
@@ -175,10 +177,12 @@ export function RetailDesk(props: TrialProps) {
                     <button
                       onClick={() =>
                         edit({
-                          label: '开班',
+                          label: previous ? '接班开班' : '开班',
                           task: 'openShift',
+                          doc: previous,
                           form: (
                             <label>
+                              {previous && <span>接收上一封班 {previous.code} · 版本 {previous.version}，请独立点清现金</span>}
                               实收备用金
                               <input name="float" inputMode="decimal" required />
                             </label>
@@ -186,7 +190,7 @@ export function RetailDesk(props: TrialProps) {
                         })
                       }
                     >
-                      开班
+                      {previous ? '接班开班' : '开班'}
                     </button>
                   )}
                   {enabled && pos && (
