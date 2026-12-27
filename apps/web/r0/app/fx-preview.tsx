@@ -7,7 +7,9 @@ export type Rate = {
   fromCurrency: string; use: string; from: string; until: string;
 };
 type Gains = {first:string; mark:string; reverse:string; last:string; realized:string};
+type Boundary = { period:string; zone:string; markAt:string; reverseAt:string; nextPeriod:string };
 type Result = {
+  boundary: Boundary;
   currency: string; foreign: string; digits: number; fromDigits: number; paid: string;
   stages: (Rate & {raw: string; local: string; at: string})[];
   receivable: Gains; payable: Gains;
@@ -36,7 +38,10 @@ export function FxPreview({ warehouse, rows, report }: {
     wait(true);
     fail('');
     try {
+      const period = form.get('previewPeriod');
+      const boundary = await request<Boundary>('fxBoard', { warehouse, preview:'boundary', period });
       const at = Object.fromEntries(times.map(([key]) => {
+        if (key === 'markAt') return [key, boundary.markAt];
         const time = new Date(String(form.get(key)) + 'Z');
         if (!Number.isFinite(time.getTime())) throw new Error('请填写有效的 UTC 时刻');
         return [key, time.toISOString()];
@@ -46,7 +51,7 @@ export function FxPreview({ warehouse, rows, report }: {
         return row ? {id:row.id,version:row.version,rate:row.rate} : null;
       });
       const response = await request<{preview:Result}>('fxBoard', {
-        warehouse, preview:'settlement', unitId, ...at, prices,
+        warehouse, preview:'settlement', unitId, period, ...at, prices,
         principal:form.get('principal'), firstAmount:form.get('firstAmount'),
       });
       show(response.preview);
@@ -60,7 +65,7 @@ export function FxPreview({ warehouse, rows, report }: {
   return (
     <details className="box">
       <summary>分次收付与汇差试算</summary>
-      <p>按当前核准的直接报价计算。时刻均为 UTC，试算不记账，不替代历史单据。</p>
+      <p>按公司时区确定月末。交易和首次收付在所选月份，尾款在次月。时间用 UTC 填写，试算不记账。</p>
       <form onSubmit={calculate} onChange={() => { show(undefined); fail(''); }}>
         <fieldset disabled={busy}>
           <label>试算原币
@@ -70,7 +75,8 @@ export function FxPreview({ warehouse, rows, report }: {
           </label>
           <label>原币总额<input name="principal" inputMode="decimal" required /></label>
           <label>首次收付原额<input name="firstAmount" inputMode="decimal" required /></label>
-          {times.map(([key,label]) => <label key={key}>{label}时刻（UTC）
+          <label>公司重估期间<input type="month" name="previewPeriod" required /></label>
+          {times.filter(([key]) => key !== 'markAt').map(([key,label]) => <label key={key}>{label}时刻（UTC）
             <input type="datetime-local" name={key} step="1" required />
           </label>)}
           <button type="submit" disabled={offline || busy}>按核准报价试算</button>
@@ -78,6 +84,8 @@ export function FxPreview({ warehouse, rows, report }: {
       </form>
       {error && <p role="alert" className="bad">{error}</p>}
       {result && !offline && <div role="status">
+        <p>{result.boundary.period} 期末（{result.boundary.zone}）{result.boundary.markAt}</p>
+        <p>{result.boundary.nextPeriod} 转回时刻 {result.boundary.reverseAt}</p>
         {result.stages.map((s,i) => <p key={times[i][0]}>
           {times[i][1]} · {s.at} · {s.code} 第 {s.version} 版 · {money(s.raw,result.fromDigits)} {result.foreign}
           {' × '}{s.rate} = {money(s.local,result.digits)} {result.currency}

@@ -2,7 +2,7 @@ import { ensure, field, type Db, type Actor } from './core';
 import type { Catalog } from './catalog';
 import { type Operations, operationVisible, type Doc } from './operations-store';
 import { Business, meta } from './trade-store';
-import { previewRates } from './fx-preview';
+import { previewBoundary, previewRates } from './fx-preview';
 import { purposes, quoteTime, validateQuote, lockAmount } from './fx-rates';
 import { registeredTrials, trialEnabled } from './trial-registry';
 
@@ -183,11 +183,13 @@ export async function fxBoard(x: Operations) {
     };
   });
   if (x.b.preview !== undefined) {
-    ensure(enabled && x.b.preview === 'settlement', '报价试算未启用', 403);
+    ensure(enabled, '报价试算未启用', 403);
+    if (x.b.preview === 'boundary') return previewBoundary(t.company.data.timezone, x.b.period);
+    ensure(x.b.preview === 'settlement', '报价试算类型无效', 400);
     const unit = t.item(x.b.unitId, 'fxUnit');
     ensure((['fx','fxReview'] as const).some(k => x.c.can(x.a,k,t.w) && x.c.can(x.a,k,unit)),
       '无该币种报价权限', 403);
-    return { preview: previewRates(prices, t.w.company, t.currency, t.digits, unit, x.b) };
+    return { preview: previewRates(prices, t.w.company, t.currency, t.digits, t.company.data.timezone, unit, x.b) };
   }
   return { enabled, rows, prices, purposes, currency: t.currency };
 }
