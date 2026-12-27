@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
-const { collectSnapshot, refreshSnapshot, compareBooks } = require('../../apps/api/dist/r0/books-comparison');
+const { collectSnapshot, refreshSnapshot, compareBooks, ledgerBasis } = require('../../apps/api/dist/r0/books-comparison');
 const scope = {
   company: 'A',
   book: 'books',
@@ -9,9 +9,12 @@ const scope = {
   currency: 'CNY',
   digits: 2,
 };
-const access = { company: 'A', book: 'books', complete: true, customers: new Set(['one', 'two']) };
+const access = { company: 'A', book: 'books', complete: true, asOf: 300, customers: new Set(['one', 'two']) };
 const line = (id, amount, customer = 'S1') => ({ id, amount, customer, label: '同名客户' });
-const mapping = (stable, customer) => ({ company: 'A', book: 'books', stable, customer, revision: '1' });
+const mapping = (stable, customer) => ({
+  company: 'A', book: 'books', stable, customer, revision: '1', status:'APPROVED',
+  since:'2025-01-01', maker:'mapper', reviewer:'checker', approvedAt:100, proof:'document',
+});
 const links = [mapping('S1', 'one')];
 const balances = (amount, revision = '1') => ({
   scope,
@@ -34,11 +37,21 @@ function pages(terms, version, total, ...lines) {
     })),
   };
 }
+function reviewed(source, mappings, revision = '1', reviewer = 'finance') {
+  const basis = { source, mappings, revision, status:'APPROVED', collector:'reader', reviewer, approvedAt:200 };
+  return { ...basis, receipt:{ id:'receipt-'+revision, basis:ledgerBasis(basis) } };
+}
 function check() {
-  const source = pages(scope, '1', '115', line('a', '70'), line('b', '45'));
+  const source = pages(scope, '10', '115', line('a', '70'), line('b', '45'));
   const ok = refreshSnapshot(scope, source);
   const abc = (current = ok, b = balances('11000'), a = balances('12000'), maps = links, scope = access) =>
-    compareBooks(scope, a, b, current, maps);
+    compareBooks(scope, a, approved(b), current, maps);
+  function approved(col) {
+    const minor = BigInt(col.balances[0].minor);
+    const absolute = minor < 0n ? -minor : minor;
+    const value = (minor < 0n ? '-' : '') + String(absolute / 100n) + '.' + String(absolute % 100n).padStart(2, '0');
+    return reviewed(collectSnapshot(col.scope, pages(col.scope, '1', value, line('historical', value))),links,col.revision);
+  }
   const pair = (...args) => abc(...args).rows.map((r) => [r.diffAB, r.diffBC]);
   assert.deepEqual(pair(), [['1000', '-500']]);
   assert.deepEqual(pair(ok, balances('11500', '2')), [['500', '0']]);
@@ -64,16 +77,16 @@ function check() {
     assert.equal(abc(stale).rows[0].C, '11500');
     assert.deepEqual(pair(stale), [[null, null]]);
   }
-  const reorder = pages(scope, '1', '115', line('b', '45'), line('a', '70'));
+  const reorder = pages(scope, '10', '115', line('b', '45'), line('a', '70'));
   assert.equal(refreshSnapshot(scope, reorder, ok.snapshot).duplicate, true);
-  const changed = pages(scope, '2', '118', line('a', '70'), line('b', '48'));
+  const changed = pages(scope, '20', '118', line('a', '70'), line('b', '48'));
   const second = refreshSnapshot(
     scope,
-    pages(scope, '2', '115', line('a', '70'), line('b', '45')),
+    pages(scope, '20', '115', line('a', '70'), line('b', '45')),
     ok.snapshot,
   );
   assert.equal(second.duplicate, true);
-  assert.equal(second.snapshot.version, '2');
+  assert.equal(second.snapshot.version, '20');
   assert.equal(second.snapshot.content, ok.snapshot.content);
   assert.notEqual(second.snapshot.digest, ok.snapshot.digest);
   const conflict = refreshSnapshot(scope, changed, second.snapshot);
@@ -86,7 +99,7 @@ function check() {
   assert.equal(next.snapshot.total, '11800');
   assert.deepEqual(pair(next, balances('11500')), [['500', '-300']]);
   assert.equal(
-    refreshSnapshot(scope, pages(scope, '1', '118', line('a', '70'), line('b', '48')), ok.snapshot).stale,
+    refreshSnapshot(scope, pages(scope, '10', '118', line('a', '70'), line('b', '48')), ok.snapshot).stale,
     true,
   );
   assert.throws(() => refreshSnapshot({ ...scope, book: 'other' }, changed, ok.snapshot));
@@ -101,23 +114,77 @@ function check() {
     { period: '2026-02', cutoff: '2026-02-28' },
   ])
     assert.deepEqual(pair(ok, { ...balances('11000'), scope: { ...scope, ...patch } }), [[null, null]]);
-  const split = refreshSnapshot(scope, pages(scope, '3', '115', line('a', '60'), line('b', '55', 'S2')));
+  const split = refreshSnapshot(scope, pages(scope, '30', '115', line('a', '60'), line('b', '55', 'S2')));
   assert.deepEqual(pair(split), [[null, null]]);
   assert.equal(abc(split).pending, 1);
+  const remapped = abc(split, balances('5500'), balances('5500'), [mapping('S1','two'),mapping('S2','one')]);
+  assert.equal(remapped.rows[0].diffBC, null, 'stable customer changed: a zero gap is misleading');
+  assert.equal(remapped.rows[0].reason,'客户映射已变化，须复核');
+  assert.deepEqual(remapped.rows[0].ledgerMapping,{stable:'S1',revision:'1'});
+  assert.deepEqual(remapped.rows[0].latestMapping,{stable:'S2',revision:'1'});
+  assert.deepEqual(remapped.rows.map(r=>r.C),['5500','6000']);
+  assert.equal(remapped.rows[0].B,'5500');
+  const pinned=reviewed(ok.snapshot,links);
+  const checkEdition=(ledger,latest=next,maps=links)=>compareBooks(access,balances('12000'),ledger,latest,maps);
+  const revised=checkEdition(pinned);
+  assert.equal(revised.rows[0].diffBC,'-300');
+  assert.equal(revised.ledgerSourceVersion,'10');
+  assert.equal(revised.sourceVersion,'20');
+  assert.equal(revised.ledgerDigest,ok.snapshot.digest);
+  assert.equal(checkEdition(pinned,second).rows[0].diffBC,'0');
+  assert.equal(checkEdition(pinned,ok).rows[0].diffBC,'0');
+  assert.equal(checkEdition(undefined).rows[0].B,null);
+  assert.throws(()=>checkEdition({...pinned,status:'REVOKED'}),/撤销/);
+  assert.throws(()=>checkEdition({...pinned,reviewer:'reader'}),/分离/);
+  assert.throws(()=>checkEdition(reviewed(ok.snapshot,links,'1','mapper')),/分离/);
+  assert.throws(()=>checkEdition(reviewed(ok.snapshot,[])),/不完整/);
+  assert.throws(()=>checkEdition({...pinned,receipt:undefined}));
+  assert.throws(()=>checkEdition({...pinned,approvedAt:301}),/时刻/);
+  assert.throws(()=>checkEdition({...pinned,mappings:[{...links[0],revision:'9'}]}),/依据/);
+  assert.throws(()=>checkEdition(reviewed(ok.snapshot,[{...links[0],approvedAt:201}])),/时刻/);
+  assert.throws(()=>checkEdition({...pinned,source:next.snapshot}),/依据/);
+  assert.throws(()=>checkEdition({...pinned,source:{...ok.snapshot,total:'0'}}),/摘要/);
+  assert.throws(()=>checkEdition(reviewed(next.snapshot,links),ok),/版本/);
+  assert.throws(()=>checkEdition(reviewed(second.snapshot,links)),/版本/);
+  const relink = patch => [{...links[0],...patch}];
+  for(const patch of [{since:'2026-02-01'},{until:scope.cutoff},{status:'PENDING'}]) {
+    const held=checkEdition(pinned,next,relink(patch));
+    assert.equal(held.pending, next.snapshot.rows.length);
+    assert.equal(held.rows[0].diffBC,null);
+  }
+  for(const patch of [{status:'RETIRED'},{since:'2026-02-30'},{since:scope.cutoff,until:scope.cutoff},
+    {company:'B'},{book:'foreign'},{approvedAt:301},{reviewer:'mapper'},{proof:''},{customer:'not-granted'}])
+    assert.throws(()=>checkEdition(pinned,next,relink(patch)));
+  const historical=relink({status:'RETIRED',until:'2026-02-01'});
+  const future=relink({since:'2026-02-01',customer:'two',revision:'2'});
+  const sameParty=relink({since:scope.cutoff,revision:'3'});
+  assert.equal(checkEdition(pinned,next,[...historical,...future]).rows[0].diffBC,'-300');
+  assert.equal(checkEdition(pinned,next,sameParty).rows[0].latestMapping.revision,'3');
+  assert.throws(()=>checkEdition(pinned,next,[...historical,...sameParty]),/一对一/);
+  console.log('R34_MAPPING=PASS changed=held corrected=-300 duplicate=0 cutoff=exclusive historical=retained independent=verified');
   const two = abc(split, undefined, undefined, [...links, mapping('S2', 'two')]);
   assert.deepEqual(
     two.rows.map((r) => r.C),
     ['6000', '5500'],
   );
   assert.equal(two.rows[1].A, null);
-  const zero = refreshSnapshot(scope, pages(scope, '4', '0', line('a', '0')));
+  const credit = refreshSnapshot(scope, pages(scope, '38', '-1.50', line('a', '-1.50')));
+  assert.deepEqual(pair(credit, balances('-50'), balances('-200')), [['-150', '100']]);
+  assert.deepEqual(pair(credit, balances('-150'), balances('-150')), [['0', '0']]);
+  const wrongTotal = { ...ok.snapshot, total:'12000' };
+  wrongTotal.digest = createHash('sha256')
+    .update(JSON.stringify([wrongTotal.version,wrongTotal.content,wrongTotal.total])).digest('hex');
+  assert.throws(() => checkEdition(reviewed(wrongTotal,links)), /摘要/);
+  assert.throws(() => checkEdition(pinned,{...next,snapshot:wrongTotal}), /摘要/);
+  console.log('R34_CREDIT=PASS negative=-150/100 equal=0 rebuilt-mismatch=denied');
+  const zero = refreshSnapshot(scope, pages(scope, '40', '0', line('a', '0')));
   assert.equal(abc(zero).rows[0].C, '0');
   const empty = structuredClone(source);
   empty.count = 0;
   empty.total = '0';
   empty.pages = [{ ...empty.pages[0], pages: 1, next: '', rows: [] }];
   assert.equal(abc(refreshSnapshot(scope, empty)).rows[0].C, null);
-  assert.equal(collectSnapshot(scope, pages(scope, '5', '-0.01', line('n', '-0.01'))).total, '-1');
+  assert.equal(collectSnapshot(scope, pages(scope, '50', '-0.01', line('n', '-0.01'))).total, '-1');
   console.log(
     'R34_N25=PASS A=120 B=110 C=115 gaps=+10/-5 corrected=118 stale=115 duplicate=denied names=distinct missing=null zero=0 scope=denied',
   );
@@ -153,10 +220,11 @@ async function salesProbe(db, company, customer, day) {
     const trusted = { ...access, company, customers: new Set([customer]) };
     const sample = refreshSnapshot(
       terms,
-      pages(terms, '1', '5.75', line('one', '2.00'), line('two', '3.75')),
+      pages(terms, '2', '5.75', line('one', '2.00'), line('two', '3.75')),
     );
-    const reviewed = { ...actual, revision: 'sample-approval', balances: [{ customer, minor: '550' }] };
-    const result = compareBooks(trusted, actual, reviewed, sample, [{ ...mapping('S1', customer), company }]);
+    const mappings = [{ ...mapping('S1',customer),company }];
+    const approvedSource = collectSnapshot(terms,pages(terms,'1','5.50',line('old','5.50')));
+    const result = compareBooks(trusted,actual,reviewed(approvedSource,mappings,'sample-approval'),sample,mappings);
     assert.deepEqual(
       result.rows.map((r) => [r.diffAB, r.diffBC]),
       [['50', '-25']],

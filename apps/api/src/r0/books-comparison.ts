@@ -42,10 +42,35 @@ export type Snapshot = Readonly<{
   rows: readonly Line[];
   total: string;
 }>;
-type Mapping = { company: string; book: string; stable: string; customer: string; revision: string };
+type Mapping = {
+  company: string;
+  book: string;
+  stable: string;
+  customer: string;
+  revision: string;
+  since: string;
+  until?: string;
+  status: 'APPROVED' | 'PENDING' | 'RETIRED';
+  maker: string;
+  reviewer: string;
+  proof: string;
+  approvedAt: number;
+};
+// Trusted, immutable approval projection from the independent ledger reader.
+// The approved snapshot and its links are pinned separately from the latest poll.
+type LedgerBasis = {
+  revision: string;
+  status: 'APPROVED';
+  source: Snapshot;
+  collector: string;
+  reviewer: string;
+  mappings: readonly Mapping[];
+  approvedAt: number;
+};
+type ReviewedLedger = LedgerBasis & { receipt: { id: string; basis: string } };
 type Balance = { customer: string; minor: string };
 type Column = { scope: BookScope; revision: string; balances: Balance[] };
-type ReadScope = { company: string; book: string; complete: boolean; customers: ReadonlySet<string> };
+type ReadScope = { company: string; book: string; complete: boolean; asOf: number; customers: ReadonlySet<string> };
 
 const key = (s: BookScope) => JSON.stringify([s.company, s.book, s.period, s.cutoff, s.currency, s.digits]);
 const checksum = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -98,7 +123,22 @@ function scopeData({ company, book, period, cutoff, currency, digits }: BookScop
 }
 export function intact(snapshot: Snapshot) {
   revision(snapshot.version);
+  if (!Array.isArray(snapshot.rows) || snapshot.rows.length > 10000) return false;
+  // A freshly recomputed digest alone cannot establish the control total.
+  // Apply the same canonical row identity, uniqueness and precision on reload.
+  let previous = '';
+  let sum = 0n;
+  for (const row of snapshot.rows) {
+    const k = lineKey(row);
+    if (previous >= k || !sourceId(row.id) || !sourceId(row.customer) ||
+        optional(row.subject) !== row.subject || optional(row.department) !== row.department) return false;
+    const value = minor(row.minor, 0);
+    if (String(value) !== row.minor) return false;
+    previous = k;
+    sum += value;
+  }
   return (
+    String(sum) === snapshot.total && minor(snapshot.total, 0) === sum &&
     snapshot.content === digest(snapshot.scope, snapshot.rows) &&
     snapshot.digest === checksum([snapshot.version, snapshot.content, snapshot.total])
   );
@@ -188,22 +228,83 @@ export function refreshSnapshot(scope: BookScope, batch: Batch, previous?: Snaps
   }
 }
 
-// Caller resolves the single approved ledger edition and effective one-to-one mappings as of cutoff.
+// The digest ties a separately stored review receipt to its exact source and
+// mapping history. Authentication of the receipt remains the trusted reader's job.
+export function ledgerBasis(edition: LedgerBasis) {
+  const links = edition.mappings.map((m) => JSON.stringify([
+    m.company, m.book, m.stable, m.customer, m.revision, m.since, m.until ?? '',
+    m.status, m.maker, m.reviewer, m.proof, m.approvedAt,
+  ])).sort();
+  return checksum([edition.revision, edition.source.digest, links, edition.collector,
+    edition.reviewer, edition.approvedAt]);
+}
+
+function mappingDate(date: string) {
+  ensure(
+    typeof date === 'string' && /^20\d\d-\d\d-\d\d$/.test(date) &&
+      Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date,
+    '客户映射日期无效',
+  );
+  return date;
+}
+
+function mappedBalances(snapshot: Snapshot, mappings: readonly Mapping[], access: ReadScope, reviewer?: string) {
+  const links = new Map<string, Mapping>();
+  const targets = new Set<string>();
+  const cutoff = snapshot.scope.cutoff;
+  for (const m of mappings) {
+    ensure(m.company === access.company && m.book === access.book, '映射超出授权', 403);
+    ensure(access.customers.has(sourceId(m.customer)), '客户范围不完整', 403);
+    sourceId(m.stable);
+    sourceId(m.revision);
+    const start = mappingDate(m.since);
+    const stop = m.until === undefined ? undefined : mappingDate(m.until);
+    ensure(!stop || start < stop, '客户映射有效区间错误');
+    ensure(['APPROVED', 'PENDING', 'RETIRED'].includes(m.status), '客户映射状态错误');
+    ensure(m.status !== 'RETIRED' || stop, '已停止的映射须有截止日');
+    if (m.status === 'PENDING' || start > cutoff || (stop && cutoff >= stop)) continue;
+    sourceId(m.proof);
+    ensure(Number.isSafeInteger(m.approvedAt) && m.approvedAt > 0 && m.approvedAt <= access.asOf,
+      '映射审核时刻无效');
+    ensure(sourceId(m.maker) !== sourceId(m.reviewer), '客户映射需独立复核', 403);
+    ensure(!links.has(m.stable) && !targets.has(m.customer), '映射不是一对一');
+    links.set(m.stable, m);
+    targets.add(m.customer);
+  }
+  const totals = new Map<string, bigint>();
+  const applied = new Map<string, Mapping>();
+  let pending = 0;
+  for (const row of snapshot.rows) {
+    const link = links.get(row.customer);
+    if (!link) {
+      pending++;
+      continue;
+    }
+    ensure(reviewer !== link.maker, '总账审核与客户映射经办须分离', 403);
+    totals.set(link.customer, (totals.get(link.customer) ?? 0n) + BigInt(row.minor));
+    applied.set(link.customer, link);
+  }
+  return { totals, applied, pending };
+}
+
+// This read model never infers an approval from a new poll. Same-customer
+// corrections must remain visible against the previously approved edition.
 // No invoice join, payment, network operation or posting is performed here.
 export function compareBooks(
   access: ReadScope,
   erp: Column,
-  ledger: Column | undefined,
+  ledger: ReviewedLedger | undefined,
   latest: ReturnType<typeof refreshSnapshot>,
   mappings: readonly Mapping[],
 ) {
   const { snapshot, stale } = latest;
   ensure(snapshot && access.complete, '必须拥有完整核对范围', 403);
+  ensure(Number.isSafeInteger(access.asOf) && access.asOf > 0, '无可信核对时刻');
   const scope = snapshot.scope;
   validate(scope);
   ensure(intact(snapshot), '快照摘要不符');
   const inScope = (s: BookScope) => s.company === access.company && s.book === access.book;
-  ensure(inScope(scope) && inScope(erp.scope) && (!ledger || inScope(ledger.scope)), '账套超出授权', 403);
+  ensure(inScope(scope) && inScope(erp.scope) && (!ledger || inScope(ledger.source.scope)), '账套超出授权', 403);
   const allowed = (id: string) => ensure(access.customers.has(id), '客户范围不完整', 403);
   const column = (col: Column) => {
     validate(col.scope);
@@ -216,34 +317,37 @@ export function compareBooks(
     }
     return map;
   };
-  const a = column(erp),
-    b = ledger ? column(ledger) : new Map<string, bigint>(),
-    c = new Map<string, bigint>();
-  const links = new Map<string, Mapping>(),
-    targets = new Set<string>();
-  for (const m of mappings) {
-    ensure(m.company === access.company && m.book === access.book, '映射超出授权', 403);
-    allowed(sourceId(m.customer));
-    sourceId(m.revision);
-    ensure(!links.has(sourceId(m.stable)) && !targets.has(m.customer), '映射不是一对一');
-    links.set(m.stable, m);
-    targets.add(m.customer);
-  }
-  let pending = 0;
-  for (const row of snapshot.rows) {
-    const link = links.get(row.customer);
-    if (!link) {
-      pending++;
-      continue;
+  const a = column(erp);
+  const current = mappedBalances(snapshot, mappings, access);
+  const { totals: c, pending } = current;
+  const aligned = key(scope) === key(erp.scope) && (!ledger || key(scope) === key(ledger.source.scope));
+  let approved: ReturnType<typeof mappedBalances> | undefined;
+  if (ledger) {
+    ensure(ledger.status === 'APPROVED', '总账版本未经审核或已撤销');
+    sourceId(ledger.revision);
+    ensure(sourceId(ledger.collector) !== sourceId(ledger.reviewer), '采集与审核须分离', 403);
+    validate(ledger.source.scope);
+    ensure(intact(ledger.source), '审核快照摘要不符');
+    if (key(scope) === key(ledger.source.scope)) {
+      const old = revision(ledger.source.version);
+      ensure(old < revision(snapshot.version) || ledger.source.digest === snapshot.digest, '来源版本倒退或冲突');
     }
-    c.set(link.customer, (c.get(link.customer) ?? 0n) + BigInt(row.minor));
+    ensure(Number.isSafeInteger(ledger.approvedAt) && ledger.approvedAt > 0 && ledger.approvedAt <= access.asOf,
+      '总账审核时刻无效');
+    sourceId(ledger.receipt?.id);
+    ensure(ledger.receipt.basis === ledgerBasis(ledger), '总账审核依据已变化');
+    approved = mappedBalances(ledger.source, ledger.mappings, { ...access, asOf: ledger.approvedAt }, ledger.reviewer);
+    ensure(!approved.pending, '审核版客户映射不完整');
   }
-  const aligned = key(scope) === key(erp.scope) && (!ledger || key(scope) === key(ledger.scope));
+  const b = approved?.totals ?? new Map<string, bigint>();
   const ids = new Set([...a.keys(), ...b.keys(), ...c.keys()]);
   const rows = [...ids].sort().map((customer) => {
     const A = a.get(customer),
       B = b.get(customer),
       C = c.get(customer);
+    const reviewed = approved?.applied.get(customer);
+    const polled = current.applied.get(customer);
+    const changed = reviewed && polled && reviewed.stable !== polled.stable;
     const reason = !aligned
       ? '币种、期间或截止日不一致'
       : stale
@@ -252,7 +356,9 @@ export function compareBooks(
           ? '待映射'
           : A === undefined || B === undefined || C === undefined
             ? '缺少来源'
-            : '';
+            : changed
+              ? '客户映射已变化，须复核'
+              : '';
     const diff = (x?: bigint, y?: bigint) =>
       reason || x === undefined || y === undefined ? null : String(x - y);
     return {
@@ -261,6 +367,8 @@ export function compareBooks(
       B: B?.toString() ?? null,
       C: C?.toString() ?? null,
       reason,
+      ledgerMapping: reviewed && { stable: reviewed.stable, revision: reviewed.revision },
+      latestMapping: polled && { stable: polled.stable, revision: polled.revision },
       diffAB: diff(A, B),
       diffBC: diff(B, C),
     };
@@ -271,11 +379,15 @@ export function compareBooks(
     stale,
     scope: scopeData(scope),
     erpScope: scopeData(erp.scope),
-    ledgerScope: ledger && scopeData(ledger.scope),
+    ledgerScope: ledger && scopeData(ledger.source.scope),
+    ledgerSourceVersion: ledger?.source.version,
+    ledgerDigest: ledger?.source.digest,
+    ledgerReceipt: ledger?.receipt.id,
+    ledgerApprovedAt: ledger?.approvedAt,
     erpRevision: erp.revision,
     ledgerRevision: ledger?.revision,
     sourceVersion: snapshot.version,
     digest: snapshot.digest,
-    mappingRevisions: [...links.values()].map((m) => m.revision).sort(),
+    mappingRevisions: [...current.applied.values()].map((m) => m.revision).sort(),
   };
 }
