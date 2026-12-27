@@ -1,3 +1,4 @@
+import { independentCount, reliefChoices } from './shift-relief';
 import { depositAccounts, transferView, remit } from './retail-cash';
 import { checkHandover, shiftHistory } from './shift-handover';
 import { restockTrace } from './restock-trace';
@@ -53,6 +54,9 @@ export async function retailBoard(x: Operations) {
       .filter((d) => canInspect && d.kind === 't.restockOut')
       .map((d) => [d.id, restockTrace(d, (kind, id) => t.by(kind, id))]),
   );
+  const pending = docs.find(d => d.kind === 't.shift' && ['OPEN', 'COUNTED', 'DIFFERENCE'].includes(d.stage));
+  const relief = enabled && pending && !t.by('tillOut').some(d => meta(d).shop === shop.id && d.stage === 'SENT')
+    ? await reliefChoices(t, shop, pending) : [];
   const previous = canSell && enabled ? shiftHistory(docs).at(-1) : undefined;
   return {
     // Do not disclose the previous till amount before the incoming count.
@@ -66,6 +70,8 @@ export async function retailBoard(x: Operations) {
     clearing,
     docs: docs.map((d) => ({
       own: d.author === x.a.id,
+      counter: d.kind === 't.shift' && (d.data.assignee || d.author) === x.a.id,
+      relief: d === pending && relief.length ? relief : undefined,
       transfer: transferView(t, d, x.c.index.get(shop.data.location)),
       restock: ['t.restock', 't.restockOut', 't.restockIn'].includes(d.kind)
         ? {
@@ -179,7 +185,7 @@ export async function retail(ops: Operations) {
     localDay: calendar(x.c, w, x.now).inventory,
   };
   if (restockActions.includes(task)) return restock(t, shop, base, task, proof);
-  const supervisor = ['receiveTill', 'sealShift', 'requestRecount', 'authorizeBack', 'rejectBack'].includes(task);
+  const supervisor = ['receiveTill', 'relieveShift', 'sealShift', 'requestRecount', 'authorizeBack', 'rejectBack'].includes(task);
   const role = task === 'receiveTill' ? 'treasury' : supervisor ? 'shopLead' : 'pos';
   t.right(role);
   x.right(shop, role);
@@ -216,11 +222,33 @@ export async function retail(ops: Operations) {
   if (task !== 'receiveTill') {
     ensure(!t.by('tillOut').some(o => meta(o).shop === shop.id && o.stage === 'SENT'), '交存仍在途，须先核收');
   }
+  if (['relieveShift', 'countShift', 'sendTill'].includes(task)) {
+    ensure(
+      !t.by('retailBack').some((o) => meta(o).shop === shop.id && !t.by('retailRefund', o.id).length),
+      '尚有未结原路退款',
+    );
+    ensure(
+      !t.docs.some(
+        (d) => d.data.trade?.shop === shop.id && ['HELD', 'VERIFY', 'REFUND', 'PENDING'].includes(d.stage),
+      ),
+      '有待核支付、退货或未决单据',
+    );
+  }
+  if (task === 'relieveShift') {
+    const d = t.current('shift', 'OPEN', 'COUNTED', 'DIFFERENCE');
+    ensure(d.id === shift.id, '非当前班次');
+    const assignee = (await reliefChoices(t, shop, d)).find(u => u.id === b.assignee);
+    ensure(assignee, '当前经办仍可点收或代点人无资格', 403);
+    const file = await x.file(loc);
+    return x.change(d, 'OPEN', {
+      assignee: assignee.id, assignedBy: a.id, assignmentReason: proof, file,
+      trade: { ...meta(d), recount: '1', reliefVersion: String(d.version + 1), reliefFile: file },
+    });
+  }
   if (task === 'requestRecount') {
     const d = t.current('shift', 'DIFFERENCE');
     ensure(d.id === shift.id, '非当前班次');
-    t.independent(d, 'pos');
-    x.right(shop, 'pos', x.user(d.author));
+    await independentCount(t, shop, d);
     // OPEN retains the single-shift constraint. This is a count-only state.
     // Prior counts and proof remain immutable in r1_steps.
     return x.change(d, 'OPEN', {
@@ -233,8 +261,7 @@ export async function retail(ops: Operations) {
   if (task === 'sealShift') {
     const d = t.current('shift', 'COUNTED', 'DIFFERENCE');
     ensure(d.id === shift.id, '非当前班次');
-    t.independent(d, 'pos');
-    x.right(shop, 'pos', x.user(d.author));
+    await independentCount(t, shop, d);
     ensure(
       d.stage === 'COUNTED' && meta(d).difference === '0' && meta(d).actual === meta(d).expected,
       '首点存在盘差，请先独立核清',
@@ -248,21 +275,11 @@ export async function retail(ops: Operations) {
     );
     return x.change(d, 'SEALED', { reviewer: a.id, signProof: proof });
   }
-  ensure(shift.stage === 'OPEN' && (supervisor || shift.author === a.id), '请使用本人的在班终端', 403);
+  ensure(shift.stage === 'OPEN' && (supervisor || (shift.data.assignee || shift.author) === a.id), '请使用本人的在班终端', 403);
   ensure(meta(shift).recount !== '1' || task === 'countShift', '盘差复点期间禁止收银');
   if (task === 'receiveTill') return remit(t, shop, loc, shift, base, proof, shiftTotals(t, shift).expected, true);
   if (task === 'countShift' || task === 'sendTill') {
     ensure(t.current('shift', 'OPEN').id === shift.id, '班次已变');
-    ensure(
-      !t.by('retailBack').some((o) => meta(o).shop === shop.id && !t.by('retailRefund', o.id).length),
-      '尚有未结原路退款',
-    );
-    ensure(
-      !t.docs.some(
-        (d) => d.data.trade?.shop === shop.id && ['HELD', 'VERIFY', 'REFUND', 'PENDING'].includes(d.stage),
-      ),
-      '有待核支付、退货或未决单据',
-    );
     const sums = shiftTotals(t, shift);
     if (task === 'sendTill') return remit(t, shop, loc, shift, base, proof, sums.expected, false);
     const actual = t.amount(b.actual, true),

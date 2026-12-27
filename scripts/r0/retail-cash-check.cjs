@@ -70,7 +70,7 @@ exports.verifyCash = async ({ db, f, open2, cashier, lead, read, run, till, clea
 exports.browserCash = (ctx, f, deposit) =>
   require('./trial-browser.cjs').browserTrial(
     ctx, f, '门店收银', 'pos,attachment',
-    async ({ page, button, submit, signIn }) => {
+    async ({ page, button, submit, signIn, id }) => {
       async function attach(view, background) {
         const sharp = require('../../apps/api/node_modules/sharp');
         const buffer = await sharp({ create: { width: 5, height: 6, channels: 3, background } }).png().toBuffer();
@@ -95,6 +95,31 @@ exports.browserCash = (ctx, f, deposit) =>
       await attach(finance.page,'orange');
       await finance.submit('核收交存');
       await finance.page.getByText('已核收',{exact:true}).first().waitFor();
+      if (process.argv.includes('--relief')) {
+        await ctx.appDb.query("UPDATE r0_users SET status='DISABLED' WHERE id=$1", [id]);
+        const relief = await signIn('relief-counter31', 'pos,attachment');
+        const supervisor = await signIn('relief-lead31', 'shopLead,attachment');
+        await supervisor.button('指定代点').click();
+        await supervisor.page.locator('select[name=assignee]').selectOption(relief.id);
+        await attach(supervisor.page, 'green');
+        await supervisor.submit('指定代点');
+        await relief.page.reload();
+        await relief.button('门店收银').click();
+        await relief.button('点收交班').click();
+        assert.equal(await relief.button('交存现金').count(), 0);
+        await relief.page.getByLabel('实点现金').fill('93');
+        await relief.submit('点收交班');
+        await supervisor.page.reload();
+        await supervisor.button('门店收银').click();
+        await supervisor.button('复点封班').click();
+        await supervisor.page.getByLabel('实点现金').fill('93');
+        await supervisor.submit('复点封班');
+        await supervisor.page.getByText('已封班',{exact:true}).first().waitFor();
+        // Restore the fixture user so the shared harness can separately revoke its grant.
+        await ctx.appDb.query("UPDATE r0_users SET status='ACTIVE' WHERE id=$1", [id]);
+        console.log('R31_RELIEF_BROWSER=PASS cashier=disabled deposit=7 replacement=93 supervisor=sealed');
+        return;
+      }
       await page.reload();
       await button('门店收银').click();
       await button('点收交班').click();

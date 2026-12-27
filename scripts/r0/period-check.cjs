@@ -150,6 +150,20 @@ async function periodCheck({
         await assert.rejects(reconcile(t, rows, end, original), /交存/);
         receipt.data.referenceVersion--;
         const current = rows.find(d => d.id === out.data.ref);
+        if (process.argv.includes('--relief')) {
+          assert.ok(current.data.assignee);
+          for (const [row, key, swap] of [
+            [current.data,'assignee',undefined], [current.data,'assignedBy',current.author],
+            [current.data.trade,'reliefVersion','1'], [current.data.trade,'reliefFile',id()],
+            [current.data,'assignmentReason','edited'], [current.data,'reviewer',current.data.assignee],
+          ]) {
+            const save = row[key];
+            row[key] = swap;
+            await assert.rejects(reconcile(t, rows, end, original), /代点/);
+            row[key] = save;
+          }
+          console.log('R31_RELIEF_CLOSE=PASS count=bound assignment=bound seal=independent tamper=6');
+        }
         const actual = current.data.trade.remitted;
         current.data.trade.remitted = '0';
         await assert.rejects(reconcile(t, rows, end, original), /封班/);

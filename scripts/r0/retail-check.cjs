@@ -360,18 +360,67 @@ async function run(ctx, f) {
   });
   await assert.rejects(run(lead, 'sealShift', { ...ref(diff), actual: '100' }), /盘差/);
   await assert.rejects(run(cashier, 'requestRecount', ref(diff)), /不同自然人/);
-  const recount = await run(
+  const relief = process.argv.includes('--relief');
+  let counter = relief ? await member('counter31', 'pos,shopLead,attachment') : cashier;
+  let recount;
+  if (relief) {
+    const assign = { ...ref(diff), assignee: counter.id, file: await upload(lead, location) };
+    const choices = async who => (await read(who)).docs.find(d => d.id === diff.id).relief;
+    assert.equal(await choices(lead), undefined);
+    await assert.rejects(run(lead, 'relieveShift', assign), /仍可点收/);
+    // The terminal can be lost while the account is active. A supervisor cannot
+    // take over until the original operator's authority is actually withdrawn.
+    await db.query("UPDATE r0_records SET state='FROZEN' WHERE id=$1", [cashier.grant]);
+    assert((await choices(lead)).some(u => u.id === counter.id));
+    await assert.rejects(run(cashier, 'countShift', { ...ref(diff), actual: closing }, peer), /权限|授权|范围/);
+    await db.query("UPDATE r0_records SET state='ACTIVE' WHERE id=$1", [cashier.grant]);
+    await db.query("UPDATE r0_users SET status='DISABLED' WHERE id=$1", [cashier.id]);
+    await assert.rejects(run(lead, 'requestRecount', ref(diff)), /失效/);
+    const alias = await member('counter-alias31', 'pos,shopLead,attachment');
+    await db.query('UPDATE r0_users SET person=$1 WHERE id=$2',[cashier.person,alias.id]);
+    alias.person = cashier.person;
+    assert.equal(await choices(alias), undefined);
+    const eligible = await choices(lead);
+    assert(eligible.some(u => u.id === counter.id));
+    assert(!eligible.some(u => [alias.id, cashier.id, lead.id, applicant.id].includes(u.id)));
+    for (const patch of [{ assignee: alias.id }, { assignee: lead.id }, { assignee: applicant.id },
+      { version: diff.version + 1 }, { file: await upload(counter, location) }, { file: undefined }])
+      await assert.rejects(run(lead, 'relieveShift', { ...assign, ...patch }));
+    const race = await Promise.allSettled([run(lead, 'relieveShift', assign), run(lead, 'relieveShift', assign, peer)]);
+    assert.equal(race.filter(r => r.status === 'fulfilled').length, 1);
+    recount = race.find(r => r.status === 'fulfilled').value;
+    await db.query("UPDATE r0_users SET status='ACTIVE' WHERE id=$1", [cashier.id]);
+    await assert.rejects(run(cashier, 'countShift', { ...ref(recount), actual: closing }), /本人/);
+    await assert.rejects(run(lead, 'relieveShift', { ...assign, ...ref(recount) }), /仍可点收/);
+    // Another loss of authority invalidates the first relief assignment. The
+    // original operator and any aliases are still excluded from the new list.
+    await db.query("UPDATE r0_records SET state='FROZEN' WHERE id=$1", [counter.grant]);
+    const nextCounter = await member('reserve-counter31', 'pos,shopLead,attachment');
+    assert(!(await choices(lead)).some(u => [cashier.id, alias.id, counter.id].includes(u.id)));
+    await assert.rejects(run(counter, 'countShift', { ...ref(recount), actual: closing }), /权限|授权|范围/);
+    recount = await run(lead, 'relieveShift', { ...ref(recount), assignee: nextCounter.id,
+      file: await upload(lead, location) }, peer);
+    await db.query("UPDATE r0_records SET state='ACTIVE' WHERE id=$1", [counter.grant]);
+    await assert.rejects(run(counter, 'countShift', { ...ref(recount), actual: closing }), /本人/);
+    counter = nextCounter;
+    console.log('R31_RELIEF_REASSIGN=PASS old-grant=denied replaced=1 former-counter=denied');
+    console.log('R31_RELIEF=PASS disabled=assigned alias=denied proof=bound race=one reactivated=denied');
+  } else recount = await run(
     lead,
     'requestRecount',
     { ...ref(diff), file: await upload(lead, location) },
     peer,
   );
   await assert.rejects(
-    run(cashier, 'ticket', { ...input, key: randomUUID(), external: 'DENY-REOPEN' }),
+    run(counter, 'ticket', { ...input, key: randomUUID(), external: 'DENY-REOPEN' }),
     /复点期间/,
   );
-  await assert.rejects(run(cashier, 'countShift', { ...ref(diff), actual: '100' }), /版本/);
-  const corrected = await run(cashier, 'countShift', { ...ref(recount), actual: closing });
+  await assert.rejects(run(counter, 'countShift', { ...ref(diff), actual: '100' }), /版本/);
+  const corrected = await run(counter, 'countShift', { ...ref(recount), actual: closing });
+  if (relief) {
+    for (const who of [cashier,counter])
+      await assert.rejects(run(who,'sealShift',{ ...ref(corrected), actual: closing }), /不同自然人/);
+  }
   await run(lead, 'sealShift', { ...ref(corrected), actual: closing }, peer);
   assert.equal(
     (
