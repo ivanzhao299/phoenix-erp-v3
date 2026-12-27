@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { Choice, money, TrialPanel, type Source, type TrialProps } from './trial-panel';
 
 type Ticket = Source & {
+  failure?: 'request' | 'confirm' | 'withdraw';
+  pendingFailure?: boolean;
   recount: boolean;
   counter: boolean;
   relief?: { id: string; label: string }[];
@@ -449,7 +451,15 @@ export function RetailDesk(props: TrialProps) {
                   )}
                   {enabled && (
                     <div className="tiles">
-                      {open && d.own && d.kind === 't.ticket' && ['VERIFY', 'HELD'].includes(d.stage) && (
+                      {!inTransit && d.failure === 'request' && <button onClick={() => edit({
+                        label: '申请作废失败支付', task: 'requestFailedVoid', doc: d, fileScope: location,
+                      })}>申请作废失败支付</button>}
+                      {!inTransit && d.failure === 'confirm' && <button onClick={() => edit({
+                        label: '复核失败支付并解占', task: 'confirmFailedVoid', doc: d, fileScope: location,
+                      })}>复核失败支付并解占</button>}
+                      {!inTransit && d.failure === 'withdraw' && act(d, 'withdrawFailedVoid', '撤回作废申请')}
+                      {d.pendingFailure && d.stage === 'VERIFY' && <span>等待独立核对支付失败凭证</span>}
+                      {open && d.own && !d.pendingFailure && d.kind === 't.ticket' && ['VERIFY', 'HELD'].includes(d.stage) && (
                         <>
                           {act(d, 'checkout', '核验结账')}
                           {act(d, 'voidTicket', '作废小票')}

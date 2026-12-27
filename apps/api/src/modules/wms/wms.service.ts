@@ -52,11 +52,41 @@ export class WmsService {
   // its balance so concurrent writers on separate connections see the prior commit.
   static async postPilotLeg(db: EntityManager, row: {
     lot: string; location: string; doc: string; version: number; leg: number; actor: string;
+    failedVoid?: boolean;
     inventory: string; policy: object; intent: string; qty: number; status: string; reversal?: string;
   }) {
     if (!db.queryRunner?.isTransactionActive || !Number.isSafeInteger(row.qty) || !row.qty)
       throw new Error('Invalid inventory transaction');
     await db.query('SELECT src.id FROM r1_lots l JOIN r1_documents src ON src.id=l.doc WHERE l.id=$1 FOR UPDATE OF src', [row.lot]);
+    // R1 can be installed without the R3 channel tables. Only a delegated
+    // void uses this fixed SQL fragment. Never trust a client-supplied flag.
+    const delegated = row.failedVoid ? `(d.kind='t.voidTicket' AND d.author=$9
+      AND EXISTS(SELECT FROM r1_documents ticket
+        JOIN r1_steps request ON request.doc=ticket.id AND request.version=ticket.version-1
+        JOIN r1_steps decision ON decision.doc=ticket.id AND decision.version=ticket.version
+        JOIN r0_users maker ON maker.id=ticket.author JOIN r0_users lead ON lead.id=request.actor
+        JOIN r0_users checker ON checker.id=decision.actor
+        JOIN r3_channel pay ON pay.ticket=ticket.id AND pay.direction='PAY' AND pay.outcome='FAILED'
+        JOIN r3_merchant merchant ON merchant.merchant=pay.merchant
+        JOIN public.r3_decline_proof final ON final.ticket=pay.ticket AND final.reference=pay.reference
+          AND final.merchant=pay.merchant AND final.outcome=pay.outcome AND final.direction=pay.direction
+          AND final.attested<=clock_timestamp() AND final.evidence=ticket.data->'trade'->>'failedEvidence'
+          AND final.evidence=d.data->'trade'->>'failedEvidence'
+        WHERE ticket.kind='t.ticket' AND ticket.stage='VOID' AND ticket.author=sh.author
+          AND ticket.id::text=d.data->>'ref' AND request.version::text=d.data->>'referenceVersion'
+          AND request.snapshot->>'stage'='VERIFY' AND request.snapshot->'data'->'trade'=ticket.data->'trade'
+          AND request.actor::text=ticket.data->'trade'->>'voidMaker'
+          AND decision.actor=$9 AND decision.snapshot->'data'=ticket.data AND decision.snapshot->>'stage'='VOID'
+          AND checker.person<>maker.person AND lead.person<>maker.person AND checker.person<>lead.person
+          AND ticket.data->'trade'->>'shop'=h.id::text AND merchant.shop=h.id
+          AND ticket.data->'trade'->>'terminal'=h.data->>'terminal' AND pay.verified_at<=clock_timestamp()
+          AND pay.reference=d.data->'trade'->>'failedRef' AND pay.reference=ticket.data->'trade'->>'failedRef'
+          AND pay.merchant=d.data->'trade'->>'failedMerchant' AND pay.merchant=ticket.data->'trade'->>'failedMerchant'
+          AND pay.currency=ticket.data->'trade'->>'currency' AND pay.amount::text=ticket.data->'trade'->>'amount'
+          AND pay.amount::text=ticket.data->'trade'->>'electronic' AND ticket.data->'trade'->>'cash'='0'
+          AND ticket.data->'trade'->>'tender'='0'
+          AND NOT EXISTS(SELECT FROM r3_channel refund WHERE refund.ticket=ticket.id AND refund.direction='REFUND')))`
+      : 'sh.author=$9';
     const [eligible] = await db.query(`SELECT l.id,d.kind,d.id=l.doc AS fresh FROM r1_lots l JOIN r1_documents d ON d.id=$2
       AND d.anchor=l.warehouse AND d.company=l.company AND d.version=$6
       JOIN r1_steps a ON a.doc=d.id AND a.version=d.version AND a.actor=$9
@@ -165,12 +195,12 @@ export class WmsService {
               AND r.company=d.company AND r.data->>'ref'=l.origin->>'report')
             AND EXISTS(SELECT FROM r0_records h JOIN r1_documents sh ON sh.kind='t.shift'
                 AND sh.stage='OPEN' AND sh.anchor=d.anchor AND sh.company=d.company
-                AND sh.author=$9 AND sh.id::text=d.data->'trade'->>'shift' AND sh.data->'trade'->>'shop'=h.id::text
+                AND ${delegated} AND sh.id::text=d.data->'trade'->>'shift' AND sh.data->'trade'->>'shop'=h.id::text
               WHERE h.kind='shop' AND h.state='ACTIVE' AND h.company=p.company
                 AND h.id::text=d.data->'trade'->>'shop' AND h.data->>'terminal'=d.data->'trade'->>'terminal'
                 AND h.data->>'warehouse'=w.id::text AND h.data->>'location'=p.id::text)
             AND (d.kind='t.ticket' OR EXISTS(SELECT FROM r1_documents r WHERE r.kind='t.ticket'
-                AND r.id::text=d.data->>'ref' AND r.company=d.company AND r.anchor=d.anchor AND r.author=$9
+                AND r.id::text=d.data->>'ref' AND r.company=d.company AND r.anchor=d.anchor AND ${row.failedVoid ? 'r.author<>$9' : 'r.author=$9'}
                 AND r.data->>'location'=p.id::text AND r.data->>'lot'=l.id::text AND r.data->>'qty'=d.data->>'qty'
                 AND r.data->'trade'->>'shift'=d.data->'trade'->>'shift'
                 AND ((d.kind='t.voidTicket' AND r.stage='VOID') OR (d.kind='t.retail' AND r.stage IN ('VERIFY','HELD')))))

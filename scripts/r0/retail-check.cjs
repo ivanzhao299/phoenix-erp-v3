@@ -171,6 +171,10 @@ async function run(ctx, f) {
   };
   await assert.rejects(run(cashier, 'ticket', { ...input, qty: 2 }), /整包/);
   await assert.rejects(run(cashier, 'ticket', { ...input, electronic: '1' }), /未核准电子渠道/);
+  if (process.argv.includes('--failed-payment') || process.argv.includes('--failure-browser')) {
+    await require('./failed-ticket-check.cjs').checkFailure({ ctx, args, db, f, shop, shift, cashier, lead, run, read, location, input });
+    if (process.argv.includes('--failure-browser')) return;
+  }
   if (process.argv.includes('--electronic')) {
     const { connection } = require('../../apps/api/dist/r0/storage');
     const owner = await connection(args, true).initialize();

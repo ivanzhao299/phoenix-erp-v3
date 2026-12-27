@@ -1,7 +1,7 @@
 import { InternationalTrials1798131600000 } from '../database/migrations/r0/1798131600000-InternationalTrials';
 import { internationalCandidate } from './trial-registry';
 import { Expansion1798128000000 } from '../database/migrations/r0/1798128000000-Expansion';
-import { expansionObjects, verifyExpansion, expansionAccess } from './expansion-schema';
+import { expansionTables, verifyExpansion, expansionAccess } from './expansion-schema';
 import { Trading1798124400000 } from '../database/migrations/r0/1798124400000-Trading';
 import { Operations1798120800000 } from '../database/migrations/r0/1798120800000-Operations';
 import { createHash } from 'node:crypto';
@@ -126,6 +126,7 @@ export const stockRead = [...stockLogs, 'r1_documents', 'inv_batches'];
 export const booksRead = ['r2_journal', 'r2_values', 'r2_file_scope'];
 async function verifyAccess(db: EntityManager, role: string, operations: boolean, trading: boolean, expansion: boolean) {
   const tables = operations ? [...readable, ...stockRead, ...(trading ? booksRead : [])] : readable;
+  const registered = expansion ? await expansionTables(db) : [];
   const extra = expansion ? await expansionAccess(db) : { read: [], insert: [] };
   const writable = operations ? [...mutable, 'r1_documents'] : mutable;
   await limitedRole(db, role);
@@ -160,13 +161,13 @@ async function verifyAccess(db: EntityManager, role: string, operations: boolean
     AND c.relkind=CASE WHEN c.relname IN ('biz_projects','inv_batches','r3_hourly','r3_latest') THEN 'v'::"char" ELSE 'r'::"char" END`,
     [
       role,
-      [...tables, ...(expansion ? expansionObjects : [])],
+      [...tables, ...registered],
       [...appendOnly, ...writable, ...(operations ? stockLogs : []), ...(trading ? booksRead : []), ...extra.insert],
       writable,
       [...tables, ...extra.read],
     ],
   );
-  check(shape.total === tables.length + (expansion ? expansionObjects.length : 0) && shape.ok, '专库对象或列授权不一致');
+  check(shape.total === tables.length + registered.length && shape.ok, '专库对象或列授权不一致');
 }
 
 async function verifyOperations(db: EntityManager, role: string) {
@@ -248,7 +249,7 @@ async function verifyStructure(db: EntityManager, operations: boolean, trading: 
       [
         ...readable,
         ...(trading ? booksRead : []),
-        ...(expansion ? expansionObjects : []),
+        ...(expansion ? await expansionTables(db) : []),
         ...(operations ? [...stockRead, 'r1_no', 'inv_ledger_seq_seq'] : []),
         'r0_code',
         'r0_migrations_id_seq',

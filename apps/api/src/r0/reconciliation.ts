@@ -1,3 +1,4 @@
+import { verifyFailures } from './failed-ticket';
 import { verifyRelief } from './shift-relief';
 import { checkRetail } from './retail-ledger';
 import { checkExpenses } from './expense-ledger';
@@ -12,6 +13,7 @@ export async function reconcile(t: Business, sources: Doc[], end: string, books:
   checkExpenses(t, final, end);
   const retail = checkRetail(t, sources, end);
   await verifyRelief(t, sources);
+  await verifyFailures(t, sources);
   const movements = await t.x.db.query(
     `SELECT l.id,l.qty,v.amount,sum(e.qty)::text AS remaining
  FROM r1_lots l JOIN inv_ledger e ON e.lot=l.id JOIN r1_documents d ON d.id=l.doc
