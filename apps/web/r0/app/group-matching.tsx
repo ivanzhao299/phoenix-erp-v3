@@ -2,21 +2,24 @@ import { useState } from 'react';
 import { TrialPanel, money, type Source, type TrialProps } from './trial-panel';
 
 type Value = Source & { amount: string; digits: number; currency: string };
-type Offer = Value & {
-  internal: string;
-  book: string;
-  own: boolean;
-  used: boolean;
-  links: (Source & { amount: string })[];
-};
-type Pair = Value & {
-  internal: string;
-  own: boolean;
-  origin: boolean;
-  reversing: boolean;
-  sale: string;
-  buy: string;
-};
+type ReviewHold = { hold: '' | 'PENDING' | 'CHANGED' };
+type Offer = Value &
+  ReviewHold & {
+    internal: string;
+    book: string;
+    own: boolean;
+    used: boolean;
+    links: (Source & { amount: string })[];
+  };
+type Pair = Value &
+  ReviewHold & {
+    internal: string;
+    own: boolean;
+    origin: boolean;
+    reversing: boolean;
+    sale: string;
+    buy: string;
+  };
 type Board = {
   enabled: boolean;
   offers: Offer[];
@@ -48,7 +51,7 @@ export function GroupDesk(props: TrialProps) {
   return (
     <>
       <p>
-        按原单入账金额配对，同一笔收付不改变可配额度。此处不核销往来，也不生成财务抵销分录。配对与撤销由销售仓发起。
+        按原单扣除已入账退货和折让后的净额配对，收付款不改变可配额度。此处不核销往来，也不生成财务抵销分录。配对与撤销由销售仓发起。
       </p>
       <label>
         业务仓
@@ -110,6 +113,8 @@ export function GroupDesk(props: TrialProps) {
                 <p>
                   可配 {money(d.amount, d.digits)} {d.currency}
                 </p>
+                {d.hold === 'PENDING' && <p>原单冲减待复核，暂停配对。</p>}
+                {d.hold === 'CHANGED' && <p>原单净额已变，请先退回或撤销占用，再撤回申报并按净额重报。</p>}
                 {enabled && d.own && maker && !d.used && (
                   <button onClick={() => edit({ task: 'withdraw', doc: d, label: '撤回申报' })}>
                     撤回申报
@@ -149,18 +154,25 @@ export function GroupDesk(props: TrialProps) {
                   <strong>
                     {d.code} · {d.internal}
                   </strong>
-                  <span className="tag">{stages[d.stage]}</span>
+                  <span className="tag">
+                    {d.hold && d.stage !== 'REVERSING' ? '配对暂停' : stages[d.stage]}
+                  </span>
                 </header>
                 <p>
                   销售 {d.sale} · 采购 {d.buy} · {money(d.amount, d.digits)} {d.currency}
                 </p>
+                {d.hold && (
+                  <p>{d.hold === 'PENDING' ? '原单冲减待复核' : '原单净额已变'}，不可作为配对依据。</p>
+                )}
                 {enabled && d.origin && (
                   <div className="tiles">
                     {reviewer && !d.own && d.stage === 'PENDING' && (
                       <>
-                        <button onClick={() => edit({ label: '核准配对', task: 'approve', doc: d })}>
-                          核准配对
-                        </button>
+                        {!d.hold && (
+                          <button onClick={() => edit({ label: '核准配对', task: 'approve', doc: d })}>
+                            核准配对
+                          </button>
+                        )}
                         <button onClick={() => edit({ label: '退回配对', task: 'reject', doc: d })}>
                           退回配对
                         </button>

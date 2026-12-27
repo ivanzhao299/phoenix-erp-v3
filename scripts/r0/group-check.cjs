@@ -44,7 +44,7 @@ exports.checkGroup = async (ctx, f) => {
     purchaseUnit: '包',
   });
   const sku = await add('sku', { use: '采购及生产领用', material });
-  const party = await add('supplier', { term: '30', currency: 'CNY' });
+  const party = await add('supplier', { term: '30', currency: 'CNY', bank: 'fixture-ref' });
   const act = (u, task, data) => op(u, 'trade', { task, warehouse: hub, proof, ...data });
   const request = await act(buyer, 'request', { project: await add('project', {}), sku, quantity: '10' });
   const approved = await act(qc, 'approveRequest', ref(request));
@@ -176,10 +176,127 @@ exports.checkGroup = async (ctx, f) => {
   assert.equal((await read(clerk)).offers[0].amount, '598');
   if (process.argv.includes('--group-browser'))
     await require('./group-browser.cjs').verify(ctx, f, foreign, warehouse);
+  assert.deepEqual(await fingerprint(), before);
+  // Adjustment requests must not interfere with settlement. Net matching changes
+  // only after an approved return or allowance, then requires a fresh declaration.
+  if (!process.argv.includes('--group-browser')) {
+    const treasury = await member('group-sales-approval', 'treasury,post');
+    const accounts = await require('./settlement-check.cjs').officers(f, '0');
+    const received = await accounts.pay(signed, '1', 'group-collection');
+    const view = async () => (await read(clerk)).offers.find((o) => o.id === left.id);
+    assert.equal((await view()).amount, '598');
+    const reversal = await f.act(accounts.prepare, 'reverseApply', ref(received));
+    await f.act(accounts.check, 'reversePayment', {
+      ...ref(reversal),
+      file: await f.upload(accounts.check, accounts.account),
+      external: 'group-reverse',
+    });
+    assert.equal((await view()).amount, '598');
+    // Settle enough to split a subsequent return between open AR and a refund.
+    await accounts.pay(signed, '5.50', 'group-partial-collection');
+    assert.equal((await view()).amount, '598');
+    const request = await run(clerk, 'match', match);
+    const discount = async (external) =>
+      f.act(f.selling, 'discount', {
+        ...ref(signed),
+        amount: '1',
+        external,
+        file: await f.upload(f.selling, warehouse),
+      });
+    const hold = await discount('group-discount-reject');
+    assert.equal((await view()).hold, 'PENDING');
+    await assert.rejects(run(reviewer, 'approve', ref(request)), /冲减/);
+    await f.act(treasury, 'rejectAdjustment', ref(hold));
+    assert.equal((await view()).hold, '');
+    const fullReturn = process.argv.includes('--group-return');
+    const change = fullReturn
+      ? await f.act(f.selling, 'return', {
+          ...ref(signed),
+          qty: 3,
+          external: 'group-return',
+          file: await f.upload(f.selling, warehouse),
+        })
+      : await discount('group-discount');
+    const creditNote = await f.act(treasury, 'approveReturn', ref(change));
+    const liability = await db.query(
+      "SELECT debt,amount::text FROM r2_journal WHERE doc=$1 AND credit='DUE_OUT'",
+      [creditNote.id],
+    );
+    assert.deepEqual(liability, [{ debt: creditNote.id, amount: fullReturn ? '550' : '50' }]);
+    const changed = await fingerprint();
+    assert.equal((await view()).hold, 'CHANGED');
+    assert.equal((await view()).amount, '0');
+    for (const side of [warehouse, hub]) {
+      const affected = (await read(clerk, side)).pairs.filter((p) => [tail.id, request.id].includes(p.id));
+      assert.equal(affected.length, 2);
+      assert.ok(affected.every((p) => p.hold === 'CHANGED'));
+    }
+    await assert.rejects(run(reviewer, 'approve', ref(request)), /冲减/);
+    await run(reviewer, 'reject', ref(request));
+    const activeTail = (await read(clerk)).pairs.find((p) => p.id === tail.id);
+    const remove = await run(clerk, 'reverse', ref(activeTail));
+    await run(reviewer, 'confirmReverse', ref(remove));
+    await assert.rejects(run(clerk, 'match', link(right, '1')), /冲减/);
+    await run(seller, 'withdraw', ref(left));
+    await assert.rejects(run(seller, 'declare', ar), /金额/);
+    const line = (await read(seller)).rows.find((row) => row.id === signed.id);
+    if (fullReturn) assert.equal(line, undefined);
+    else assert.equal(line.amount, '500');
+    const netSale = !fullReturn && (await run(seller, 'declare', { ...ar, amount: '500' }));
+    assert.deepEqual(await fingerprint(), changed);
+    const buyerCheck = await member('group-purchase-approval', 'treasury,post', foreign);
+    const payments = await require('./settlement-check.cjs').officers(
+      {
+        act,
+        seed: add,
+        member: (login, duties) => member('ap-' + login, duties, foreign),
+        ref,
+        warehouse: hub,
+        upload,
+      },
+      '10',
+    );
+    await payments.pay(purchase, '5.96', 'group-paid');
+    assert.equal((await read(supplier, hub)).offers.find((o) => o.id === right.id).amount, '598');
+    const credit = await act(buyer, 'purchaseBack', {
+      ...ref(purchase),
+      kg: '1',
+      external: 'group-purchase-back',
+      file: await upload(buyer),
+    });
+    const apLine = async () => (await read(supplier, hub)).offers.find((o) => o.id === right.id);
+    assert.equal((await apLine()).hold, 'PENDING');
+    const returned = await act(buyerCheck, 'approvePurchaseBack', ref(credit));
+    assert.deepEqual(
+      await db.query("SELECT debt,amount::text FROM r2_journal WHERE doc=$1 AND debit='DUE_IN'", [
+        returned.id,
+      ]),
+      [{ debt: returned.id, amount: '4' }],
+    );
+    assert.equal((await apLine()).hold, 'CHANGED');
+    const adjusted = await fingerprint();
+    await run(supplier, 'withdraw', { ...ref(right), warehouse: hub });
+    const netPurchase = await run(supplier, 'declare', { ...ap, amount: '592' });
+    if (netSale) {
+      const reissued = await run(clerk, 'match', {
+        ...ref(netSale),
+        other: netPurchase.id,
+        otherVersion: netPurchase.version,
+        amount: '5',
+      });
+      await run(reviewer, 'approve', ref(reissued));
+      assert.equal((await read(clerk, hub)).offers.find((o) => o.id === netPurchase.id).amount, '92');
+    }
+    assert.deepEqual(await fingerprint(), adjusted);
+    console.log(
+      'R33_ADJUST=PASS settlement=unchanged reversal=unchanged pending=held approval=denied AR=' +
+        (fullReturn ? '0' : '500') +
+        ' AP=592',
+    );
+  }
   await configureTrial(ctx.args, '33', false);
   await assert.rejects(run(clerk, 'match', match), /启用/);
   assert.equal((await read(clerk)).enabled, false);
-  assert.deepEqual(await fingerprint(), before);
   console.log(
     'R33_GROUP=PASS real-AR/AP=600/600 dual=598+2 reversal=598 race=1 revoked=4 partial=hidden replay=once journal-and-inventory=unchanged',
   );

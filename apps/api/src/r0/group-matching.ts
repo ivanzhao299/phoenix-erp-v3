@@ -45,9 +45,8 @@ function relation(x: Operations, d: Doc, who: Actor, duty: Duty) {
     return r;
 }
 
-// Pair original transaction amounts, not open balances. Collection or payment
-// changes receivables and payables, but never changes the transaction amount. Matching
-// never pays, writes off, reserves stock or changes a company's subledger.
+// A settlement changes the open balance only. Posted concessions and returns
+// change the transaction itself, including the part already paid and now refundable.
 async function source(x: Operations, d: Doc, cache = new Map<string, Business>()) {
   let t = cache.get(d.anchor);
   if (!t) {
@@ -73,7 +72,54 @@ async function source(x: Operations, d: Doc, cache = new Map<string, Business>()
       v.digits === String(t.digits),
     '原单分录或币种不一致',
   );
-  return { gross: BigInt(f.amount), t };
+  const requests = t.by('adjust', d.id);
+  const posted = requests.filter((q) => q.stage === 'POSTED');
+  const reductions = (ar ? ['return', 'discount'] : ['purchaseBack']).flatMap((kind) => t.by(kind, d.id));
+  const remaining = new Set(posted.map((q) => q.id));
+  let net = BigInt(f.amount);
+  for (const change of reductions) {
+    const data = meta(change);
+    const request = posted.find((q) => q.id === data.request);
+    const rows = t.facts.filter(
+      (r) => r.doc === change.id && (ar ? r.debit === 'SALES' : r.credit === 'STOCK'),
+    );
+    const amount = BigInt(data.amount);
+    ensure(
+      request &&
+        remaining.delete(request.id) &&
+        change.stage === 'POSTED' &&
+        request.data.referenceVersion === d.version &&
+        change.anchor === d.anchor &&
+        request.anchor === d.anchor &&
+        change.kind === 't.' + meta(request).task &&
+        meta(request).amount === data.amount &&
+        data.party === v.party &&
+        data.currency === t.currency &&
+        change.data.lot === d.data.lot &&
+        amount > 0n &&
+        rows.length > 0 &&
+        rows.length <= 2 &&
+        new Set(rows.map((r) => r.debt)).size === rows.length &&
+        rows.every(
+          (r) =>
+            BigInt(r.amount) > 0n &&
+            r.version === change.version &&
+            r.party === v.party &&
+            r.lot === d.data.lot &&
+            r.day === change.data.day &&
+            'currency' in r &&
+            r.currency === t.currency &&
+            (ar
+              ? (r.credit === 'AR' && r.debt === d.id) || (r.credit === 'DUE_OUT' && r.debt === change.id)
+              : (r.debit === 'AP' && r.debt === d.id) || (r.debit === 'DUE_IN' && r.debt === change.id)),
+        ) &&
+        rows.reduce((sum, r) => sum + BigInt(r.amount), 0n) === amount,
+      '原单冲减依据或分录不符',
+    );
+    net -= amount;
+  }
+  ensure(!remaining.size && net >= 0n, '冲减未完整入账或超过原交易金额');
+  return { net, pending: requests.some((q) => q.stage === 'PENDING'), t };
 }
 
 function committed(x: Operations, id: string, except?: string) {
@@ -147,15 +193,15 @@ export async function groupBoard(x: Operations) {
         x.docs.some((q) => q.kind === 't.groupOffer' && q.stage === 'ACTIVE' && q.data.ref === d.id)
       )
         continue;
-      const { gross } = await source(x, d, cache);
-      if (gross > 0n)
+      const { net, pending } = await source(x, d, cache);
+      if (net > 0n && !pending)
         rows.push({
           ...base(d),
           peer: x.c.index.get(rule.data.peer)!.data.name,
           party: x.c.index.get(rule.data.party)!.data.name,
           scopeId: rule.id,
           scopeVersion: rule.version,
-          amount: String(gross),
+          amount: String(net),
           currency: meta(d).currency,
           digits: +meta(d).digits,
         });
@@ -166,18 +212,21 @@ export async function groupBoard(x: Operations) {
       d.kind === 't.groupPair' &&
       (d.anchor === w.id || offers.some((o) => o.id === meta(d).other && o.anchor === w.id)),
   );
-  const available = async (d: Doc) => {
-    const original = x.get(d.data.ref, meta(d).book === 'AR' ? 't.signed' : 't.receipt', ['POSTED']);
-    const { gross } = await source(x, original, cache);
-    const used = committed(x, d.id);
-    ensure(gross === BigInt(meta(d).amount) && gross >= used, '原单基础或配对合计不符');
-    return String(gross - used);
-  };
+  const capacities = new Map<string, { amount: string; hold: string }>();
+  for (const offer of offers) {
+    const original = x.get(offer.data.ref, meta(offer).book === 'AR' ? 't.signed' : 't.receipt', ['POSTED']);
+    const { net, pending } = await source(x, original, cache);
+    const used = committed(x, offer.id);
+    const declared = BigInt(meta(offer).amount);
+    ensure(declared >= used && declared >= net, '原单基础或配对合计不符');
+    const hold = net !== declared ? 'CHANGED' : pending ? 'PENDING' : '';
+    capacities.set(offer.id, { amount: hold ? '0' : String(net - used), hold });
+  }
   const details = [];
   for (const d of offers.filter((q) => q.anchor === w.id)) {
     const links = [];
     for (const other of offers.filter((o) => opposite(d, o) || opposite(o, d))) {
-      const amount = await available(other);
+      const { amount } = capacities.get(other.id)!;
       if (BigInt(amount) > 0n && x.c.can(x.a, 'groupMatch', x.c.index.get(other.anchor)!))
         links.push({ ...base(other), amount });
     }
@@ -187,7 +236,7 @@ export async function groupBoard(x: Operations) {
       book: meta(d).book,
       currency: meta(d).currency,
       digits: +meta(d).digits,
-      amount: await available(d),
+      ...capacities.get(d.id)!,
       links,
       own: d.author === x.a.id,
       used: committed(x, d.id) > 0n,
@@ -201,6 +250,9 @@ export async function groupBoard(x: Operations) {
       ...base(d),
       own: x.a.id === d.author,
       origin: d.anchor === w.id,
+      hold: ['PENDING', 'ACTIVE', 'REVERSING'].includes(d.stage)
+        ? capacities.get(d.data.ref!)?.hold || capacities.get(meta(d).other)?.hold || ''
+        : '',
       reversing: x.a.id === d.data.signer,
       internal: meta(d).internal,
       amount: meta(d).amount,
@@ -234,8 +286,9 @@ export async function group(x: Operations) {
       !x.docs.some((p) => p.kind === 't.groupOffer' && p.stage === 'ACTIVE' && p.data.ref === d.id),
       '原单已申报',
     );
-    const { gross, t } = await source(x, d);
-    ensure(gross > 0n && b.amount === String(gross), '原单金额已变化');
+    const { net, pending, t } = await source(x, d);
+    ensure(!pending, '原单存在待复核冲减');
+    ensure(net > 0n && b.amount === String(net), '原单金额已变化');
     const internal = normalize(field(b.internal, '内部对账编号', 64));
     ensure(/^[a-z0-9][a-z0-9._-]{0,63}$/.test(internal), '内部对账编号无效');
     return x.create('t.groupOffer', 'ACTIVE', w, {
@@ -252,7 +305,7 @@ export async function group(x: Operations) {
         peer: rule.data.peer,
         currency: t.currency,
         digits: String(t.digits),
-        amount: String(gross),
+        amount: String(net),
       },
     });
   }
@@ -307,9 +360,10 @@ export async function group(x: Operations) {
     if (!reverse && task !== 'confirmReverse') {
       checkOffer(x, d, x.user(d.author), 'groupMatch');
       if (p) checkOffer(x, d, x.user(p.author), 'groupMatch');
-      const { gross } = await source(x, src);
+      const { net, pending } = await source(x, src);
+      ensure(!pending && net === BigInt(meta(d).amount), '原单冲减待核或已入账，请核对申报');
       const used = committed(x, d.id, p?.id);
-      ensure(used + amount <= gross && gross === BigInt(meta(d).amount), '金额超过双边可配余额');
+      ensure(used + amount <= net, '金额超过双边可配余额');
     } else if (p && task === 'confirmReverse') checkOffer(x, d, x.user(p.data.signer), 'groupMatch');
   }
   const v = meta(left);
