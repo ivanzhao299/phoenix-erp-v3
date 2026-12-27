@@ -48,6 +48,8 @@ exports.verify = async (ctx, f, foreign, warehouse, hub, reissue) => {
       await peer.button('核准配对').waitFor({ state: 'detached' });
       await button('刷新业务').click();
       await page.getByText('可配 0.00 CNY', { exact: true }).first().waitFor();
+      await page.getByText(/原单 3 枚/).first().waitFor();
+      await page.getByText('单位不同，仅核对金额，货物关系待核。', { exact: true }).first().waitFor();
       await button('申请撤销配对').first().click();
       await submit('申请撤销配对');
       await page.getByText('待撤销复核', { exact: true }).first().waitFor();
