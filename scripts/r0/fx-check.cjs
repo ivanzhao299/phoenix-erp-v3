@@ -106,6 +106,23 @@ async function check(ctx, f) {
         await reader.button('核准报价').click();
         await reader.submit('核准报价');
         await reader.page.getByText('已失效', { exact: true }).waitFor();
+        await button('刷新业务').click();
+        await button('申请替代').click();
+        await page.getByLabel('替代汇率').fill('7.15');
+        await page.getByLabel('替代报价来源').fill('更正报价');
+        const revised = await sharp({ create: { width: 6, height: 5, channels: 3, background: 'orange' } })
+          .png()
+          .toBuffer();
+        await page
+          .locator('input[type=file]')
+          .setInputFiles({ name: 'replacement.png', mimeType: 'image/png', buffer: revised });
+        await submit('申请替代');
+        await reader.button('刷新业务').click();
+        await reader.button('核准报价').click();
+        await reader.submit('核准报价');
+        await reader.page.getByText('已替代', { exact: true }).first().waitFor();
+        await button('刷新业务').click();
+        await page.getByText('替代原报价', { exact: false }).first().waitFor();
       },
     );
   }
@@ -149,13 +166,90 @@ async function check(ctx, f) {
   await assert.rejects(approve(lead, next), /授权/);
   await appDb.query("UPDATE r0_records SET state='ACTIVE' WHERE id=$1", [maker.grant]);
   await approve(lead, next);
+  const base = rows.find((r) => r.stage === 'ACTIVE');
+  const replacement = (value, p = {}) => submit({ ...ref(base), task: 'replaceQuote', rate: value, ...p });
+  await assert.rejects(replacement('7.20', { file: base.file }), /凭据/);
+  await assert.rejects(replacement('7.20', { version: base.version + 1 }), /版本/);
+  const r1 = await replacement('7.20', { use: '期末', from: rate.until }),
+    r2 = await replacement('7.21');
+  await assert.rejects(approve(maker, r1), /自然人/);
+  const before = (await open(lead)).rows;
+  assert.equal(before.find((r) => r.id === base.id).stage, 'ACTIVE');
+  assert.equal(before.find((r) => r.id === r1.id).use, base.use);
+  assert.equal(before.find((r) => r.id === r1.id).from, base.from);
+  const racing = await Promise.allSettled([approve(lead, r1), approve(other, r2, peer)]);
+  assert.equal(racing.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.match(racing.find((r) => r.status === 'rejected').reason.message, /版本/);
+  const after = (await open(lead)).rows;
+  const current = after.filter((r) => r.from === base.from && r.stage === 'ACTIVE');
+  assert.equal(current.length, 1);
+  assert.equal(current[0].replaces, base.code);
+  assert.equal(current[0].originalVersion, base.version);
+  const old = after.find((r) => r.id === base.id);
+  assert.equal(old.stage, 'SUPERSEDED');
+  assert.equal(old.replacedBy, current[0].code);
+  assert.equal(old.rate, base.rate);
+  const [locked] = await appDb.query('SELECT snapshot FROM r1_steps WHERE doc=$1 AND version=$2', [
+    base.id,
+    base.version,
+  ]);
+  assert.equal(locked.snapshot.data.trade.rate, base.rate);
+  assert.equal(locked.snapshot.stage, 'ACTIVE');
+  assert.ok((await call(lead, 'file', { id: base.file, document: base.id })).bytes);
+  await assert.rejects(replacement('7.22'), /版本/);
+  await op(lead, 'fx', {
+    ...ref(after.find((r) => r.stage === 'PENDING')),
+    task: 'rejectQuote',
+    warehouse,
+    proof,
+  });
+  const third = await replacement('7.24', ref(current[0]));
+  await appDb.query("UPDATE r0_records SET state='FROZEN' WHERE id=$1", [maker.grant]);
+  await assert.rejects(approve(lead, third), /授权/);
+  await appDb.query("UPDATE r0_records SET state='ACTIVE' WHERE id=$1", [maker.grant]);
+  await approve(lead, third);
+  const editions = (await open(lead)).rows;
+  const middle = editions.find((r) => r.id === current[0].id);
+  const newest = editions.find((r) => r.id === third.id);
+  assert.equal(middle.replaces, base.code);
+  assert.equal(middle.replacedBy, newest.code);
+  assert.equal(newest.replaces, middle.code);
+  const { load } = require('../../apps/api/dist/r0/workflow');
+  const { Operations } = require('../../apps/api/dist/r0/operations-store');
+  const { replayForeignAmount } = require('../../apps/api/dist/r0/fx-quotes');
+  const direction = {
+    company: base.company,
+    fromCurrency: base.fromCurrency,
+    currency: base.currency,
+    use: base.use,
+  };
+  const saved = lockAmount([base], direction, base.from, 10000n, 2, 2);
+  const replay = async (person, patch = {}) =>
+    appDb.transaction(async (tx) => {
+      const x = await new Operations(
+        tx,
+        await load(tx),
+        person,
+        { warehouse },
+        require('node:crypto').randomUUID(),
+      ).init();
+      return replayForeignAmount(x, { ...saved, ...patch });
+    });
+  assert.deepEqual(await replay(lead), saved);
+  await assert.rejects(replay(outsider), /权限/);
+  await assert.rejects(replay(lead, { version: 1 }), /核准版/);
+  await assert.rejects(replay(lead, { local: saved.local + 1n }), /本币金额/);
+  await assert.rejects(replay(lead, { rate: newest.rate }), /版本/);
+  assert.notEqual(lockAmount([newest], direction, base.from, 10000n, 2, 2).local, saved.local);
+  console.log('R33_REPLACEMENT=PASS concurrent=1 chain=3 history=retained scope=locked');
   // An unapproved quote cannot change or block the R2 close.
   await submit({ use: '期末' });
   await configureTrial(args, '33', false);
   await assert.rejects(submit(), /未启用/);
   assert.equal((await open(lead)).enabled, false);
   const history = (await open(lead)).rows;
-  assert.equal(history.length, 4);
+  assert.equal(history.length, 7);
+  assert.deepEqual(await replay(lead), saved);
   assert.equal(history.filter((r) => r.stage === 'PENDING').length, 1);
   assert.equal(
     (
