@@ -43,12 +43,15 @@ exports.verify = async (ctx, f, foreign, warehouse, hub, reissue) => {
       await peer.button('退回配对').waitFor();
       await f.act(auditor, 'rejectAdjustment', f.ref(hold));
       await peer.button('刷新业务').click();
+      const review = peer.page.locator('article').filter({has: peer.button('核准配对')});
+      await review.getByText(/销售依据 .*净数量 3 枚/).waitFor();
+      await review.getByText(/采购依据 .*净数量 99700 g/).waitFor();
       await peer.button('核准配对').click();
       await peer.submit('核准配对');
       await peer.button('核准配对').waitFor({ state: 'detached' });
       await button('刷新业务').click();
       await page.getByText('可配 0.00 CNY', { exact: true }).first().waitFor();
-      await page.getByText(/原单 3 枚/).first().waitFor();
+      await page.getByText(/原单 3 枚 · 已退 0 · 净数量 3 枚/).first().waitFor();
       await page.getByText('单位不同，仅核对金额，货物关系待核。', { exact: true }).first().waitFor();
       await button('申请撤销配对').first().click();
       await submit('申请撤销配对');
