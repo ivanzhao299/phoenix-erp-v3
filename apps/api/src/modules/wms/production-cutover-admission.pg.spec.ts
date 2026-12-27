@@ -29,6 +29,26 @@ import { readProductionCutoverEvidence } from './production-cutover-evidence';
 import { executeBoundCutover,HostPermit,recoverCutoverOutcome } from './production-cutover-session';
 import { applyApprovedProductionCutover } from './production-cutover-executor';
 
+// The manifest, executor and database trigger all use the real Singapore date.
+// Give a positive case its full 60s CI budget before the next date change.
+// Wait only before a case, never between approval and execution or after a refusal.
+function rolloverDelay(now: number): number {
+  const date = singaporeBusinessDate(new Date(now));
+  const midnight = Date.parse(date + 'T00:00:00+08:00') + 86_400_000;
+  const remaining = midnight - now;
+  return remaining <= 60_000 ? remaining + 250 : 0;
+}
+
+it('defers only starts in the last Singapore minute and preserves the real day boundary', () => {
+  const midnight = Date.parse('2026-12-31T16:00:00.000Z');
+  expect(rolloverDelay(midnight - 60_001)).toBe(0);
+  expect(rolloverDelay(midnight - 60_000)).toBe(60_250);
+  expect(rolloverDelay(midnight - 1)).toBe(251);
+  expect(rolloverDelay(midnight)).toBe(0);
+  expect(singaporeBusinessDate(new Date(midnight - 1))).toBe('2026-12-31');
+  expect(singaporeBusinessDate(new Date(midnight))).toBe('2027-01-01');
+});
+
 const url=process.env.OFFICIAL_INVENTORY_PG_URL;
 (url?describe:describe.skip)('trusted cutover admission — isolated roles and actual PostgreSQL 18 connections',()=>{
   let db:DataSource,apiDb:DataSource,issuerDb:DataSource,executorDb:DataSource;const connections:DataSource[]=[],createdRoles:string[]=[];
@@ -80,6 +100,11 @@ const url=process.env.OFFICIAL_INVENTORY_PG_URL;
       await db.query(`ALTER TABLE inv_ledger DROP CONSTRAINT ${identifier(row.conname)}`);
     const q=db.createQueryRunner();await q.connect();try{await new ProductionCutoverEvidenceBarriers1795025712607().up(q);await migration.up(q);await new CutoverStateReceipts1795400300000().up(q);await extensionMigration.up(q);}finally{await q.release();}
   });
+  beforeEach(async () => {
+    const [{ instant }] = await db.query('SELECT clock_timestamp() AS instant');
+    const delay = Math.max(rolloverDelay(instant.getTime()), rolloverDelay(Date.now()));
+    if (delay) await new Promise<void>((done) => setTimeout(done, delay));
+  }, 70_000);
   afterAll(async()=>{
     for(const connection of connections)if(connection.isInitialized)await connection.destroy();
     if(db?.isInitialized){
