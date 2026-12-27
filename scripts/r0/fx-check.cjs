@@ -126,6 +126,32 @@ async function check(ctx, f) {
     assert.equal(desk.rows.length,0);
     assert.ok(desk.prices.every(p=>!p.file&&!p.provider));
     assert.equal(r.paid,'71800');
+    const early = { at:'2026-04-20T00:00:00Z', amount:'10', price:prices[1] };
+    const later = { at:boundary.reverseAt, amount:'5', price:prices[1] };
+    const {preview:many} = await preview({installments:[early,later]});
+    assert.deepEqual(many.stages.map(s => s.raw),['10000','6000','1000','3000','500','2500']);
+    assert.deepEqual(many.stages.map(s => s.carrying),['70000','28000','21000','21000','17500','0']);
+    assert.deepEqual(many.stages.map(s => s.released),['0','42000','7000','0','3500','17500']);
+    assert.deepEqual(many.stages.map(s => s.gain),['0','600','100','0','50','750']);
+    assert.deepEqual(many.stages.map(s => s.payableGain),['0','-600','-100','0','-50','-750']);
+    assert.equal(many.receivable.mark,'600');
+    assert.equal(many.receivable.reverse,'-600');
+    assert.equal(many.paid,'71500');
+    assert.equal(many.receivable.realized,'1500');
+    assert.equal(many.payable.realized,'-1500');
+    const next = { ...later, at:'2026-05-01T00:00:00Z', price:prices[3] };
+    const revised = { lastAt:'2026-05-02T00:00:00Z', installments:[later,next] };
+    const {preview:switched} = await preview(revised);
+    assert.deepEqual(switched.stages.slice(-3).map(s=>s.id),[prices[1].id,prices[3].id,prices[3].id]);
+    assert.equal(switched.paid,'71700');
+    await assert.rejects(preview({...revised,installments:[later,{...next,price:prices[1]}]}),/版本/);
+    for (const installments of [
+      null,{},[null],[early,early],[later,early],[{...early,at:data.markAt}],
+      [{...early,at:data.lastAt}],[{...early,amount:'40'}],[{...early,amount:'0'}],
+      [{...early,price:null}],[{...early,price:prices[3]}],[{...early,amount:'1.001'}],
+      [{...early,price:{...early.price,version:99}}],Array(31).fill(early),
+    ]) await assert.rejects(preview({installments}));
+    console.log('R33_INSTALLMENTS=PASS before=10 after=5 balance=25 mark=6 reverse=-6 AR=15 AP=-15 invalid=14');
     assert.deepEqual(r.stages.map(s => s.local),['70000','42600','28800','29200']);
     assert.deepEqual(r.receivable,{first:'600',mark:'800',reverse:'-800',last:'1200',realized:'1800',remaining:'0',carrying:'0'});
     assert.deepEqual(r.payable,{first:'-600',mark:'-800',reverse:'800',last:'-1200',realized:'-1800',remaining:'0',carrying:'0'});
@@ -150,6 +176,12 @@ async function check(ctx, f) {
           const {preview:rounded} = await preview({...other,principal:'1.005',firstAmount:'0.001'});
           assert.equal(rounded.stages[0].local,'704');
           assert.equal(rounded.receivable.carrying,'0');
+          const {preview:tail}=await preview({...other,principal:'1.005',firstAmount:'0.335',
+            installments:[{...early,price:other.prices[1],amount:'0.335'}]});
+          assert.deepEqual(tail.stages.map(s => s.released),['0','235','234','0','235']);
+          assert.equal(tail.receivable.carrying,'0');
+          assert.equal(BigInt(tail.paid)-704n,BigInt(tail.receivable.realized));
+          console.log('R33_THIRDS=PASS raw=1005 carried=704 released=235+234+235 tail=0');
         }
       }
     }
@@ -212,6 +244,16 @@ async function check(ctx, f) {
         await page.getByText(/应付累计已实现损益 -18.00/).waitFor();
         await page.getByText(/期末（Asia\/Vientiane）2026-04-30T16:59:59.999Z/).waitFor();
         await page.getByText(/2026-05 转回时刻 2026-04-30T17:00:00.000Z/).waitFor();
+        await button('增加中间收付').click();
+        await page.getByLabel('中间收付原额').fill('10');
+        await page.getByLabel('中间收付时刻（UTC）').fill('2026-04-20T00:00');
+        await button('按核准报价试算').click();
+        await page.getByText('累计收付折合 716.00 CNY').waitFor();
+        await page.getByText(/冲销账面 70.00 · 应收损益 1.00 · 应付损益 -1.00 · 未结原币 30.00/).waitFor();
+        await page.getByText(/重估前账面 210.00 · 重估后账面 216.00/).waitFor();
+        await button('移除末笔中间收付').click();
+        await page.getByText('累计收付折合 716.00 CNY').waitFor({state:'detached'});
+        console.log('R33_INSTALLMENTS_BROWSER=PASS three=716 partial=70 remaining=30 mark=6');
         await page.getByLabel('尾款时刻（UTC）').fill('2026-04-30T16:00');
         await button('按核准报价试算').click();
         await page.getByRole('alert').filter({hasText:/次期/}).waitFor();

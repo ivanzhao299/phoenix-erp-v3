@@ -45,27 +45,64 @@ export function previewRates(
   ensure(periodOf(at[3]) === boundary.nextPeriod, '单次重估试算的尾款必须发生在次期');
   const prices = input.prices;
   ensure(Array.isArray(prices) && prices.length === 4, '请核对报价版本');
-  const stages = ['交易', '收付', '期末', '收付'].map((use, i) => {
-    const expected = prices[i];
-    ensure(expected && typeof expected === 'object', '缺少已核准的直接报价');
+  const extra = input.installments === undefined ? [] : input.installments;
+  ensure(Array.isArray(extra) && extra.length <= 30, '中间收付最多三十笔', 400);
+  let prev = at[1];
+  let left = raw - part;
+  let unmarked = left;
+  const others = extra.map(row => {
+    ensure(row && typeof row === 'object' && !Array.isArray(row), '分次收付行无效', 400);
+    const time = quoteTime(row.at);
+    ensure(prev < time && time < at[3] && time !== at[2], '中间收付须逐次递增，且不可占用期末重估时刻');
+    const value = fixed(row.amount, fromDigits);
+    ensure(value < left, '中间收付应保留正数尾款');
+    left -= value;
+    if (time < at[2]) unmarked -= value;
+    prev = time;
+    return { time, value, price: row.price };
+  });
+  function apply(use: string, time: string, value: bigint, expected: unknown) {
+    ensure(expected && typeof expected === 'object' && !Array.isArray(expected), '缺少已核准的直接报价');
     const result = lockAmount(active,
-      { company, currency, fromCurrency: unit.data.currency, use }, at[i],
-      [raw, part, raw - part, raw - part][i], fromDigits, digits, expected);
+      { company, currency, fromCurrency: unit.data.currency, use }, time,
+      value, fromDigits, digits, expected as Pick<Quote, 'id' | 'version' | 'rate'>);
     const row = active.find((r) => r.id === result.id);
     ensure(row && row.precision === String(fromDigits), '原币精度与核准报价不符');
     return { ...result, code: row.code };
+  }
+  const initial = apply('交易', at[0], raw, prices[0]);
+  const first = apply('收付', at[1], part, prices[1]);
+  const end = apply('期末', at[2], unmarked, prices[2]);
+  const last = apply('收付', at[3], left, prices[3]);
+  const middle = others.map(r => apply('收付', r.time, r.value, r.price));
+  const stages = [initial, first, ...middle.filter(r => r.at < end.at), end,
+    ...middle.filter(r => r.at > end.at), last];
+  // Always release against the original carrying amount. Reverse the entire
+  // mark before the next period's first settlement, including at midnight.
+  let paidRaw = 0n, paid = 0n, carrying = initial.local, realized = 0n, mark = 0n;
+  const movements = stages.map((s, i) => {
+    let gain = 0n, released = 0n;
+    if (s === end) mark = s.local - carrying;
+    else if (i > 0) {
+      const line = settle('AR', raw, initial.local, paidRaw, s.raw, s.local);
+      paidRaw += s.raw;
+      paid += s.local;
+      realized += line.gain;
+      carrying = line.carrying;
+      gain = line.gain;
+      released = line.released;
+    }
+    return { ...s, raw: String(s.raw), local: String(s.local), remaining: String(raw - paidRaw),
+      carrying: String(carrying), released: String(released), gain: String(gain), payableGain: String(-gain) };
   });
-  const [initial, first, end, last] = stages;
-  function amounts(side: 'AR' | 'AP') {
-    const a = settle(side, raw, initial.local, 0n, part, first.local);
-    const mark = (end.local - a.carrying) * (side === 'AR' ? 1n : -1n);
-    const b = settle(side, raw, initial.local, part, a.remaining, last.local);
-    return { first: String(a.gain), mark: String(mark), reverse: String(-mark), last: String(b.gain),
-      realized: String(a.gain + b.gain), remaining: String(b.remaining), carrying: String(b.carrying) };
+  ensure(paidRaw === raw && !carrying && paid - initial.local === realized, '分次收付账面尾差未清');
+  function amounts(sign: bigint) {
+    return { first: String(BigInt(movements[1].gain) * sign), mark: String(mark * sign),
+      reverse: String(-mark * sign), last: String(BigInt(movements[movements.length - 1].gain) * sign),
+      realized: String(realized * sign), remaining: String(raw - paidRaw), carrying: String(carrying) };
   }
   return {
     boundary, currency, digits, fromDigits, foreign: unit.data.currency,
-    stages: stages.map((s) => ({ ...s, raw: String(s.raw), local: String(s.local) })),
-    paid: String(first.local + last.local), receivable: amounts('AR'), payable: amounts('AP'),
+    stages: movements, paid: String(paid), receivable: amounts(1n), payable: amounts(-1n),
   };
 }
