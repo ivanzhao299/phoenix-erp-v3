@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { Actor, ensure, Fields, Item } from './core';
 import { Doc } from './operations-store';
 import { Business, meta, move, n } from './trade-store';
@@ -46,6 +47,23 @@ function matches(d: Doc, result?: Failure): result is Failure {
     v.tender === '0' &&
     v.cash === '0'
   );
+}
+
+// The cashier may void their own ticket, but a channel status alone is mutable.
+// Use the same independently attested final outcome as the handover path.
+export async function cashierFailure(t: Business, ticket: Doc, reference: string): Promise<Fields> {
+  const result = (await failures(t, [ticket])).get(ticket.id);
+  ensure(
+    ticket.author === t.x.a.id &&
+      ticket.stage === 'VERIFY' &&
+      !meta(ticket).voidMaker &&
+      matches(ticket, result) &&
+      result.reference === reference &&
+      !t.by('retail', ticket.id).length &&
+      !t.by('voidTicket', ticket.id).length,
+    '整笔电子支付缺少有效终态证明或存在冲突，请保持待核',
+  );
+  return { failedRef: result.reference, failedMerchant: result.merchant, failedEvidence: result.evidence };
 }
 
 function authorized(t: Business, shop: Item, user: Actor, role: 'shopLead' | 'pos') {
@@ -205,7 +223,9 @@ export async function resolveFailure(
 
 export async function verifyFailures(t: Business, sources: Doc[]) {
   const voids = sources.filter((d) => d.kind === 't.voidTicket' && d.stage === 'POSTED');
-  const originals = t.docs.filter((d) => d.kind === 't.ticket' && d.stage === 'VOID' && meta(d).voidMaker);
+  const originals = t.docs.filter(
+    (d) => d.kind === 't.ticket' && d.stage === 'VOID' && (meta(d).voidMaker || meta(d).failedRef),
+  );
   const pairs = voids
     .map((doc) => ({ doc, original: originals.find((d) => d.id === doc.data.ref) }))
     .filter((p) => p.original || meta(p.doc).failedRef);
@@ -225,23 +245,35 @@ export async function verifyFailures(t: Business, sources: Doc[]) {
        WHERE a.doc=$1 AND a.version=$2`,
       [original.id, doc.data.referenceVersion],
     );
-    ensure(
-      decision?.actor === o.voidMaker &&
-        decision.snapshot.stage === 'VERIFY' &&
-        decision.snapshot.data.trade.voidFile === o.voidFile &&
+    const before = decision?.snapshot?.data?.trade;
+    const validDecision = o.voidMaker
+      ? decision?.actor === o.voidMaker &&
+        isDeepStrictEqual(before, o) &&
         o.voidFile &&
         o.voidProof &&
-        decision.snapshot.data.trade.voidProof === o.voidProof &&
-        decision.snapshot.data.trade.failedRef === r.reference &&
+        doc.data.file &&
+        decision.sealed.data.file === doc.data.file &&
+        doc.data.proof === original.data.signProof &&
+        original.data.reviewer === doc.author &&
+        new Set([original.author, o.voidMaker, doc.author]).size === 3
+      : decision?.actor === original.author &&
+        doc.author === original.author &&
+        !before?.voidMaker &&
+        !before?.failedRef &&
+        !original.data.reviewer &&
+        !doc.data.file &&
+        doc.data.proof === original.data.reason &&
+        isDeepStrictEqual(
+          { ...before, failedRef: r.reference, failedMerchant: r.merchant, failedEvidence: r.evidence },
+          o,
+        );
+    ensure(
+      validDecision &&
+        decision.snapshot.stage === 'VERIFY' &&
         decision.checker === doc.author &&
         decision.sealed.stage === 'VOID' &&
-        decision.sealed.data.file === doc.data.file &&
-        doc.data.file &&
-        doc.data.proof === original.data.signProof &&
+        isDeepStrictEqual(decision.sealed.data, original.data) &&
         original.version === doc.data.referenceVersion! + 1 &&
-        original.data.reviewer === doc.author &&
-        new Set([original.author, o.voidMaker, doc.author]).size === 3 &&
-        decision.snapshot.data.trade.failedEvidence === r.evidence &&
         o.failedEvidence === v.failedEvidence &&
         v.failedEvidence === r.evidence &&
         o.failedRef === v.failedRef &&

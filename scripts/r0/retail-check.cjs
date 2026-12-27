@@ -185,6 +185,16 @@ async function run(ctx, f) {
           "INSERT INTO r3_channel(merchant,reference,ticket,direction,currency,amount,outcome) VALUES('TEST31',$1,$2,$3,'CNY',1200,'CONFIRMED')",
           [reference, id, direction],
         );
+      const captured = await run(cashier, 'ticket', {
+        ...input, key:randomUUID(), external:'ET-VOID', qty:6, electronic:'12', tender:'0',
+      });
+      await register(captured.id,'CAPTURED-VOID','PAY');
+      await assert.rejects(run(cashier,'voidTicket',ref(captured)), /原路退回/);
+      await register(captured.id,'REFUNDED-VOID','REFUND');
+      const voided = await run(cashier,'voidTicket',ref(captured),peer);
+      assert.equal(voided.stage,'POSTED');
+      assert.deepEqual(await db.query('SELECT status,qty::int FROM inv_batches WHERE lot=$1',[lot]),
+        [{status:'AVAILABLE',qty:9}]);
       const ticket = await run(cashier, 'ticket', {
         ...input,
         key: randomUUID(),
@@ -217,6 +227,24 @@ async function run(ctx, f) {
           { status: 'QUARANTINE', qty: 6 },
         ],
       );
+      // Even an attested decline covers only the electronic portion of a mixed tender.
+      const mixed = await run(cashier,'ticket',{
+        ...input,key:randomUUID(),external:'ET-MIXED',qty:3,electronic:'3',tender:'3',
+      });
+      const { DeclineProof1798153200000 } = require('../../apps/api/dist/database/migrations/r0/1798153200000-DeclineProof');
+      await owner.transaction(tx => new DeclineProof1798153200000().up(tx.queryRunner));
+      const [{role}] = await db.query('SELECT quote_ident(current_user) AS role');
+      await owner.query('GRANT SELECT ON r3_decline_proof TO '+role);
+      await owner.query(
+        "INSERT INTO r3_channel(merchant,reference,ticket,direction,currency,amount,outcome) VALUES('TEST31','MIXED',$1,'PAY','CNY',300,'FAILED')",
+        [mixed.id],
+      );
+      await owner.query(`INSERT INTO r3_decline_proof(ticket,merchant,reference,direction,currency,amount,outcome,verified_at,evidence)
+        SELECT ticket,merchant,reference,direction,currency,amount,outcome,verified_at,repeat('c',64)
+        FROM r3_channel WHERE ticket=$1 AND direction='PAY'`,[mixed.id]);
+      await assert.rejects(run(cashier,'voidTicket',ref(mixed)),/终态证明/);
+      assert.deepEqual(await db.query("SELECT qty::int FROM inv_batches WHERE lot=$1 AND status='RESERVED'",[lot]),[{qty:3}]);
+      console.log('R31_VOID_RULES=PASS captured=blocked refunded=restored mixed=held');
       console.log(
         'R31_ELECTRONIC=PASS fixture=1 wrong-ticket=denied partial=denied original=1200 quarantine=6',
       );
