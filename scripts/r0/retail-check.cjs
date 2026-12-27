@@ -200,6 +200,21 @@ async function run(ctx, f) {
         await attest('PAY');
         const sale = await run(cashier,'checkout',ref(ticket));
         assert.deepEqual(await legs(sale,'CASH','SALES'), split);
+        if (process.argv.includes('--paid-only')) {
+          const counted = await run(cashier,'countShift',{...ref(shift),actual:'104'});
+          const seal = () => run(lead,'sealShift',{...ref(counted),actual:'104'},peer);
+          await attest('REFUND');
+          await assert.rejects(seal(), /渠道回执/);
+          assert.equal((await db.query('SELECT stage FROM r1_documents WHERE id=$1',[shift.id]))[0].stage,'COUNTED');
+          console.log('R31_UNBOOKED=PASS new-refund=blocked counted=retained');
+          return;
+        }
+        let refundShift = shift;
+        if (process.argv.includes('--next-shift')) {
+          const counted = await run(cashier,'countShift',{...ref(shift),actual:'104'});
+          const sealed = await run(lead,'sealShift',{...ref(counted),actual:'104'},peer);
+          refundShift = await run(cashier,'openShift',{...ref(sealed),float:'104'});
+        }
         const request = await run(cashier,'returnTicket',{...ref(sale),qty:3,external:'MIX-RET',
           file:await upload(cashier,location)});
         const back = await run(lead,'authorizeBack',ref(request),peer);
@@ -208,6 +223,27 @@ async function run(ctx, f) {
         const paid = await run(cashier,'payBack',refund,peer);
         assert.equal((await run(cashier,'payBack',refund)).id,paid.id);
         assert.deepEqual(await legs(paid,'DUE_OUT','CASH'),split);
+        const changeTime = (direction, delta) => owner.query(
+          "UPDATE r3_channel SET verified_at=verified_at+$3::int*interval '1 microsecond' WHERE ticket=$1 AND direction=$2",
+          [ticket.id, direction, delta],
+        );
+        const count = () => run(cashier,'countShift',{...ref(refundShift),actual:'100'});
+        await changeTime('PAY', -1);
+        await assert.rejects(count(), /渠道回执/);
+        await changeTime('PAY', 1);
+        const counted = await count();
+        const seal = () => run(lead,'sealShift',{...ref(counted),actual:'100'},peer);
+        await changeTime('REFUND', -1);
+        await assert.rejects(seal(), /渠道回执/);
+        await changeTime('REFUND', 1);
+        await owner.query("UPDATE r3_channel SET reference='LATE-EDIT' WHERE ticket=$1 AND direction='REFUND'", [ticket.id]);
+        await assert.rejects(seal(), /渠道回执/);
+        await owner.query("UPDATE r3_channel SET reference='MIX-REFUND' WHERE ticket=$1 AND direction='REFUND'", [ticket.id]);
+        const sealed = await seal();
+        assert.equal((await read(cashier)).handover, sealed.id);
+        assert.deepEqual(await legs(paid,'DUE_OUT','CASH'),split);
+        console.log('R31_REPLAY=PASS count=pay-bound seal=refund-bound shift=' +
+          (refundShift.id === shift.id ? 'net-zero' : 'next'));
         console.log('R31_MIXED=PASS cash=400 change=100 electronic=200 refunded=600 replay=once');
         return;
       }
