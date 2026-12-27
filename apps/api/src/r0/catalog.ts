@@ -87,6 +87,12 @@ export const definitions: Record<string, Definition> = {
     unitPrice: '含税每枚单价number',
     channel: '渠道',
   }),
+  internalCustomer: def('内部客户与销售仓', {
+    peer: '对方公司@company', party: '内部客户@customer', warehouse: '销售仓@warehouse',
+  }),
+  internalSupplier: def('内部供应商与采购仓', {
+    peer: '对方公司@company', party: '内部供应商@supplier', warehouse: '采购仓@warehouse',
+  }),
   fxUnit: def('外币及精度', { currency: '外币#SYS_CURRENCY', digits: '原币小数位number' }),
   shop: def('门店与终端', {
     warehouse: '门店仓@warehouse',
@@ -239,6 +245,8 @@ export const actions = [
   'pos',
   'fx',
   'fxReview',
+  'groupMatch',
+  'groupReview',
   'shopLead',
   'expense',
   'claim',
@@ -810,6 +818,12 @@ export class Catalog {
           [d.pieces, d.packs].every((v) => /^[1-9]\d{0,5}$/.test(v)),
           '包装换算须为正整数',
         );
+        break;
+      case 'internalCustomer':
+      case 'internalSupplier':
+        ensure(d.peer!==r.company && (!old || ['peer','party','warehouse'].every(k=>d[k]===old.data[k])),
+          '内部往来双方须不同，变更关系须另建档案');
+        key = JSON.stringify([d.party,d.warehouse]);
         break;
       case 'fxUnit':
         ensure(

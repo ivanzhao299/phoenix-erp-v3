@@ -1,0 +1,32 @@
+const assert = require('node:assert/strict');
+exports.verify = async (ctx, f, foreign, warehouse) => {
+  const grantByMember = new Map();
+  const seed = async (kind, data, company) => {
+    const key = await f.seed(kind, data, company);
+    if (kind === 'grant') grantByMember.set(data.member, await f.seed(kind, data, foreign));
+    return key;
+  };
+  await require('./trial-browser.cjs').browserTrial(
+    ctx,
+    { ...f, seed },
+    '内部往来配对',
+    'financeView,groupMatch',
+    async ({ page, button, submit, signIn, id }) => {
+      await page.getByRole('combobox', { name: '业务仓' }).selectOption(warehouse);
+      await button('申请配对').click();
+      await page.getByLabel('配对金额', { exact: false }).fill('5.98');
+      await submit('申请配对');
+      await page.getByText('待复核', { exact: true }).first().waitFor();
+      assert.equal(await button('核准配对').count(), 0);
+      const peer = await signIn('group-browser-review', 'financeView,groupReview');
+      await peer.page.getByRole('combobox', { name: '业务仓' }).selectOption(warehouse);
+      await peer.button('核准配对').click();
+      await peer.submit('核准配对');
+      await peer.button('核准配对').waitFor({ state: 'detached' });
+      await button('刷新业务').click();
+      await page.getByText('可配 0.00 CNY', { exact: true }).first().waitFor();
+      await ctx.appDb.query("UPDATE r0_records SET state='FROZEN' WHERE id=$1", [grantByMember.get(id)]);
+    },
+  );
+  console.log('R33_GROUP_BROWSER=PASS two-nodes=1 match=598 dual=approved self=hidden');
+};

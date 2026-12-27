@@ -15,6 +15,7 @@ import { auditRows, decide, eligible, freeze, pendingFile, submit, view } from '
 const direct = [
   'opsBoard',
   'fxBoard',
+  'groupBoard',
   'retailBoard',
   'expenseBoard',
   'monitorBoard',
@@ -71,6 +72,7 @@ async function execute(db: Db, c: Catalog, a: Actor, b: Body, trace: string, che
   switch (b.action) {
     case 'ops':
     case 'opsBoard':
+    case 'groupBoard':
     case 'fxBoard':
     case 'retailBoard':
     case 'expenseBoard':

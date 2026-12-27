@@ -172,6 +172,8 @@ async function sales({
   );
   const t = await totals();
   assert.equal(t.AR, '600');
+  if (process.argv.includes('--group')) return require('./group-check.cjs').checkGroup(context,
+    {db,seed,member,op,call,peer,warehouse,company,day,proof,ref,customer,signed:r});
   if (process.argv.includes('--books')) await require('./books-check.cjs').salesProbe(db, company, customer, day);
   assert.equal(t.COGS, '72');
   assert.equal(t.TRANSIT, '0');
@@ -350,7 +352,7 @@ async function sales({
   );
 }
 withDatabase((ctx) => exercise(ctx, (f) => check(ctx, f, data => sales({ ...f, ...data, context:ctx }))),
-  true, false, false, mixed).catch((e) => {
+  true, false, false, mixed || process.argv.includes('--group')).catch((e) => {
   console.error(
     e.message?.slice(0, 240),
     e.stack
