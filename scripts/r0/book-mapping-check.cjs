@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { randomUUID: id } = require('node:crypto');
-const { invite } = require('../../apps/api/dist/r0/core');
+const { invite, locked } = require('../../apps/api/dist/r0/core');
 const { bookMapping } = require('../../apps/api/dist/r0/book-mapping');
 const {
   BookMapping1798149600000,
@@ -89,7 +89,51 @@ exports.checkMappings = async ({ owner, first, appDb, scope, fresh, a, sample })
     { digest: 'x' },
   ])
     await assert.rejects(maker.propose({ ...plan, ...patch }), /凭据|客户|区间|日期|版本/);
+  // Seed close documents only in this disposable ERP. Use the same lock as
+  // the approval command to exercise a close committed during the decision.
+  const month = id();
+  const seal = (tx, key, company, period) => tx.query(
+    `INSERT INTO r1_documents(id,company,anchor,kind,stage,version,author,data)
+     VALUES($1,$2,$2,'t.month','SEALED',1,$3,$4)`,
+    [key, company, maker.uid, { trade: { period } }],
+  );
+  const reopen = (key) => locked(appDb, tx => tx.query(
+    "UPDATE r1_documents SET stage='REOPENED',version=version+1 WHERE id=$1 AND stage='SEALED'",
+    [key],
+  ));
+  const otherCompany = id();
+  await seed('company', { currency: 'CNY', digits: '2', timezone: 'Asia/Vientiane', cutoff: '21:00' },
+    'ROOT', otherCompany, 'B');
+  await locked(appDb, tx => seal(tx, id(), otherCompany, '2026-01'));
+  const waiting = await maker.propose({ ...plan, proof: await file() });
+  let decision;
+  await locked(appDb, async tx => {
+    await seal(tx, month, org, '2026-01');
+    decision = checker.decide(waiting, 'APPROVED').then(
+      () => 'unexpected approval',
+      e => e.message,
+    );
+    const until = Date.now() + 5000;
+    while (true) {
+      const [row] = await tx.query(
+        `SELECT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory' AND NOT granted
+          AND classid=0 AND objid=1798117200 AND objsubid=1 AND database=(SELECT oid FROM pg_database WHERE datname=current_database())) AS waiting`,
+      );
+      if (row.waiting) break;
+      assert.ok(Date.now() < until, 'mapping did not wait behind ERP month close');
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  });
+  assert.match(await decision, /期间已封存/);
+  assert.deepEqual(await reader.projection(), []);
+  await assert.rejects(maker.propose(plan), /期间已封存/);
+  await maker.decide(waiting, 'WITHDRAWN');
+  await reopen(month);
+  const priorMonth = id();
+  await locked(appDb, tx => seal(tx, priorMonth, org, '2025-12'));
+  await assert.rejects(maker.propose({ ...plan, since: '2025-12-31' }), /期间已封存/);
   const original = await maker.propose(plan);
+  await reopen(priorMonth);
   const decide = (p, who = checker) => who.decide(p, 'APPROVED');
   assert.deepEqual(await reader.projection(), []);
   await assert.rejects(decide(original, maker), /账套/);
@@ -225,6 +269,14 @@ exports.checkMappings = async ({ owner, first, appDb, scope, fresh, a, sample })
   await assert.rejects(bookMapping(crossed, scope, checker.uid).approveStop(request), /未来停用/);
   await assert.rejects(alias.approveStop(request), /独立/);
   assert.equal((await next.projection())[0].customer, mapped.customer);
+  const futureSeal = id();
+  await locked(appDb, tx => seal(tx, futureSeal, org, '2097-01'));
+  await assert.rejects(checker.approveStop(request), /期间已封存/);
+  await assert.rejects(maker.requestStop(mapped.revision, '2097-01-01', await file(mapped.customer)), /期间已封存/);
+  assert.deepEqual((await reader.edition(frozen.cursor)).rows, frozen.rows);
+  await reopen(futureSeal);
+  const historySeal = id();
+  await locked(appDb, tx => seal(tx, historySeal, org, '2026-01'));
   await checker.approveStop(request);
   await assert.rejects(checker.approveStop(request), /停止/);
   assert.deepEqual(await next.projection(), []);
@@ -239,6 +291,8 @@ exports.checkMappings = async ({ owner, first, appDb, scope, fresh, a, sample })
   console.log(
     'R34_REMAP=PASS independent=1 midnight=blocked-twice future-only=1 overlap=denied historical=preserved',
   );
+  await reopen(historySeal);
+  console.log('R34_SEALED=PASS close-race=blocked prior=blocked other-company=isolated stop=guarded replay=intact reopen=allowed');
   const leap = { ...scope, period: '2024-02', cutoff: '2024-02-28' };
   const leapWorker = require('../../apps/api/dist/r0/book-capture').captureWorker(first, leap);
   const leapBatch = sample('1');

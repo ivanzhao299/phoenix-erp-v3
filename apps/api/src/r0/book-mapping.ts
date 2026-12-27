@@ -77,6 +77,7 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
     return {
       actor,
       zone: org.data.timezone,
+      companyId: org.id,
       customer(id: string, version?: number) {
         const item = c.index.get(uuid(id));
         ensure(
@@ -93,6 +94,18 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
         return item;
       },
     };
+  }
+  // work() holds the same transaction lock as ERP month close/reopen.
+  // Use the first date a decision changes, even when the capture is newer.
+  async function requireOpen(tx: Db, companyId: string, effective: string) {
+    const [sealed] = await tx.query(
+      `SELECT 1 FROM r1_documents
+       WHERE company=$1 AND kind='t.month' AND stage='SEALED'
+         AND (coalesce(data->'trade'->>'period','') !~ '^20[0-9]{2}-(0[1-9]|1[0-2])$'
+           OR data->'trade'->>'period'>=$2) LIMIT 1`,
+      [companyId, mappingDate(effective).slice(0, 7)],
+    );
+    ensure(!sealed, '映射生效期间已封存，请先按流程重开');
   }
   async function basis(tx: Db, stable: string, run?: string) {
     const [row] = await tx.query(
@@ -131,6 +144,7 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
         p.version === item.version && mappingDate(p.since) <= cutoff && cutoff < mappingDate(p.until),
         '生效区间或客户版本不符',
       );
+      await requireOpen(tx, who.companyId, p.since);
       await evidence(tx, item.id, who.actor.id, p.proof);
       const { run, snapshot } = await basis(tx, p.stable);
       ensure(snapshot.digest === p.digest && snapshot.version === p.revision, '采集版本已变化');
@@ -181,6 +195,7 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
           '须独立复核',
           403,
         );
+        await requireOpen(tx, who.companyId, p.since);
         await evidence(tx, p.customer, p.maker, p.proof);
         // Polls get distinct run IDs. Preserve the proposal's original run and
         // revalidate both snapshots. Never fall back to a stale successful poll.
@@ -230,6 +245,7 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
       const who = await access(tx, c, principal, 'MAKE');
       const customer = await stopTarget(tx, proposal, until, who.zone);
       who.customer(customer);
+      await requireOpen(tx, who.companyId, until);
       await evidence(tx, customer, principal, proof);
       const id = randomUUID();
       const [request] = await tx.query(
@@ -259,6 +275,7 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
       const customer = await stopTarget(tx, r.proposal, r.until, who.zone);
       who.customer(customer);
       maker.customer(customer);
+      await requireOpen(tx, who.companyId, r.until);
       await evidence(tx, customer, r.maker, r.proof);
       const [stopped] = await tx.query(
         `INSERT INTO r34.stopped(id,proposal,reviewer,person)
