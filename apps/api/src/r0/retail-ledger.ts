@@ -182,7 +182,7 @@ export function checkRetail(t: Business, sources: Doc[], end: string) {
         original?.stage === 'VOID' &&
           original.kind === 't.ticket' &&
           meta(original).shop === v.shop &&
-          (meta(original).electronic === '0' || (v.failedRef && meta(original).voidMaker)) &&
+          (meta(original).electronic === '0' || (v.failedRef && meta(original).failedRef)) &&
           original.data.lot === r.lot &&
           n(original) === n(d),
         '作废小票不符或待核电子渠道',

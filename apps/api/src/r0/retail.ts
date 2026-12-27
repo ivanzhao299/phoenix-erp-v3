@@ -1,4 +1,4 @@
-import { failureActions, resolveFailure } from './failed-ticket';
+import { cashierFailure, failureActions, resolveFailure } from './failed-ticket';
 import { independentCount, reliefChoices } from './shift-relief';
 import { depositAccounts, transferView, remit } from './retail-cash';
 import { checkHandover, shiftHistory } from './shift-handover';
@@ -6,7 +6,7 @@ import { restockTrace } from './restock-trace';
 import { restock, restockActions, packs, safe, own, dispatchChoices } from './restock';
 import { ensure, field, Fields, Item, normalize } from './core';
 import { Business, move, meta, n, outgoingCost, allocation, total } from './trade-store';
-import { calendar, Doc, Operations, operationVisible } from './operations-store';
+import { calendar, Data, Doc, Operations, operationVisible } from './operations-store';
 import { accountOf } from './reverse-settlement';
 import { bankRef, spendable } from './trade-rules';
 import { installed, trialEnabled } from './trial-registry';
@@ -373,17 +373,16 @@ export async function retail(ops: Operations) {
         basis.providerRef = reversal.reference;
         basis.paymentReference = result.reference;
       }
-      await x.change(d, 'VOID', { reason: proof });
-      if (recalled)
-        return t.create('voidTicket', 'POSTED', basis, {
-          ref: d.id,
-          lot: l.id,
-          sku: l.sku,
-          location: loc.id,
-          qty,
-          proof,
-        });
-      return t.move('voidTicket', basis, { ref: d.id, lot: l.id, sku: l.sku, location: loc.id, qty, proof }, [
+      const data: Data = { ref: d.id, lot: l.id, sku: l.sku, location: loc.id, qty, proof };
+      if (result && result.outcome !== 'CONFIRMED') {
+        ensure(result.outcome === 'FAILED', '渠道结果待核，请查原票');
+        const final = await cashierFailure(t, d, result.reference);
+        Object.assign(basis, final);
+        data.referenceVersion = d.version;
+        await x.change(d, 'VOID', { reason: proof, trade: { ...v, ...final } });
+      } else await x.change(d, 'VOID', { reason: proof });
+      if (recalled) return t.create('voidTicket', 'POSTED', basis, data);
+      return t.move('voidTicket', basis, data, [
         move(l.id, loc.id, -qty, 'RESERVED'),
         move(l.id, loc.id, qty, safe(t, l) ? 'AVAILABLE' : 'QUARANTINE'),
       ]);

@@ -195,6 +195,50 @@ exports.checkFailure = async ({
       [],
     );
     await grant(cashier, 'ACTIVE');
+    // A mutable channel row must not release stock even for the original author.
+    const own = await run(cashier, 'ticket', {
+      ...input,
+      key: randomUUID(),
+      external: 'FAILED-OWN-31',
+      tender: '0',
+      electronic: '6',
+    });
+    const original = { ...ref(own), key: randomUUID() };
+    const stock = () =>
+      db.query('SELECT status,qty::int FROM inv_batches WHERE lot=$1 ORDER BY status', [input.lot]);
+    const heldStock = [
+      { status: 'AVAILABLE', qty: 6 },
+      { status: 'RESERVED', qty: 3 },
+    ];
+    await controller.query(
+      "INSERT INTO r3_channel(merchant,reference,ticket,direction,currency,amount,outcome) VALUES('TEST31','DECLINED-OWN',$1,'PAY','CNY',600,'FAILED')",
+      [own.id],
+    );
+    await assert.rejects(run(cashier, 'voidTicket', ref(own)), /终态证明/);
+    assert.deepEqual(await stock(), heldStock);
+    await controller.query(attest.replace("repeat('a',64)", "repeat('b',64)"), [own.id]);
+    await controller.query(
+      "INSERT INTO r3_channel(merchant,reference,ticket,direction,currency,amount,outcome) VALUES('TEST31','CONFLICT-OWN',$1,'REFUND','CNY',600,'CONFIRMED')",
+      [own.id],
+    );
+    await assert.rejects(run(cashier, 'voidTicket', ref(own)), /终态证明/);
+    await controller.query("DELETE FROM r3_channel WHERE ticket=$1 AND direction='REFUND'", [own.id]);
+    await controller.query('GRANT UPDATE(evidence) ON r3_decline_proof TO ' + role);
+    await assert.rejects(run(cashier, 'voidTicket', ref(own)), /终态证明/);
+    await controller.query('REVOKE UPDATE(evidence) ON r3_decline_proof FROM ' + role);
+    await assert.rejects(run(cashier2, 'voidTicket', ref(own)));
+    assert.deepEqual(await stock(), heldStock);
+    const cancelled = await run(cashier, 'voidTicket', original);
+    assert.equal((await run(cashier, 'voidTicket', original, peer)).id, cancelled.id);
+    await assert.rejects(run(cashier, 'voidTicket', ref(own)));
+    assert.deepEqual(await stock(), [{ status: 'AVAILABLE', qty: 9 }]);
+    assert.deepEqual(
+      await db.query('SELECT 1 FROM r2_journal WHERE doc=ANY($1::uuid[])', [[own.id, cancelled.id]]),
+      [],
+    );
+    console.log(
+      'R31_CASHIER_FAILED=PASS mutable=denied conflict=denied writable=denied replay=once journal=0',
+    );
     console.log(
       'R31_FAILED_VOID=PASS no-receipt=denied confirmed=denied refund=denied revoked=denied alias=denied release=once journal=0 final-proof=runtime-read-only',
     );

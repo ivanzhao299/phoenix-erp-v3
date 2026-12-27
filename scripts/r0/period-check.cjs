@@ -128,8 +128,18 @@ async function periodCheck({
         f.lot = originalLot;
       }
       if (process.argv.includes('--failed-payment')) {
-        const release = rows.find(d => d.kind==='t.voidTicket' && d.data.trade.failedRef);
-        assert.ok(release);
+        const release = rows.find(d => d.kind==='t.voidTicket' && d.data.trade.failedRef==='DECLINED-31');
+        const direct = rows.find(d => d.kind==='t.voidTicket' && d.data.trade.failedRef==='DECLINED-OWN');
+        assert.ok(release && direct);
+        for (const [row,key,wrong] of [[direct.data.trade,'failedEvidence','changed'],
+          [direct.data.trade,'failedRef','DECLINED-31'],[direct.data.trade,'failedMerchant','wrong'],
+          [direct.data,'referenceVersion',1],[direct,'author',id()],[direct.data,'proof','changed']]) {
+          const saved = row[key];
+          row[key] = wrong;
+          await assert.rejects(reconcile(t,rows,end,original),/失败支付/);
+          row[key] = saved;
+        }
+        console.log('R31_CASHIER_CLOSE=PASS tamper=6');
         for (const [row,key,wrong] of [[release.data.trade,'failedRef','wrong'],
           [release.data.trade,'failedMerchant','other'],[release.data.trade,'failedEvidence','tampered'],[release.data,'referenceVersion',1],
           [release.data,'file',id()],[release,'author',id()]]) {

@@ -58,9 +58,9 @@ export class WmsService {
     if (!db.queryRunner?.isTransactionActive || !Number.isSafeInteger(row.qty) || !row.qty)
       throw new Error('Invalid inventory transaction');
     await db.query('SELECT src.id FROM r1_lots l JOIN r1_documents src ON src.id=l.doc WHERE l.id=$1 FOR UPDATE OF src', [row.lot]);
-    // R1 can be installed without the R3 channel tables. Only a delegated
-    // void uses this fixed SQL fragment. Never trust a client-supplied flag.
-    const delegated = row.failedVoid ? `(d.kind='t.voidTicket' AND d.author=$9
+    // R1 can be installed without R3. For a failed payment, independently
+    // verify the proof and the actor chain for either cashier or handover.
+    const ticketActor = row.failedVoid ? `(d.kind='t.voidTicket' AND d.author=$9
       AND EXISTS(SELECT FROM r1_documents ticket
         JOIN r1_steps request ON request.doc=ticket.id AND request.version=ticket.version-1
         JOIN r1_steps decision ON decision.doc=ticket.id AND decision.version=ticket.version
@@ -74,10 +74,16 @@ export class WmsService {
           AND final.evidence=d.data->'trade'->>'failedEvidence'
         WHERE ticket.kind='t.ticket' AND ticket.stage='VOID' AND ticket.author=sh.author
           AND ticket.id::text=d.data->>'ref' AND request.version::text=d.data->>'referenceVersion'
-          AND request.snapshot->>'stage'='VERIFY' AND request.snapshot->'data'->'trade'=ticket.data->'trade'
-          AND request.actor::text=ticket.data->'trade'->>'voidMaker'
+          AND request.snapshot->>'stage'='VERIFY'
           AND decision.actor=$9 AND decision.snapshot->'data'=ticket.data AND decision.snapshot->>'stage'='VOID'
-          AND checker.person<>maker.person AND lead.person<>maker.person AND checker.person<>lead.person
+          AND ((ticket.author=$9 AND request.actor=$9 AND coalesce(ticket.data->'trade'->>'voidMaker','')=''
+            AND coalesce(request.snapshot->'data'->'trade'->>'voidMaker','')=''
+            AND coalesce(request.snapshot->'data'->'trade'->>'failedRef','')=''
+            AND (request.snapshot->'data'->'trade') - ARRAY['failedRef','failedMerchant','failedEvidence']
+              = (ticket.data->'trade') - ARRAY['failedRef','failedMerchant','failedEvidence'])
+            OR (request.snapshot->'data'->'trade'=ticket.data->'trade'
+              AND request.actor::text=ticket.data->'trade'->>'voidMaker'
+              AND checker.person<>maker.person AND lead.person<>maker.person AND checker.person<>lead.person))
           AND ticket.data->'trade'->>'shop'=h.id::text AND merchant.shop=h.id
           AND ticket.data->'trade'->>'terminal'=h.data->>'terminal' AND pay.verified_at<=clock_timestamp()
           AND pay.reference=d.data->'trade'->>'failedRef' AND pay.reference=ticket.data->'trade'->>'failedRef'
@@ -195,12 +201,14 @@ export class WmsService {
               AND r.company=d.company AND r.data->>'ref'=l.origin->>'report')
             AND EXISTS(SELECT FROM r0_records h JOIN r1_documents sh ON sh.kind='t.shift'
                 AND sh.stage='OPEN' AND sh.anchor=d.anchor AND sh.company=d.company
-                AND ${delegated} AND sh.id::text=d.data->'trade'->>'shift' AND sh.data->'trade'->>'shop'=h.id::text
+                AND ${ticketActor} AND sh.id::text=d.data->'trade'->>'shift' AND sh.data->'trade'->>'shop'=h.id::text
               WHERE h.kind='shop' AND h.state='ACTIVE' AND h.company=p.company
                 AND h.id::text=d.data->'trade'->>'shop' AND h.data->>'terminal'=d.data->'trade'->>'terminal'
                 AND h.data->>'warehouse'=w.id::text AND h.data->>'location'=p.id::text)
             AND (d.kind='t.ticket' OR EXISTS(SELECT FROM r1_documents r WHERE r.kind='t.ticket'
-                AND r.id::text=d.data->>'ref' AND r.company=d.company AND r.anchor=d.anchor AND ${row.failedVoid ? 'r.author<>$9' : 'r.author=$9'}
+                AND r.id::text=d.data->>'ref' AND r.company=d.company AND r.anchor=d.anchor AND ${row.failedVoid
+                  ? "r.data->'trade'->>'failedRef'=d.data->'trade'->>'failedRef'"
+                  : "(r.author=$9 AND (d.kind<>'t.voidTicket' OR r.data->'trade'->>'electronic'='0' OR (d.data->'trade'->>'paymentReference'<>'' AND d.data->'trade'->>'providerRef'<>'')))"}
                 AND r.data->>'location'=p.id::text AND r.data->>'lot'=l.id::text AND r.data->>'qty'=d.data->>'qty'
                 AND r.data->'trade'->>'shift'=d.data->'trade'->>'shift'
                 AND ((d.kind='t.voidTicket' AND r.stage='VOID') OR (d.kind='t.retail' AND r.stage IN ('VERIFY','HELD')))))
