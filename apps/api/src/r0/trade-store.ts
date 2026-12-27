@@ -15,6 +15,7 @@ import { leg } from './stock';
 
 export const books = [
   'CASH',
+  'CASH_TRANSIT',
   'AP',
   'AR',
   'STOCK',

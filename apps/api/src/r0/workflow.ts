@@ -98,7 +98,17 @@ function hasPrivate(c: Catalog, a: Actor, r: Entry) {
     (k) => !managed(r.kind) && r.data[k] !== old?.data[k] && !c.can(a, fieldRight(k), r),
   );
 }
+async function protectTill(db: Db, c: Catalog, r: Entry) {
+  if (!c.trading || !['cash', 'shop'].includes(r.kind)) return;
+  const [inTransit] = await db.query(
+    `SELECT 1 FROM r1_documents WHERE kind='t.tillOut' AND stage='SENT'
+       AND ((data->'trade'->>'destination')=ANY($1::text[]) OR (data->'trade'->>'account')=ANY($1::text[])) LIMIT 1`,
+    [r.kind === 'cash' ? [r.id] : [r.data.till, r.data.clearing]],
+  );
+  ensure(!inTransit, '门店交存仍在途，账户不可变更、冻结或绑定门店');
+}
 export async function protectStock(db: Db, c: Catalog, r: Item) {
+  await protectTill(db, c, r);
   if (
     !c.operations ||
     ![
@@ -156,9 +166,10 @@ async function check(db: Db, c: Catalog, a: Actor, r: Entry, review = false) {
   if (r.kind === 'sensor') ensure(await trialEnabled(db, '36'), '模块已停用，仅可查看历史', 403);
   ensure(allowed(c, a, r, review) && !hasPrivate(c, a, r), '档案或字段超出授权', 403);
   const old = c.index.get(r.id);
+  await protectTill(db, c, r);
   if (old && r.kind === 'shop') {
     const [open] = await db.query(
-      "SELECT 1 FROM r1_documents WHERE data->'trade'->>'shop'=$1 AND kind IN ('t.shift','t.ticket','t.restock','t.shopReturn','t.shrink','t.shopExcess') AND (stage<>'APPROVED' OR kind='t.restock') AND stage IN ('OPEN','COUNTED','DIFFERENCE','PENDING','HELD','VERIFY','SENT','APPROVED','REFUND','CUSTODY') LIMIT 1",
+      "SELECT 1 FROM r1_documents WHERE data->'trade'->>'shop'=$1 AND kind IN ('t.shift','t.ticket','t.restock','t.shopReturn','t.shrink','t.shopExcess','t.tillOut') AND (stage<>'APPROVED' OR kind='t.restock') AND stage IN ('OPEN','COUNTED','DIFFERENCE','PENDING','HELD','VERIFY','SENT','APPROVED','REFUND','CUSTODY') LIMIT 1",
       [r.id],
     );
     ensure(!open, '门店还有未结班次、补货或退款');

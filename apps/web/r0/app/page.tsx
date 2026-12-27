@@ -380,7 +380,7 @@ export default function Home() {
         </div>
         {nav('工作台', common)}
         {!admin && s.trials?.includes('33') && scoped.some(r=>r.kind==='warehouse' && ['fx','fxReview'].some(k=>r.rights.includes(k))) && nav('外币报价', ['quotes'])}
-        {!admin && s.trials?.includes('31') && scoped.some(r=>r.kind==='warehouse' && (['pos','shopLead'].some(k=>r.rights.includes(k)) || (r.rights.includes('post') && ['dispatch','receive'].some(k=>r.rights.includes(k)) && scoped.some(h=>h.kind==='shop' && [h.data.warehouse,h.data.supply].includes(r.id))))) && nav('门店及 POS', ['retail'])}
+        {!admin && s.trials?.includes('31') && scoped.some(r=>r.kind==='warehouse' && (['pos','shopLead'].some(k=>r.rights.includes(k)) || (r.rights.includes('treasury') && scoped.some(h=>h.kind==='shop' && h.data.warehouse===r.id && h.rights.includes('treasury'))) || (r.rights.includes('post') && ['dispatch','receive'].some(k=>r.rights.includes(k)) && scoped.some(h=>h.kind==='shop' && [h.data.warehouse,h.data.supply].includes(r.id))))) && nav('门店及 POS', ['retail'])}
         {!admin && s.trials?.includes('32') && scoped.some(r=>r.kind==='warehouse' && ['claim','claimReview','expense','expenseReview','pay'].some(k=>r.rights.includes(k))) && nav('费用管理', ['expenses'])}
         {!admin && s.trials?.includes('36') && scoped.some(r=>r.kind==='house' && ['monitor','alarmReview','telemetry'].some(k=>r.rights.includes(k))) && nav('场站环境', ['environment'])}
 

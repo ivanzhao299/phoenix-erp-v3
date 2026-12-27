@@ -225,6 +225,16 @@ export function operationVisible(c: Catalog, actor: Actor, d: Doc, docs: Doc[] =
     const dest = shop && c.index.get(shop.data.warehouse);
     if (!shop || shop.kind !== 'shop' || shop.company !== d.company || !dest || dest.company !== d.company ||
         ![shop.id, dest.id, r.trade.shelf, r.sku, r.location, r.target, r.trade.supply, r.trade.pack].every(read)) return false;
+    if (['t.tillOut', 't.tillIn'].includes(d.kind)) {
+      const target = c.index.get(r.trade.destination);
+      if (w.id !== dest.id || r.location !== shop.data.location || r.trade.account !== shop.data.till ||
+          !target || target.company !== d.company || target.kind !== 'cash' || !read(target.id) ||
+          !read(shop.data.till)) return false;
+      const sender = d.kind === 't.tillOut' && d.author === actor.id &&
+        [w, shop].every(item => c.can(actor, 'pos', item));
+      const loc = c.index.get(shop.data.location);
+      return sender || (!!loc && [w, shop, loc, target].every(item => c.can(actor, 'treasury', item)));
+    }
     const retail = (['pos', 'shopLead'] as const).some(k => c.can(actor, k, dest) && c.can(actor, k, shop));
     if (['t.shopExcess', 't.excessBack','t.shopShortage','t.shopFound'].includes(d.kind))
       return dest.id === w.id && r.location === shop.data.location && r.trade.supply === shop.data.supply &&

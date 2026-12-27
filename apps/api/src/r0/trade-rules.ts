@@ -62,6 +62,8 @@ export function bankRef(t: Business) {
           't.capPayout',
           't.recoverSpend',
           't.retailRefund',
+          't.tillOut',
+          't.tillIn',
         ].includes(d.kind) &&
         meta(d).external &&
         normalize(meta(d).external) === ref,

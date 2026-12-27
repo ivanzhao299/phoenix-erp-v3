@@ -3,6 +3,7 @@ import { Choice, money, TrialPanel, type Source, type TrialProps } from './trial
 
 type Ticket = Source & {
   recount: boolean;
+  transfer?: { external: string; destination: string; canReceive: boolean };
   canRecordExcess: boolean;
   shortage?: {
     product: string;
@@ -37,6 +38,7 @@ type Ticket = Source & {
 };
 type Board = {
   handover?: string;
+  depositAccounts?: string[];
   enabled: boolean;
   currency: string;
   digits: number;
@@ -64,6 +66,8 @@ const names: Record<string, string> = {
   CUSTODY: '待退交',
   SENT: '已发运',
   't.shift': '收银班次',
+  't.tillOut': '现金交存',
+  't.tillIn': '交存实收',
   't.ticket': '收银小票',
   't.retail': '销售',
   't.voidTicket': '小票作废',
@@ -109,6 +113,9 @@ export function RetailDesk(props: TrialProps) {
       (!company || r.company === company) &&
       r.kind === 'shop' &&
       (r.rights.some((k) => k === 'pos' || k === 'shopLead') ||
+        (r.rights.includes('treasury') && snap.items.some(
+          (s) => s.id === r.data.warehouse && s.active && s.rights.includes('treasury'),
+        )) ||
         snap.items.some(
           (s) =>
             s.active &&
@@ -147,12 +154,14 @@ export function RetailDesk(props: TrialProps) {
         scope={{ warehouse, shop: shop.id, terminal }}
         op="retail"
       >
-        {({ enabled, docs, batches, dispatch, clearing, currency, digits, handover }, edit) => {
+        {({ enabled, docs, batches, dispatch, clearing, currency, digits, handover, depositAccounts }, edit) => {
           const previous = docs.find((d) => d.id === handover && d.kind === 't.shift' && d.stage === 'SEALED');
           const shift = docs.find(
             (d) => d.kind === 't.shift' && ['OPEN', 'COUNTED', 'DIFFERENCE'].includes(d.stage),
           );
-          const counting = enabled && shift?.stage === 'OPEN' && shift.own && pos;
+          const inTransit = docs.some((d) => d.kind === 't.tillOut' && d.stage === 'SENT');
+          const targets = items.filter((r) => r.kind === 'cash' && depositAccounts?.includes(r.id));
+          const counting = enabled && !inTransit && shift?.stage === 'OPEN' && shift.own && pos;
           const open = counting && !shift.recount;
           const act = (d: Ticket, task: string, label: string) => (
             <button onClick={() => edit({ doc: d, task, label })}>{label}</button>
@@ -219,6 +228,19 @@ export function RetailDesk(props: TrialProps) {
                     >
                       申请补货
                     </button>
+                  )}
+                  {inTransit && <p role="status">交存待核收，收银与点收交班暂停。核收后请刷新。</p>}
+                  {open && targets.length > 0 && items.some(r => r.id === location && r.rights.includes('attachment')) && (
+                    <button onClick={() => edit({
+                      label: '交存现金', task: 'sendTill', doc: shift, fileScope: location,
+                      form: (
+                        <>
+                          <Choice name="destination" label="交存账户" rows={targets} />
+                          <label>交存金额<input required name="amount" inputMode="decimal" /></label>
+                          {reference}
+                        </>
+                      ),
+                    })}>交存现金</button>
                   )}
                   {counting && (
                     <button
@@ -335,7 +357,7 @@ export function RetailDesk(props: TrialProps) {
                       {names[d.kind]} · {d.code}
                     </strong>
                     <span className="tag">
-                      {d.paid
+                      {d.transfer ? (d.stage === 'SENT' ? '在途待核收' : '已核收') : d.paid
                         ? '已退款'
                         : d.shortage
                           ? d.stage === 'PENDING'
@@ -350,6 +372,23 @@ export function RetailDesk(props: TrialProps) {
                                 : names[d.stage]}
                     </span>
                   </header>
+                  {d.transfer && (
+                    <>
+                      <p>{d.transfer.destination} · {d.transfer.external}</p>
+                      {enabled && d.transfer.canReceive && (
+                        <button onClick={() => edit({
+                          doc: d, task: 'receiveTill', label: '核收交存', fileScope: location,
+                          form: (
+                            <>
+                              <p>{d.code} · {d.transfer?.destination} · {d.transfer?.external}</p>
+                              <label>实收金额<input required name="actual" inputMode="decimal" /></label>
+                              {reference}
+                            </>
+                          ),
+                        })}>核收交存</button>
+                      )}
+                    </>
+                  )}
                   {d.restock && (
                     <p>
                       {d.restock.product} · 每包 {d.restock.pieces} 枚 · 补货仓 {d.restock.supply}

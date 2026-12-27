@@ -343,7 +343,7 @@ async function month(t: Business, proof: string) {
   const rows = t.facts.filter((f) => f.day <= end),
     summary = statement(rows);
   ensure(
-    ['CROP', 'DUE_IN', 'DUE_OUT', 'TRANSIT'].every((k) => summary[k] === '0'),
+    ['CROP', 'DUE_IN', 'DUE_OUT', 'TRANSIT', 'CASH_TRANSIT'].every((k) => summary[k] === '0'),
     '未完工、在途或退款尚未核清',
   );
   const lotValues = await reconcile(t, sources, end, summary);

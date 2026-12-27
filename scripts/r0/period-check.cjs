@@ -127,6 +127,36 @@ async function periodCheck({
         await assert.rejects(reconcile(t, rows, end, original), /门店分录/);
         f.lot = originalLot;
       }
+      const out = rows.find(d => d.kind === 't.tillOut');
+      if (out) {
+        // Reconstruct an unresolved outbound slip without mutating the database.
+        const held = await new Operations(tx, cat, author,
+          { ...preview, warehouse, op:'trade', task:'month', key:id(), proof, reason:proof }, id()).init();
+        held.now = next;
+        held.docs.find(d => d.id === out.id).stage = 'SENT';
+        await assert.rejects(trade(held), /在途/);
+        assert.equal((await tx.query("SELECT FROM r1_documents WHERE kind='t.month'")).length, 0);
+        const receipt = rows.find(d => d.id === out.data.receipt);
+        const f = entries.find(e => e.doc === receipt.id);
+        const target = f.account;
+        f.account = out.data.trade.account;
+        await assert.rejects(reconcile(t, rows, end, original), /门店分录/);
+        f.account = target;
+        const approval = out.data.reviewer;
+        out.data.reviewer = out.author;
+        await assert.rejects(reconcile(t, rows, end, original), /交存/);
+        out.data.reviewer = approval;
+        receipt.data.referenceVersion++;
+        await assert.rejects(reconcile(t, rows, end, original), /交存/);
+        receipt.data.referenceVersion--;
+        const current = rows.find(d => d.id === out.data.ref);
+        const actual = current.data.trade.remitted;
+        current.data.trade.remitted = '0';
+        await assert.rejects(reconcile(t, rows, end, original), /封班/);
+        current.data.trade.remitted = actual;
+        await assert.rejects(reconcile(t, rows.filter(d => d.id !== receipt.id), end, original), /门店/);
+        console.log('R31_TILL_CLOSE=PASS account=denied historical-version=denied orphan=denied total=denied signer=denied');
+      }
       const shopShift = rows.find((d) => d.kind === 't.shift');
       if (shopShift) {
         const incoming = rows.find(d => d.kind === 't.shift' && d.data.ref);
