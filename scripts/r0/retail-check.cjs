@@ -27,6 +27,8 @@ async function run(ctx, f) {
   const controller = await member('open-controller31', 'treasury,attachment,financeView');
   const till = await openAccount('现金', '100');
   const clearing = await openAccount('银行', '0');
+  const deposit = process.argv.includes('--till') || process.argv.includes('--till-browser')
+    ? await openAccount('现金', '0') : undefined;
   const terminal = 'TERMINAL-A',
     location = f.target;
   const shop = await seed('shop', {
@@ -104,6 +106,8 @@ async function run(ctx, f) {
     await run(lead, 'cancelRestock', ref(approved));
   }
   console.log('R31_RESTOCK_REVIEW=PASS duplicate=denied revoked=denied stale=denied independent=approved');
+  if (process.argv.includes('--till-browser'))
+    return require('./retail-cash-check.cjs').browserCash(ctx, f, deposit);
   let lastShift;
   if (process.argv.includes('--retail-browser')) {
     await require('./trial-browser.cjs').browserTrial(
@@ -345,6 +349,10 @@ async function run(ctx, f) {
     });
     await recallAction(peerInspector, 'verifyRecovery', ref(request));
   }
+  if (deposit) await require('./retail-cash-check.cjs').verifyCash({
+    db, f, open2, cashier, lead, read, run, till, clearing, deposit, location,
+  });
+  const closing = deposit ? '93' : '100';
   const diff = await run(cashier, 'countShift', {
     ...ref(open2),
     actual: '99',
@@ -363,8 +371,8 @@ async function run(ctx, f) {
     /复点期间/,
   );
   await assert.rejects(run(cashier, 'countShift', { ...ref(diff), actual: '100' }), /版本/);
-  const corrected = await run(cashier, 'countShift', { ...ref(recount), actual: '100' });
-  await run(lead, 'sealShift', { ...ref(corrected), actual: '100' }, peer);
+  const corrected = await run(cashier, 'countShift', { ...ref(recount), actual: closing });
+  await run(lead, 'sealShift', { ...ref(corrected), actual: closing }, peer);
   assert.equal(
     (
       await db.query(

@@ -130,6 +130,8 @@ export async function reconcile(t: Business, sources: Doc[], end: string, books:
       const shift = retail.get(v.shift)!;
       add(meta(shift).account, (d.kind === 't.retail' ? 1n : -1n) * BigInt(v.cash));
     }
+    if (d.kind === 't.tillOut') add(v.account, -BigInt(v.amount));
+    if (d.kind === 't.tillIn') add(v.destination, BigInt(v.amount));
     if (d.kind === 't.disburse') add(v.account, -BigInt(v.amount));
     if (d.kind === 't.recoverSpend') add(v.account, BigInt(v.amount));
     if (d.kind === 't.open') {
@@ -202,12 +204,14 @@ export async function reconcile(t: Business, sources: Doc[], end: string, books:
   const expense = amount('spend') - amount('cancelSpend');
   const payments = amount('disburse') - amount('recoverSpend');
   const computed = {
+    CASH_TRANSIT: amount('tillOut') - amount('tillIn'),
     EXPENSE: expense,
     STOCK: stock,
     FIELD: amount('fieldReceive') - amount('consume') - amount('restore'),
     OPEN: amount('open'),
     CASH:
       amount('open') -
+      amount('tillOut') + amount('tillIn') -
       payments +
       amount('retail') -
       amount('retailRefund') +
@@ -240,7 +244,7 @@ export async function reconcile(t: Business, sources: Doc[], end: string, books:
   for (const [key, expected] of Object.entries(computed))
     ensure(books[key] === String(expected), '经营账与原单复算不符');
   ensure(
-    BigInt(books.CASH) + BigInt(books.AR) + BigInt(books.inventory) - BigInt(books.AP) ===
+    BigInt(books.CASH) + BigInt(books.CASH_TRANSIT) + BigInt(books.AR) + BigInt(books.inventory) - BigInt(books.AP) ===
       BigInt(books.OPEN) + BigInt(books.gross) - BigInt(books.LOSS) - expense,
     '经营结果不平',
   );

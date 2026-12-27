@@ -1,3 +1,4 @@
+import { depositAccounts, transferView, remit } from './retail-cash';
 import { checkHandover, shiftHistory } from './shift-handover';
 import { restockTrace } from './restock-trace';
 import { restock, restockActions, packs, safe, own, dispatchChoices } from './restock';
@@ -60,10 +61,12 @@ export async function retailBoard(x: Operations) {
     digits: t.digits,
     currency: t.currency,
     batches,
+    depositAccounts: enabled && canSell ? depositAccounts(t) : [],
     dispatch: enabled ? await dispatchChoices(t, shop, docs) : [],
     clearing,
     docs: docs.map((d) => ({
       own: d.author === x.a.id,
+      transfer: transferView(t, d, x.c.index.get(shop.data.location)),
       restock: ['t.restock', 't.restockOut', 't.restockIn'].includes(d.kind)
         ? {
             product: meta(d).product,
@@ -148,12 +151,14 @@ export function shiftTotals(t: Business, s: Doc) {
       .by(kind)
       .filter((d) => meta(d).shift === s.id)
       .reduce((p, d) => p + BigInt(meta(d)[k]), 0n);
+  const remitted = sum('tillOut', 'amount');
   const cash = sum('retail', 'cash') - sum('retailRefund', 'cash'),
     electronic = sum('retail', 'electronic') - sum('retailRefund', 'electronic');
   return {
     cash: String(cash),
     electronic: String(electronic),
-    expected: String(BigInt(meta(s).float) + cash),
+    remitted: String(remitted),
+    expected: String(BigInt(meta(s).float) + cash - remitted),
   };
 }
 export async function retail(ops: Operations) {
@@ -174,8 +179,8 @@ export async function retail(ops: Operations) {
     localDay: calendar(x.c, w, x.now).inventory,
   };
   if (restockActions.includes(task)) return restock(t, shop, base, task, proof);
-  const supervisor = ['sealShift', 'requestRecount', 'authorizeBack', 'rejectBack'].includes(task);
-  const role = supervisor ? 'shopLead' : 'pos';
+  const supervisor = ['receiveTill', 'sealShift', 'requestRecount', 'authorizeBack', 'rejectBack'].includes(task);
+  const role = task === 'receiveTill' ? 'treasury' : supervisor ? 'shopLead' : 'pos';
   t.right(role);
   x.right(shop, role);
   const loc = t.location(s.location, role, '成品');
@@ -208,6 +213,9 @@ export async function retail(ops: Operations) {
   }
   ensure(current, '请先开班');
   const shift = current;
+  if (task !== 'receiveTill') {
+    ensure(!t.by('tillOut').some(o => meta(o).shop === shop.id && o.stage === 'SENT'), '交存仍在途，须先核收');
+  }
   if (task === 'requestRecount') {
     const d = t.current('shift', 'DIFFERENCE');
     ensure(d.id === shift.id, '非当前班次');
@@ -242,7 +250,8 @@ export async function retail(ops: Operations) {
   }
   ensure(shift.stage === 'OPEN' && (supervisor || shift.author === a.id), '请使用本人的在班终端', 403);
   ensure(meta(shift).recount !== '1' || task === 'countShift', '盘差复点期间禁止收银');
-  if (task === 'countShift') {
+  if (task === 'receiveTill') return remit(t, shop, loc, shift, base, proof, shiftTotals(t, shift).expected, true);
+  if (task === 'countShift' || task === 'sendTill') {
     ensure(t.current('shift', 'OPEN').id === shift.id, '班次已变');
     ensure(
       !t.by('retailBack').some((o) => meta(o).shop === shop.id && !t.by('retailRefund', o.id).length),
@@ -254,8 +263,9 @@ export async function retail(ops: Operations) {
       ),
       '有待核支付、退货或未决单据',
     );
-    const sums = shiftTotals(t, shift),
-      actual = t.amount(b.actual, true),
+    const sums = shiftTotals(t, shift);
+    if (task === 'sendTill') return remit(t, shop, loc, shift, base, proof, sums.expected, false);
+    const actual = t.amount(b.actual, true),
       difference = actual - BigInt(sums.expected);
     return x.change(shift, difference ? 'DIFFERENCE' : 'COUNTED', {
       proof,

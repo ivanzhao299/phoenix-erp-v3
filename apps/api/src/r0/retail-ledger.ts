@@ -8,6 +8,8 @@ import { allocation, Business, meta, n, total } from './trade-store';
 // Electronic settlements still require a channel reconciliation before a period can close.
 const stages: Record<string, string> = {
   't.shift': 'SEALED',
+  't.tillOut': 'CLOSED',
+  't.tillIn': 'POSTED',
   't.ticket': 'CLOSED',
   't.voidTicket': 'POSTED',
   't.retail': 'POSTED',
@@ -29,6 +31,8 @@ export function checkRetail(t: Business, sources: Doc[], end: string) {
       d.stage !== 'VOID' && (meta(d).module === '31' || Object.prototype.hasOwnProperty.call(stages, d.kind)),
   );
   const prior = new Map<string, Doc>();
+  const transferFiles = new Set<string>();
+  const transferRefs = new Set<string>();
   for (const shift of shiftHistory(rows)) {
     const v = meta(shift), previous = prior.get(v.shop);
     const { ref, referenceVersion } = shift.data;
@@ -116,15 +120,49 @@ export function checkRetail(t: Business, sources: Doc[], end: string) {
           .filter((o) => o.kind === kind && meta(o).shift === d.id)
           .reduce((sum, o) => sum + BigInt(meta(o).cash), 0n);
       const cash = amounts('t.retail') - amounts('t.retailRefund');
+      const remitted = related('tillOut', d.id).reduce((s, out) => s + BigInt(meta(out).amount), 0n);
       ensure(
         v.cash === String(cash) &&
           v.actual === v.expected &&
           v.difference === '0' &&
-          v.expected === String(BigInt(v.float) + cash) &&
+          (v.remitted ?? '0') === String(remitted) &&
+          v.expected === String(BigInt(v.float) + cash - remitted) &&
           r.reviewer &&
           r.reviewer !== d.author,
         '封班现金或复核不符',
       );
+    }
+    if (d.kind === 't.tillOut' || d.kind === 't.tillIn') {
+      ensure(r.file && v.external && !transferFiles.has(r.file) && !transferRefs.has(v.external),
+        '交存凭据或回执重复');
+      transferFiles.add(r.file);
+      transferRefs.add(v.external);
+    }
+    if (d.kind === 't.tillOut') {
+      const shift = link(d, 'shift');
+      const receipt = link(d, 'tillIn', r.receipt);
+      const target = t.x.c.index.get(v.destination);
+      ensure(
+        shift.id === v.shift && shift.author === d.author && r.referenceVersion === 1 &&
+        v.account === meta(shift).account && v.account !== v.destination &&
+        target?.kind === 'cash' && target.company === d.company && target.data.type === '现金' &&
+        target.data.currency === t.currency && v.currency === t.currency && BigInt(v.amount) > 0n &&
+        r.location === shop.data.location && r.location === receipt.data.location &&
+        d.version === 2 && receipt.version === 1 && receipt.data.ref === d.id &&
+        receipt.data.referenceVersion === 1 && related('tillIn', d.id).length === 1 &&
+        d.author !== receipt.author && receipt.author === r.reviewer && r.receipt === receipt.id &&
+        r.file && receipt.data.file && r.file !== receipt.data.file && r.proof && receipt.data.proof &&
+        v.external && meta(receipt).external && v.external !== meta(receipt).external &&
+        ['shift','account','destination','destinationVersion','amount','currency'].every(k =>
+          v[k] && v[k] === meta(receipt)[k]),
+        '门店交存账户、交接或实收不符',
+      );
+      entry('CASH_TRANSIT', 'CASH', v.amount, undefined, v.account);
+    }
+    if (d.kind === 't.tillIn') {
+      const out = link(d, 'tillOut');
+      ensure(out.data.receipt === d.id, '交存实收缺少原单');
+      entry('CASH', 'CASH_TRANSIT', v.amount, undefined, v.destination, out.id);
     }
     if (d.kind === 't.ticket') {
       const sale = link(d, 'retail');
