@@ -21,7 +21,7 @@ exports.checkFailure = async ({
   try {
     const cashier2 = await member('payment-witness31', 'pos,pay,attachment');
     const noPay = await member('no-payment31', 'pos,attachment');
-    const alias = await member('other-checkout31', 'shopLead,pos,pay,attachment');
+    const alias = await member('other-checkout31', 'shopLead,pos,pay,treasury,attachment');
     await db.query('UPDATE r0_users SET person=$1 WHERE id=$2', [cashier.person, alias.id]);
     alias.person = cashier.person;
     await controller.query("INSERT INTO r3_merchant(shop,merchant) VALUES($1,'TEST31')", [shop]);
@@ -35,6 +35,22 @@ exports.checkFailure = async ({
     const inspect = async (who) => (await read(who)).docs.find((d) => d.id === held.id);
     const grant = (who, status) =>
       db.query('UPDATE r0_records SET state=$1 WHERE id=$2', [status, who.grant]);
+    const refundedForHandover = async (suffix) => {
+      await grant(cashier, 'ACTIVE');
+      const doc = await run(cashier, 'ticket', {
+        ...input, key: randomUUID(), external: 'CANCEL-31-' + suffix, tender: '0', electronic: '6',
+      });
+      await grant(cashier, 'FROZEN');
+      const pay = (direction) => controller.query(
+        "INSERT INTO r3_channel(merchant,reference,ticket,direction,currency,amount,outcome) VALUES('TEST31',$1,$2,$3,'CNY',600,'CONFIRMED')",
+        [direction + '-TRANSFER-' + suffix, doc.id, direction],
+      );
+      await pay('PAY');
+      const file = await upload(lead, location);
+      await assert.rejects(run(lead, 'requestRefundVoid', { ...ref(doc), file }));
+      await pay('REFUND');
+      return { doc, file };
+    };
     const offer = { ...ref(held), file: await upload(lead, location) };
     const request = () => run(lead, 'requestFailedVoid', offer);
     await grant(cashier, 'FROZEN');
@@ -133,6 +149,22 @@ exports.checkFailure = async ({
           await button('撤回作废申请').waitFor({ state: 'detached' });
           await button('申请补货').waitFor({ state: 'detached' });
           await page.getByText('已作废', { exact: true }).first().waitFor();
+          const { doc } = await refundedForHandover('browser');
+          await button('刷新业务').click();
+          await button('申请作废已退款小票').click();
+          await attach(page, 'gold');
+          await submit('申请作废已退款小票');
+          await button('撤回退款作废申请').waitFor();
+          await checker.button('刷新业务').click();
+          await checker.page.getByText('等待独立核对原路退款凭证').first().waitFor();
+          assert.equal(await checker.button('复核原路退款并解占').count(), 0);
+          const finance = await signIn('treasury31', 'pos,pay,treasury,attachment');
+          await finance.button('复核原路退款并解占').click();
+          await attach(finance.page, 'green');
+          await finance.submit('复核原路退款并解占');
+          await finance.button('复核原路退款并解占').waitFor({ state: 'detached' });
+          assert.equal((await read(lead)).docs.find(d => d.id === doc.id).stage, 'VOID');
+          console.log('R31_REFUND_LEAD_BROWSER=PASS roles=3 no-treasury=hidden restored=1');
         },
       );
       console.log('R31_FAILED_BROWSER=PASS independent=1 missing-pay=denied supervisor=cleared');
@@ -331,6 +363,95 @@ exports.checkFailure = async ({
     await assert.rejects(run(cashier, 'checkout', ref(paid)), /状态|版本/);
     assert.deepEqual(await stock(), [{ status: 'AVAILABLE', qty: 9 }]);
     console.log('R31_REFUNDED_RECEIPT=PASS after-void=5 wms=5 restored=5 resale=denied');
+    const finance = await member('refund-witness31', 'pos,pay,treasury,attachment');
+    const handover = await refundedForHandover('A');
+    const handoff = handover.doc;
+    const init = { ...ref(handoff), file: handover.file };
+    const refundedRow = async (who) => (await read(who)).docs.find(d => d.id === handoff.id);
+    await assert.rejects(run(alias, 'requestRefundVoid', init));
+    await assert.rejects(run(lead, 'requestFailedVoid', init));
+    const pending = await run(lead, 'requestRefundVoid', init);
+    const sign = { ...ref(pending), file: await upload(finance, location) };
+    await assert.rejects(run(lead, 'withdrawFailedVoid', ref(pending)));
+    await assert.rejects(run(alias, 'confirmRefundVoid', { ...ref(pending), file: await upload(alias, location) }), /独立/);
+    await assert.rejects(run(finance, 'confirmFailedVoid', sign));
+    assert.equal((await refundedRow(cashier2)).failure, undefined);
+    await assert.rejects(run(cashier2, 'confirmRefundVoid', { ...ref(pending), file: proof }));
+    await grant(cashier, 'ACTIVE');
+    await assert.rejects(run(finance, 'confirmRefundVoid', sign));
+    await assert.rejects(run(cashier, 'checkout', ref(pending)));
+    await grant(cashier, 'FROZEN');
+    await grant(lead, 'FROZEN');
+    await assert.rejects(run(finance, 'confirmRefundVoid', sign));
+    await grant(lead, 'ACTIVE');
+    const alter = (cents) => controller.query('UPDATE r3_channel SET amount=$2' + refundLine, [handoff.id, cents]);
+    await alter(599);
+    await assert.rejects(run(finance, 'confirmRefundVoid', sign));
+    assert.deepEqual(await stock(), heldStock);
+    const back = await run(lead, 'withdrawRefundVoid', ref(pending));
+    await alter(600);
+    const second = await run(lead, 'requestRefundVoid', { ...ref(back), file: handover.file });
+    await assert.rejects(run(finance, 'confirmRefundVoid', sign));
+    await controller.query("UPDATE r3_channel SET verified_at=clock_timestamp()" + refundLine, [handoff.id]);
+    await assert.rejects(run(finance, 'confirmRefundVoid', { ...sign, ...ref(second) }));
+    const clear = await run(lead, 'withdrawRefundVoid', ref(second));
+    const third = await run(lead, 'requestRefundVoid', { ...ref(clear), file: handover.file });
+    const keys = [0,1].map(() => ({ ...sign, ...ref(third), key: randomUUID() }));
+    const attempts = await Promise.allSettled(keys.map((key, i) =>
+      run(finance, 'confirmRefundVoid', key, i ? peer : undefined)));
+    const win = attempts.findIndex(r => r.status === 'fulfilled');
+    if (win === -1) throw attempts[0].reason;
+    assert.equal(attempts.filter(r => r.status === 'fulfilled').length, 1);
+    const result = attempts[win].value;
+    assert.equal((await run(finance, 'confirmRefundVoid', keys[win], peer)).id, result.id);
+    assert.deepEqual(await stock(), [{ status: 'AVAILABLE', qty: 9 }]);
+    assert.deepEqual(await db.query('SELECT 1 FROM r2_journal WHERE doc=ANY($1::uuid[])', [[handoff.id, result.id]]), []);
+    assert.equal((await refundedRow(lead)).stage, 'VOID');
+    await grant(cashier, 'ACTIVE');
+    console.log('R31_REFUND_LEAD=PASS withdraw=2 changed=denied stale=denied race=one replay=once journal=0');
+    // Withdrawal returns the original ticket to its owner. The abandoned
+    // application remains in the version chain but never consumes a second receipt.
+    const resumed = await refundedForHandover('B');
+    const pendingB = await run(lead, 'requestRefundVoid', { ...ref(resumed.doc), file: resumed.file });
+    await grant(cashier, 'ACTIVE');
+    await assert.rejects(run(cashier, 'voidTicket', ref(pendingB)), /未撤回/);
+    const restored = await run(lead, 'withdrawRefundVoid', ref(pendingB));
+    const ownerKey = { ...ref(restored), key: randomUUID() };
+    const self = await run(cashier, 'voidTicket', ownerKey);
+    assert.equal((await run(cashier, 'voidTicket', ownerKey, peer)).id, self.id);
+    assert.deepEqual(await stock(), [{ status: 'AVAILABLE', qty: 9 }]);
+    const claims = await db.query(
+      "SELECT id FROM r1_documents WHERE data->'trade'->>'providerRef' IN ('REFUND-TRANSFER-A','REFUND-TRANSFER-B')",
+    );
+    assert.deepEqual(claims.map(row => row.id).sort(), [result.id, self.id].sort());
+    await db.transaction(async (tx) => {
+      const catalog = await load(tx);
+      const x = await new Operations(tx, catalog, cashier, {}, randomUUID()).init();
+      const warehouse = x.docs.find(row => row.id === self.id).anchor;
+      const ledger = await new Business(x, catalog.index.get(warehouse)).init();
+      const sources = x.docs.filter(row => row.id === result.id || row.id === self.id);
+      assert.equal((await verifyRefundedVoids(ledger, sources)).size, 2);
+      for (const [voidId, ticketId, actor, step] of [
+        [result.id, handoff.id, finance.id, third.version],
+        [self.id, resumed.doc.id, cashier.id, pendingB.version],
+      ]) {
+        const doc = sources.find(row => row.id === voidId);
+        const [saved] = await controller.query('SELECT snapshot FROM r1_steps WHERE doc=$1 AND version=$2', [ticketId,step]);
+        try {
+          await controller.query("UPDATE r1_steps SET snapshot=snapshot #- '{data,trade,paymentReference}' WHERE doc=$1 AND version=$2", [ticketId,step]);
+          await assert.rejects(verifyRefundedVoids(ledger, [doc]), /原路退回/);
+          await assert.rejects(WmsService.postPilotLeg(tx, {
+            doc: voidId, version: doc.version, actor, lot: input.lot, location, leg: 1,
+            inventory: doc.data.inventoryDay, policy: {}, intent: randomUUID(),
+            qty: -3, status: 'RESERVED', refundedVoid: true,
+          }), /Invalid inventory source/);
+        } finally {
+          await controller.query('UPDATE r1_steps SET snapshot=$3 WHERE doc=$1 AND version=$2', [ticketId,step,saved.snapshot]);
+        }
+      }
+      assert.equal((await verifyRefundedVoids(ledger, sources)).size, 2);
+    });
+    console.log('R31_REFUND_RESUME=PASS self=restored proof=one-per-void tamper=2 wms=2');
     console.log(
       'R31_REFUNDED_VOID=PASS partial=denied future=denied order=denied writable=denied replay=once journal=0',
     );

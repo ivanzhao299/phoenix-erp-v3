@@ -92,7 +92,9 @@ export class WmsService {
           AND pay.amount::text=ticket.data->'trade'->>'electronic' AND ticket.data->'trade'->>'cash'='0'
           AND ticket.data->'trade'->>'tender'='0'
           AND NOT EXISTS(SELECT FROM r3_channel refund WHERE refund.ticket=ticket.id AND refund.direction='REFUND')))`
-      : 'sh.author=$9';
+      : row.refundedVoid
+        ? "EXISTS(SELECT FROM r1_documents own WHERE own.id::text=d.data->>'ref' AND own.author=sh.author)"
+        : 'sh.author=$9';
     const [eligible] = await db.query(`SELECT l.id,d.kind,d.id=l.doc AS fresh FROM r1_lots l JOIN r1_documents d ON d.id=$2
       AND d.anchor=l.warehouse AND d.company=l.company AND d.version=$6
       JOIN r1_steps a ON a.doc=d.id AND a.version=d.version AND a.actor=$9
@@ -209,7 +211,7 @@ export class WmsService {
                 AND r.id::text=d.data->>'ref' AND r.company=d.company AND r.anchor=d.anchor AND ${row.failedVoid
                   ? "r.data->'trade'->>'failedRef'=d.data->'trade'->>'failedRef'"
                   : row.refundedVoid
-                  ? `(d.kind='t.voidTicket' AND r.author=$9 AND d.author=$9
+                  ? `(d.kind='t.voidTicket' AND d.author=$9
                      AND (r.version-1)::text=d.data->>'referenceVersion'
                      AND r.data->'trade'->>'shop'=d.data->'trade'->>'shop'
                      AND r.data->'trade'->>'terminal'=d.data->'trade'->>'terminal'
@@ -217,9 +219,33 @@ export class WmsService {
                      AND EXISTS(SELECT FROM r3_channel paid
                        JOIN r3_merchant m ON m.merchant=paid.merchant AND m.shop::text=r.data->'trade'->>'shop'
                        JOIN r3_channel refund ON refund.merchant=paid.merchant AND refund.ticket=paid.ticket
-                       JOIN r1_steps a0 ON a0.doc=r.id AND a0.version=r.version-1 AND a0.actor=$9
+                       JOIN r1_steps orig ON orig.doc=r.id AND orig.version=2 AND orig.actor=r.author
+                       JOIN r1_steps a0 ON a0.doc=r.id AND a0.version=r.version-1
                        JOIN r1_steps a1 ON a1.doc=r.id AND a1.version=r.version AND a1.actor=$9
-                       WHERE a0.snapshot->>'stage'='VERIFY' AND a1.snapshot->>'stage'='VOID'
+                       JOIN r0_users cashier ON cashier.id=r.author
+                       JOIN r0_users lead ON lead.id=a0.actor
+                       JOIN r0_users checker ON checker.id=a1.actor
+                       WHERE orig.snapshot->>'stage'='VERIFY' AND a0.snapshot->>'stage'='VERIFY'
+                         AND a1.snapshot->>'stage'='VOID'
+                         AND orig.snapshot->'data'->'trade'=(r.data->'trade') - ARRAY[
+                           'voidMaker','voidFile','voidProof','paymentMerchant','paymentReference','refundReference','paidAt','refundedAt']
+                         AND ((r.author=$9 AND coalesce(r.data->'trade'->>'voidMaker','')=''
+                           AND ((a0.version=2 AND a0.actor=$9) OR (a0.version>2 AND lead.person<>cashier.person
+                             AND EXISTS(SELECT FROM r1_steps prev WHERE prev.doc=r.id AND prev.version=a0.version-1
+                               AND prev.snapshot->>'stage'='VERIFY'
+                               AND prev.snapshot->'data'->'trade'->>'voidMaker'=prev.actor::text
+                               AND prev.snapshot->'data'->'trade'->>'refundReference'<>''
+                               AND prev.snapshot->'data'->'trade'->>'paymentReference'<>''))))
+                           OR (a0.actor::text=r.data->'trade'->>'voidMaker' AND refund.verified_at<=a0.at_time
+                             AND cashier.person<>checker.person AND cashier.person<>lead.person AND lead.person<>checker.person
+                             AND r.data->>'reviewer'=d.author::text AND r.data->>'file'=d.data->>'file'
+                             AND r.data->>'signProof'=d.data->>'proof'
+                             AND r.data->'trade'->>'voidFile'<>'' AND r.data->'trade'->>'voidProof'<>''
+                             AND r.data->'trade'->>'paymentReference'=paid.reference
+                             AND r.data->'trade'->>'refundReference'=refund.reference
+                             AND r.data->'trade'->>'paymentMerchant'=paid.merchant
+                             AND r.data->'trade'->>'paidAt'=d.data->'trade'->>'paidAt'
+                             AND r.data->'trade'->>'refundedAt'=d.data->'trade'->>'refundedAt'))
                          AND a0.snapshot->'data'->'trade'=r.data->'trade' AND a1.snapshot->'data'=r.data
                          AND paid.ticket=r.id AND paid.direction='PAY' AND refund.direction='REFUND'
                          AND paid.outcome='CONFIRMED' AND refund.outcome='CONFIRMED'
@@ -229,7 +255,7 @@ export class WmsService {
                          AND paid.amount=refund.amount AND paid.currency=refund.currency
                          AND paid.currency=r.data->'trade'->>'currency' AND paid.currency=d.data->'trade'->>'currency'
                          AND paid.amount::text=r.data->'trade'->>'amount' AND paid.amount::text=r.data->'trade'->>'electronic'
-                         AND paid.verified_at BETWEEN a0.at_time AND refund.verified_at AND refund.verified_at<=a1.at_time
+                         AND paid.verified_at BETWEEN orig.at_time AND refund.verified_at AND refund.verified_at<=a1.at_time
                          AND (extract(epoch FROM paid.verified_at)*1000000)::bigint::text=d.data->'trade'->>'paidAt'
                          AND (extract(epoch FROM refund.verified_at)*1000000)::bigint::text=d.data->'trade'->>'refundedAt'))`
                   : "(r.author=$9 AND (d.kind<>'t.voidTicket' OR r.data->'trade'->>'electronic'='0'))"}

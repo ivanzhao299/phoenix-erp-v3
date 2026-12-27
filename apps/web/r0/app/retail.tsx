@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { Choice, money, TrialPanel, type Source, type TrialProps } from './trial-panel';
 
 type Ticket = Source & {
-  failure?: 'request' | 'confirm' | 'withdraw';
+  failure?: 'request' | 'confirm' | 'withdraw' | 'refundRequest' | 'refundConfirm' | 'refundWithdraw';
+  pendingRefund?: boolean;
   pendingFailure?: boolean;
   recount: boolean;
   counter: boolean;
@@ -458,7 +459,16 @@ export function RetailDesk(props: TrialProps) {
                         label: '复核失败支付并解占', task: 'confirmFailedVoid', doc: d, fileScope: location,
                       })}>复核失败支付并解占</button>}
                       {!inTransit && d.failure === 'withdraw' && act(d, 'withdrawFailedVoid', '撤回作废申请')}
-                      {d.pendingFailure && d.stage === 'VERIFY' && <span>等待独立核对支付失败凭证</span>}
+                      {!inTransit && d.failure === 'refundRequest' && <button onClick={() => edit({
+                        label: '申请作废已退款小票', task: 'requestRefundVoid', doc: d, fileScope: location,
+                      })}>申请作废已退款小票</button>}
+                      {!inTransit && d.failure === 'refundConfirm' && <button onClick={() => edit({
+                        label: '复核原路退款并解占', task: 'confirmRefundVoid', doc: d, fileScope: location,
+                      })}>复核原路退款并解占</button>}
+                      {!inTransit && d.failure === 'refundWithdraw' && act(d, 'withdrawRefundVoid', '撤回退款作废申请')}
+                      {d.pendingFailure && d.stage === 'VERIFY' && (
+                        <span>{d.pendingRefund ? '等待独立核对原路退款凭证' : '等待独立核对支付失败凭证'}</span>
+                      )}
                       {open && d.own && !d.pendingFailure && d.kind === 't.ticket' && ['VERIFY', 'HELD'].includes(d.stage) && (
                         <>
                           {act(d, 'checkout', '核验结账')}

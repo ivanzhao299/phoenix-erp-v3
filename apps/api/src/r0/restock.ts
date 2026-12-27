@@ -26,6 +26,10 @@ export function safe(t: Business, l: Lot) {
   );
 }
 
+function dispatchable(source: Business, lot: Lot) {
+  return lot.production <= calendar(source.x.c, source.w, source.x.now).inventory && safe(source, lot);
+}
+
 export const restockActions = [
   'restock',
   'approveRestock',
@@ -217,7 +221,7 @@ export async function restock(t: Business, shop: Item, base: Fields, task: strin
         !l.origin.wip &&
         String(l.origin.ratio) === terms.pieces &&
         l.origin.unit === '枚' &&
-        safe(source, l),
+        dispatchable(source, l),
       '须按审批数量整单发运同规格安全成品',
     );
     await source.available(l, from.id, qty);
@@ -455,7 +459,7 @@ export async function dispatchChoices(t: Business, shop: Item, docs: Doc[]) {
       !l.origin.parent ||
       l.origin.wip ||
       l.amount === null ||
-      !safe(source, l) ||
+      !dispatchable(source, l) ||
       !approved.some(
         (d) => d.data.sku === l.sku && meta(d).pieces === String(l.origin.ratio) && n(d) <= row.qty,
       )

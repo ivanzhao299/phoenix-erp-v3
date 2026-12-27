@@ -14,7 +14,9 @@ type Payment = {
 
 // Both receipts are supplied outside the ERP runtime. Capture their verification
 // times at database precision so reconciliation detects replacement of either.
-async function receipts(t: Business, ids: string[]) {
+// Creation reserves stock in v1 and enters VERIFY in v2. Later handover
+// steps cannot move the start of the channel window or change the original terms.
+export async function refundReceipts(t: Business, ids: string[]) {
   const rows: Payment[] = await t.x.db.query(
     `SELECT p.ticket,p.merchant AS "paymentMerchant",p.reference AS "paymentReference",
        r.reference AS "providerRef",(extract(epoch FROM p.verified_at)*1000000)::bigint::text AS "paidAt",
@@ -22,8 +24,10 @@ async function receipts(t: Business, ids: string[]) {
      FROM r3_channel p JOIN r3_merchant m ON m.merchant=p.merchant
      JOIN r3_channel r ON r.ticket=p.ticket AND r.merchant=p.merchant AND r.direction='REFUND'
      JOIN r1_documents d ON d.id=p.ticket AND d.kind='t.ticket' AND d.data->'trade'->>'shop'=m.shop::text
-     JOIN r1_steps v ON v.doc=d.id AND v.version=d.version-CASE WHEN d.stage='VOID' THEN 1 ELSE 0 END
+     JOIN r1_steps v ON v.doc=d.id AND v.version=2
        AND v.actor=d.author AND v.snapshot->>'stage'='VERIFY' AND v.at_time<=p.verified_at
+       AND v.snapshot->'data'->'trade'=(d.data->'trade') - ARRAY[
+         'voidMaker','voidFile','voidProof','paymentMerchant','paymentReference','refundReference','paidAt','refundedAt']
      WHERE p.ticket=ANY($1::uuid[]) AND p.direction='PAY' AND p.outcome='CONFIRMED' AND r.outcome='CONFIRMED'
        AND p.verified_at<=r.verified_at AND r.verified_at<=clock_timestamp()
        AND p.currency=r.currency AND p.amount=r.amount AND p.currency=d.data->'trade'->>'currency'
@@ -37,7 +41,18 @@ async function receipts(t: Business, ids: string[]) {
   return new Map(rows.map((r) => [r.ticket, r]));
 }
 
-function pure(d: Doc) {
+const paidKeys = ['paymentReference', 'providerRef', 'paymentMerchant', 'paidAt', 'refundedAt'] as const;
+export function paymentFields(receipt: Payment): Fields {
+  const { paymentMerchant, paymentReference, providerRef, paidAt, refundedAt } = receipt;
+  return { paymentMerchant, paymentReference, providerRef, paidAt, refundedAt };
+}
+export function sameRefund(d: Doc, receipt?: Payment) {
+  return !!receipt && paidKeys.every((k) =>
+    meta(d)[d.kind === 't.ticket' && k === 'providerRef' ? 'refundReference' : k] === receipt[k],
+  );
+}
+
+export function pureElectronic(d: Doc) {
   const v = meta(d);
   return (
     v.module === '31' &&
@@ -47,16 +62,18 @@ function pure(d: Doc) {
     v.amount === v.electronic &&
     v.amount !== '0' &&
     !v.failedRef &&
-    !v.voidMaker
+    !v.failedEvidence &&
+    !v.failedMerchant
   );
 }
 
 export async function refundedVoid(t: Business, d: Doc, pay: string, refund: string): Promise<Fields> {
-  const receipt = (await receipts(t, [d.id])).get(d.id);
+  const receipt = (await refundReceipts(t, [d.id])).get(d.id);
   ensure(
     d.stage === 'VERIFY' &&
       d.author === t.x.a.id &&
-      pure(d) &&
+      !meta(d).voidMaker &&
+      pureElectronic(d) &&
       receipt &&
       receipt.paymentReference === pay &&
       receipt.providerRef === refund &&
@@ -64,8 +81,7 @@ export async function refundedVoid(t: Business, d: Doc, pay: string, refund: str
       !t.by('voidTicket', d.id).length,
     '须核实整笔电子支付和原路退回回执，混合支付保持待核',
   );
-  const { paymentMerchant, paymentReference, providerRef, paidAt, refundedAt } = receipt;
-  return { paymentMerchant, paymentReference, providerRef, paidAt, refundedAt };
+  return paymentFields(receipt);
 }
 
 export async function verifyRefundedVoids(t: Business, sources: Doc[]) {
@@ -75,7 +91,7 @@ export async function verifyRefundedVoids(t: Business, sources: Doc[]) {
     (d) => meta(d).providerRef || meta(d).paymentReference || meta(d).paymentMerchant,
   );
   if (!refunds.length) return accepted;
-  const rows = await receipts(
+  const rows = await refundReceipts(
     t,
     refunds.map((d) => d.data.ref!),
   );
@@ -86,24 +102,26 @@ export async function verifyRefundedVoids(t: Business, sources: Doc[]) {
     ensure(
       ticket &&
         ticket.stage === 'VOID' &&
-        pure(ticket) &&
+        pureElectronic(ticket) &&
         receipt &&
         !v.failedRef &&
         !v.failedEvidence &&
         !v.failedMerchant &&
-        (['paymentReference', 'providerRef', 'paymentMerchant', 'paidAt', 'refundedAt'] as const).every(
-          (k) => v[k] === receipt[k],
-        ) &&
+        sameRefund(d, receipt) &&
         ['shop', 'shift', 'terminal', 'currency', 'digits'].every((k) => v[k] === meta(ticket)[k]) &&
         d.company === ticket.company &&
         d.anchor === ticket.anchor &&
-        d.author === ticket.author &&
         ticket.version === d.data.referenceVersion! + 1 &&
         d.data.location === ticket.data.location &&
         d.data.lot === ticket.data.lot &&
         d.data.qty === ticket.data.qty &&
         d.data.sku === ticket.data.sku &&
-        d.data.proof === ticket.data.reason &&
+        (meta(ticket).voidMaker
+          ? sameRefund(ticket, receipt) && meta(ticket).voidProof && meta(ticket).voidFile &&
+            d.data.file && ticket.data.file === d.data.file && ticket.data.reviewer === d.author &&
+            d.data.proof === ticket.data.signProof
+          : ticket.author === d.author && !d.data.file && !ticket.data.reviewer &&
+            d.data.proof === ticket.data.reason) &&
         voids.filter((o) => o.data.ref === ticket.id).length === 1 &&
         !t.by('retail', ticket.id).length,
       '原路退回作废凭据不一致',
@@ -112,9 +130,19 @@ export async function verifyRefundedVoids(t: Business, sources: Doc[]) {
       `SELECT a.snapshot AS pending,b.snapshot AS settled,c.snapshot AS released
        FROM r1_steps a JOIN r1_steps b ON b.doc=a.doc AND b.version=a.version+1
        JOIN r1_steps c ON c.doc=$3 AND c.version=$4
-       WHERE a.doc=$1 AND a.version=$2 AND a.actor=$5 AND b.actor=$5 AND c.actor=$5
-         AND b.at_time<=c.at_time AND extract(epoch FROM b.at_time)*1000000>=$6::numeric`,
-      [ticket.id, d.data.referenceVersion, d.id, d.version, d.author, receipt.refundedAt],
+       JOIN r0_users u ON u.id=$7 JOIN r0_users m ON m.id=a.actor JOIN r0_users r ON r.id=b.actor
+       WHERE a.doc=$1 AND a.version=$2 AND b.actor=$5 AND c.actor=$5
+         AND b.at_time<=c.at_time AND extract(epoch FROM b.at_time)*1000000>=$6::numeric
+         AND (($8::text='' AND ((a.version=2 AND a.actor=$7) OR (a.version>2 AND m.person<>u.person AND EXISTS(
+           SELECT FROM r1_steps prev WHERE prev.doc=a.doc AND prev.version=a.version-1
+             AND prev.snapshot->>'stage'='VERIFY'
+             AND prev.snapshot->'data'->'trade'->>'voidMaker'=prev.actor::text
+             AND prev.snapshot->'data'->'trade'->>'refundReference'<>''
+             AND prev.snapshot->'data'->'trade'->>'paymentReference'<>''))))
+           OR ($8=a.actor::text AND u.person<>m.person AND u.person<>r.person AND m.person<>r.person
+             AND extract(epoch FROM a.at_time)*1000000>=$6::numeric))`,
+      [ticket.id, d.data.referenceVersion, d.id, d.version, d.author, receipt.refundedAt,
+        ticket.author, meta(ticket).voidMaker || ''],
     );
     ensure(
       proof?.pending?.stage === 'VERIFY' &&

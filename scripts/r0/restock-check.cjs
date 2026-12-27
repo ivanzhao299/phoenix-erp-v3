@@ -51,6 +51,24 @@ async function exerciseRestock(ctx, f, { lot, cashier, lead, till, clearing, ena
   await assert.rejects(cmd(sender, 'sendStock', { ...send, location: location }), /库位/);
   await assert.rejects(cmd(sender, 'sendStock', { ...send, qty: 3 }), /整单/);
   assert.equal((await board(receiver)).dispatch.length, 0);
+  // 跨生产日时，供货仓的次日标签不能进入当日发运列表，直接提交也必须在记账前拒绝。
+  const [{ production }] = await db.query('SELECT production::text FROM r1_lots WHERE id=$1', [lot]);
+  assert(production <= f.day);
+  const { connection } = require('../../apps/api/dist/r0/storage');
+  const fixture = await connection(ctx.args, true).initialize();
+  try {
+    await fixture.query('UPDATE r1_lots SET production=$2::date + 1 WHERE id=$1', [lot, f.day]);
+    assert.deepEqual((await board(sender)).dispatch, []);
+    await assert.rejects(cmd(sender, 'sendStock', send), /整单发运同规格安全成品/);
+    assert.deepEqual(await position(), [9, 0, 0, 0, 0]);
+  } finally {
+    try {
+      await fixture.query('UPDATE r1_lots SET production=$2 WHERE id=$1', [lot, production]);
+    } finally {
+      await fixture.destroy();
+    }
+  }
+  console.log('R31_FUTURE_RESTOCK=PASS hidden=1 denied=1 inventory=unchanged transit=0');
   const choices = (await board(sender)).dispatch;
   assert.equal(choices.length, 1);
   assert.equal(choices[0].lot, lot);

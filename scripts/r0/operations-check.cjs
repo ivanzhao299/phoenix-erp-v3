@@ -99,7 +99,12 @@ async function exercise({ runtime, appDb }, afterRelease) {
     );
     return key;
   };
-  const clock = { currency: 'CNY', digits: '2', timezone: 'Asia/Vientiane', cutoff: '21:00' };
+  // 补货正例要求产蛋、成本归集与发货落在同一库存日。让合成场避开 21:00 切日和午夜，
+  // 保留实际系统时间及业务切日规则。次日标签的拒绝路径由 restock-check 单独覆盖。
+  const restocking = process.argv.includes('--restock') || process.argv.includes('--restock-browser');
+  const hour = new Date().getUTCHours();
+  const timezone = restocking && hour >= 13 && hour < 18 ? 'UTC' : 'Asia/Vientiane';
+  const clock = { currency: 'CNY', digits: '2', timezone, cutoff: '21:00' };
   const member = async (login, actions, org = company) => {
     const { id: uid } = await invite(appDb.manager, login, login, login, 'MEMBER', proof);
     const [[actor]] = await appDb.query(
