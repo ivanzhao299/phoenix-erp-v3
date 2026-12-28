@@ -3,9 +3,9 @@ import { TrialPanel, money, type Source, type TrialProps } from './trial-panel';
 
 type Value = Source & { amount: string; digits: number; currency: string };
 type ReviewHold = { hold: '' | 'PENDING' | 'CHANGED' | 'SOURCE_CHANGED' };
-type Evidence = { sourceCode: string; sourceDay: string; sourceLine: string; sourceQty: string; sourceUnit: string };
-const evidence = (d: Evidence) => d.sourceCode
-  ? `${d.sourceCode} · ${d.sourceDay} · 分录 ${d.sourceLine} · 原单 ${d.sourceQty} ${d.sourceUnit}`
+type Evidence = { sourceCode: string; sourceDay: string; sourceLine: string; sourceQty: string; returnedQty: string; netQty: string; sourceUnit: string };
+const evidence = (d: Evidence) => d.sourceCode && d.netQty
+  ? `${d.sourceCode} · ${d.sourceDay} · 分录 ${d.sourceLine} · 原单 ${d.sourceQty} ${d.sourceUnit} · 已退 ${d.returnedQty} · 净数量 ${d.netQty} ${d.sourceUnit}`
   : '原单依据待补';
 const warning = (difference: string) => `${difference ? difference + '，' : ''}仅核对金额，货物关系待核。`;
 type Offer = Value & Evidence &
@@ -27,6 +27,8 @@ type Pair = Value &
     returnedReverse: boolean;
     sale: string;
     buy: string;
+    saleBasis: Evidence;
+    buyBasis: Evidence;
     differences: string;
   };
 type Board = {
@@ -186,6 +188,8 @@ export function GroupDesk(props: TrialProps) {
                 <p>
                   销售 {d.sale} · 采购 {d.buy} · {money(d.amount, d.digits)} {d.currency}
                 </p>
+                <p>销售依据 · {evidence(d.saleBasis)}</p>
+                <p>采购依据 · {evidence(d.buyBasis)}</p>
                 <p>{warning(d.differences)}</p>
                 {d.hold && (
                   <p>{d.hold === 'PENDING' ? '原单冲减待复核' : d.hold === 'SOURCE_CHANGED' ? '原单依据已变' : '原单净额已变'}，不可作为配对依据。</p>

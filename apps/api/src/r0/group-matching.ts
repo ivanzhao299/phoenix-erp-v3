@@ -76,6 +76,15 @@ async function source(x: Operations, d: Doc, cache = new Map<string, Business>()
   const posted = requests.filter((q) => q.stage === 'POSTED');
   const reductions = (ar ? ['return', 'discount'] : ['purchaseBack']).flatMap((kind) => t.by(kind, d.id));
   const remaining = new Set(posted.map((q) => q.id));
+  // Reconcile actual returns to inventory legs. A monetary discount never
+  // reduces physical quantity, even when its amount equals a return.
+  let returned = 0;
+  let physical = true;
+  const legs: { doc: string; version: number; lot: string; location: string; status: string; qty: number }[] =
+    reductions.length ? await x.db.query(
+      'SELECT doc,version,lot,location,status,qty FROM inv_ledger WHERE doc=ANY($1::uuid[])',
+      [reductions.map((r) => r.id)],
+    ) : [];
   let net = BigInt(f.amount);
   for (const change of reductions) {
     const data = meta(change);
@@ -116,6 +125,18 @@ async function source(x: Operations, d: Doc, cache = new Map<string, Business>()
         rows.reduce((sum, r) => sum + BigInt(r.amount), 0n) === amount,
       '原单冲减依据或分录不符',
     );
+    const quantity = change.data.qty;
+    const movement = legs.filter((l) => l.doc === change.id);
+    const discount = change.kind === 't.discount';
+    physical &&= Number.isSafeInteger(quantity) && request.data.qty === quantity &&
+      [request, change].every((row) => row.data.lot === d.data.lot && row.data.sku === d.data.sku &&
+        row.data.location === d.data.location) &&
+      (discount ? quantity === 0 && !movement.length :
+        quantity! > 0 && movement.length === 1 && movement[0].version === change.version &&
+        movement[0].lot === d.data.lot && movement[0].location === d.data.location &&
+        movement[0].status === (ar ? 'QUARANTINE' : 'AVAILABLE') &&
+        Number(movement[0].qty) === (ar ? quantity : -quantity!));
+    if (physical) returned += quantity!;
     net -= amount;
   }
   ensure(!remaining.size && net >= 0n, '冲减未完整入账或超过原交易金额');
@@ -124,6 +145,7 @@ async function source(x: Operations, d: Doc, cache = new Map<string, Business>()
     lot && lot.sku === d.data.sku && lot.origin.unit && Number.isSafeInteger(d.data.qty) && d.data.qty! > 0,
     '原单货物或数量依据不完整',
   );
+  physical &&= Number.isSafeInteger(returned) && returned <= d.data.qty!;
   const basis = {
     sourceCode: d.code,
     sourceDay: f.day,
@@ -132,8 +154,10 @@ async function source(x: Operations, d: Doc, cache = new Map<string, Business>()
     sourceSku: lot.sku,
     sourceUnit: lot.origin.unit,
     sourceQty: String(d.data.qty),
+    returnedQty: String(returned),
+    netQty: String(d.data.qty! - returned),
   };
-  return { net, pending: requests.some((q) => q.stage === 'PENDING'), t, basis };
+  return { net, physical, pending: requests.some((q) => q.stage === 'PENDING'), t, basis };
 }
 
 function consistent(offer: Doc, basis: Record<string, string>) {
@@ -142,15 +166,15 @@ function consistent(offer: Doc, basis: Record<string, string>) {
 
 // Equal amounts or units do not establish cross-company SKU equivalence.
 function summary(d: Doc) {
-  const { sourceCode, sourceDay, sourceLine, sourceUnit, sourceQty } = meta(d);
-  return { sourceCode, sourceDay, sourceLine, sourceUnit, sourceQty };
+  const { sourceCode, sourceDay, sourceLine, sourceUnit, sourceQty, returnedQty, netQty } = meta(d);
+  return { sourceCode, sourceDay, sourceLine, sourceUnit, sourceQty, returnedQty, netQty };
 }
 
 function differences(a: Doc, b: Doc) {
   const u = meta(a), v = meta(b);
   return [
     u.sourceDay?.slice(0, 7) !== v.sourceDay?.slice(0, 7) && '跨期',
-    u.sourceUnit !== v.sourceUnit ? '单位不同' : u.sourceQty !== v.sourceQty && '原单数量不同',
+    u.sourceUnit !== v.sourceUnit ? '单位不同' : u.netQty !== v.netQty && '退货后净数量不同',
   ].filter(Boolean).join('、');
 }
 
@@ -249,8 +273,8 @@ export async function groupBoard(x: Operations) {
         x.docs.some((q) => q.kind === 't.groupOffer' && q.stage === 'ACTIVE' && q.data.ref === d.id)
       )
         continue;
-      const { net, pending } = await source(x, d, cache);
-      if (net > 0n && !pending)
+      const { net, pending, physical } = await source(x, d, cache);
+      if (net > 0n && !pending && physical)
         rows.push({
           ...base(d),
           peer: x.c.index.get(rule.data.peer)!.data.name,
@@ -300,15 +324,16 @@ export async function groupBoard(x: Operations) {
   const capacities = new Map<string, { amount: string; hold: string }>();
   for (const offer of offers) {
     const original = x.get(offer.data.ref, meta(offer).book === 'AR' ? 't.signed' : 't.receipt', ['POSTED']);
-    const { net, pending, basis } = await source(x, original, cache);
+    const { net, pending, basis, physical } = await source(x, original, cache);
     const used = committed(x, offer.id);
     const declared = BigInt(meta(offer).amount);
     ensure(declared >= used && declared >= net, '原单基础或配对合计不符');
-    const hold = !consistent(offer, basis) || offer.data.referenceVersion !== original.version
-      ? 'SOURCE_CHANGED'
-      : net !== declared ? 'CHANGED' : pending ? 'PENDING' : '';
+    const hold = !physical || offer.data.referenceVersion !== original.version ? 'SOURCE_CHANGED'
+      : net !== declared ? 'CHANGED' : !consistent(offer, basis) ? 'SOURCE_CHANGED' : pending ? 'PENDING' : '';
     capacities.set(offer.id, { amount: hold ? '0' : String(net - used), hold });
   }
+  // A pair is only visible when both underlying offers pass operationVisible.
+  const offerIndex = new Map(docs.filter((d) => d.kind === 't.groupOffer').map((d) => [d.id, d]));
   const details = [];
   for (const d of offers.filter((q) => q.anchor === w.id)) {
     const links = [];
@@ -350,9 +375,11 @@ export async function groupBoard(x: Operations) {
       amount: meta(d).amount,
       digits: +meta(d).digits,
       currency: meta(d).currency,
-      differences: differences(x.docs.find((q) => q.id === d.data.ref)!, x.docs.find((q) => q.id === meta(d).other)!),
-      sale: x.docs.find((q) => q.id === d.data.ref)!.code,
-      buy: x.docs.find((q) => q.id === meta(d).other)!.code,
+      differences: differences(offerIndex.get(d.data.ref!)!, offerIndex.get(meta(d).other)!),
+      sale: offerIndex.get(d.data.ref!)!.code,
+      buy: offerIndex.get(meta(d).other)!.code,
+      saleBasis: summary(offerIndex.get(d.data.ref!)!),
+      buyBasis: summary(offerIndex.get(meta(d).other)!),
     })),
   };
 }
@@ -379,7 +406,8 @@ export async function group(x: Operations) {
       !x.docs.some((p) => p.kind === 't.groupOffer' && p.stage === 'ACTIVE' && p.data.ref === d.id),
       '原单已申报',
     );
-    const { net, pending, t, basis } = await source(x, d);
+    const { net, pending, t, basis, physical } = await source(x, d);
+    ensure(physical, '原单行与退货数量或库存记录不符');
     ensure(!pending, '原单存在待复核冲减');
     ensure(net > 0n && b.amount === String(net), '原单金额已变化');
     const internal = normalize(field(b.internal, '内部对账编号', 64));
@@ -464,9 +492,9 @@ export async function group(x: Operations) {
     if (!reverse && !reviewReverse) {
       checkOffer(x, d, x.user(d.author), 'groupMatch');
       if (p) checkOffer(x, d, x.user(p.author), 'groupMatch');
-      const { net, pending, basis } = await source(x, src);
-      ensure(consistent(d, basis), '原单行、日期或货物依据已变化，请重新申报');
+      const { net, pending, basis, physical } = await source(x, src);
       ensure(!pending && net === BigInt(meta(d).amount), '原单冲减待核或已入账，请核对申报');
+      ensure(physical && consistent(d, basis), '原单行、日期或货物依据已变化，请重新申报');
       const used = committed(x, d.id, p?.id);
       ensure(used + amount <= net, '金额超过双边可配余额');
     } else if (p && task === 'confirmReverse') checkOffer(x, d, x.user(p.data.signer), 'groupMatch');

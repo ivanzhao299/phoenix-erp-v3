@@ -215,8 +215,25 @@ exports.checkGroup = async (ctx, f) => {
   const first = both.find((r) => r.status === 'fulfilled').value;
   await checkAP('PENDING', first);
   await perturb(() => run(reviewer, 'approve', ref(first)));
+  // A pre-upgrade offer has no net quantity. Keep the pair on hold until
+  // the commitment can be released and both parties can inspect the basis.
+  const [saved] = await db.query("SELECT data FROM r1_documents WHERE id=$1",[left.id]);
+  await db.query("UPDATE r1_documents SET data=data #- '{trade,returnedQty}' #- '{trade,netQty}' WHERE id=$1",[left.id]);
+  try {
+    assert.equal((await declaration()).hold, 'SOURCE_CHANGED');
+    assert.equal((await read(reviewer)).pairs.find((p) => p.id === first.id).hold, 'SOURCE_CHANGED');
+    await assert.rejects(run(reviewer, 'approve', ref(first)), /原单行/);
+  } finally {
+    await db.query("UPDATE r1_documents SET data=$2 WHERE id=$1",[left.id,saved.data]);
+  }
   const pair = (await read(reviewer)).pairs.find((q) => q.id === first.id);
   assert.match(pair.differences, /单位不同/);
+  assert.equal(pair.saleBasis.netQty, '3');
+  assert.equal(pair.buyBasis.netQty, '99700');
+  for (const basis of [pair.saleBasis, pair.buyBasis]) {
+    assert.equal(basis.sourceSku, undefined);
+    assert.equal(basis.sourceLot, undefined);
+  }
   assert.equal(pair.stage, 'PENDING');
   console.log('R33_BASIS=PASS units=distinct changed=held match=denied approve=denied');
   await assert.rejects(run(alias, 'approve', ref(first)), /不同自然人/);
@@ -429,15 +446,49 @@ exports.checkGroup = async (ctx, f) => {
     await checkAP('REVERSED', first);
     await checkAP('VOID', rejected);
     const netPurchase = await run(supplier, 'declare', { ...ap, amount: '592' });
+    const revised = async () => (await read(supplier, hub)).offers.find((o) => o.id === netPurchase.id);
+    const apNet = await revised();
+    assert.equal(apNet.sourceQty, '99700');
+    assert.equal(apNet.returnedQty, '1000');
+    assert.equal(apNet.netQty, '98700');
     if (netSale) {
+      const arNet = (await read(clerk)).offers.find((o) => o.id === netSale.id);
+      assert.equal(arNet.returnedQty, '0');
+      assert.equal(arNet.netQty, '3');
+      assert.equal(arNet.links.find((o) => o.id === netPurchase.id).netQty, '98700');
       const reissued = await run(clerk, 'match', {
         ...ref(netSale),
         other: netPurchase.id,
         otherVersion: netPurchase.version,
-        amount: '5',
+        amount: '4.99',
       });
+      // Equal monetary totals cannot mask a changed returned quantity, even if
+      // both the request and the credit note drift together.
+      const changeQty = (by) => db.query(
+        "UPDATE r1_documents SET data=jsonb_set(data,'{qty}',to_jsonb((data->>'qty')::int+$2::int)) WHERE id=ANY($1::uuid[])",
+        [[credit.id,returned.id], by],
+      );
+      const [snapshot] = await db.query('SELECT data FROM r1_documents WHERE id=$1',[netPurchase.id]);
+      await changeQty(1);
+      try {
+        // Even a declaration edited to agree with both documents must fail
+        // against the independent 1,000 g stock movement.
+        const altered = structuredClone(snapshot.data);
+        Object.assign(altered.trade, { netQty:'98699', returnedQty:'1001' });
+        await db.query('UPDATE r1_documents SET data=$2 WHERE id=$1',[netPurchase.id,altered]);
+        assert.equal((await revised()).hold, 'SOURCE_CHANGED');
+        assert.equal((await revised()).amount, '0');
+        await assert.rejects(run(clerk, 'match', {
+          ...ref(netSale),other:netPurchase.id,otherVersion:netPurchase.version,amount:'0.01',
+        }), /原单行/);
+        await assert.rejects(run(reviewer, 'approve', ref(reissued)), /原单行/);
+      } finally {
+        await db.query('UPDATE r1_documents SET data=$2 WHERE id=$1',[netPurchase.id,snapshot.data]);
+        await changeQty(-1);
+      }
       await run(reviewer, 'approve', ref(reissued));
-      assert.equal((await read(clerk, hub)).offers.find((o) => o.id === netPurchase.id).amount, '92');
+      console.log('R33_NET=PASS receipt=99700 returned=1000 net=98700 discount_qty=unchanged drift=blocked');
+      assert.equal((await read(clerk, hub)).offers.find((o) => o.id === netPurchase.id).amount, '93');
     }
     assert.deepEqual(await fingerprint(), adjusted);
     console.log(
