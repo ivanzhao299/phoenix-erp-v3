@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { DataSource } from 'typeorm';
 import { type Actor, type Db, employed, ensure, uuid } from './core';
 import { load } from './workflow';
 import {
   bookScope,
+  compareBooks,
   intact,
   mappingDate,
   type BookScope,
@@ -289,9 +290,24 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
   // Preserve the original validity interval when rebuilding an earlier ledger
   // edition. The database supplies a microsecond cursor after taking the lock.
   // Current read rights are rechecked even when replaying historical mappings.
-  async function edition(cursor?: string) {
+  type Edition = { cursor: string; rows: Mapping[] };
+  async function withEdition<T>(
+    cursor: string | undefined,
+    compare: boolean,
+    use: (edition: Edition, tx: Db, who: Awaited<ReturnType<typeof access>>,
+      c: Awaited<ReturnType<typeof load>>) => Promise<T>,
+  ) {
     return work(async (tx, c) => {
       const who = await access(tx, c, principal, 'READ');
+      if (compare) {
+        // Acquisition shares the scope lock. A poll already in flight publishes
+        // under a row lock, so wait for it before taking the common read cursor.
+        await tx.query(
+          `SELECT run FROM r34.capture WHERE company=$1 AND book=$2 AND period=$3
+            AND scope=$4::jsonb AND state='READING' FOR SHARE`,
+          [company, book, scope.period, scope],
+        );
+      }
       const [{ now }] = await tx.query(
         'SELECT (extract(epoch FROM clock_timestamp())*1000000)::bigint::text AS now',
       );
@@ -338,10 +354,61 @@ export function bookMapping(db: DataSource, authorized: BookScope, principal: st
         [company, book, cutoff, at],
       );
       for (const row of rows) who.customer(row.customer);
-      return { cursor: at as string, rows };
+      return use({ cursor: at as string, rows }, tx, who, c);
+    });
+  }
+  function edition(cursor?: string) {
+    return withEdition(cursor, false, async (value) => value);
+  }
+
+  // Server-side reader only. The two internal columns come from trusted
+  // projections, never from a command body. Raw capture lines stay in this scope.
+  function reconcile(
+    erp: Parameters<typeof compareBooks>[1],
+    ledger: Parameters<typeof compareBooks>[2],
+    replay?: { cursor: string; basis: string },
+  ) {
+    return withEdition(replay?.cursor, true, async (version, tx, who, c) => {
+      const customers = new Set<string>();
+      for (const item of c.items) {
+        if (item.kind === 'customer' && item.company === who.companyId && c.active(item))
+          customers.add(who.customer(item.id).id);
+      }
+      ensure(customers.size > 0, '客户核对范围为空', 403);
+      const [row] = await tx.query(
+        `WITH attempts AS (
+           SELECT seq, state, snapshot, content, extract(epoch FROM finished)*1000000 AS completed
+           FROM r34.capture
+           WHERE company=$1 AND book=$2 AND period=$3 AND scope=$4::jsonb
+             AND extract(epoch FROM started)*1000000 <= $5::numeric
+         )
+         SELECT a.snapshot, a.content, b.lines,
+           EXISTS(SELECT FROM attempts newer WHERE newer.seq>a.seq) AS stale
+         FROM attempts a LEFT JOIN r34.content b ON b.digest=a.content
+         WHERE a.state='COMPLETE' AND a.completed <= $5::numeric
+         ORDER BY a.seq DESC LIMIT 1`,
+        [company, book, scope.period, scope, version.cursor],
+      );
+      ensure(row && Array.isArray(row.lines), '指定时点没有完整的来源快照');
+      const snapshot: Snapshot = { ...row.snapshot, rows: row.lines };
+      ensure(snapshot.content === row.content && intact(snapshot) &&
+        JSON.stringify(bookScope(snapshot.scope)) === JSON.stringify(scope), '来源快照与账套口径不符');
+      const view = compareBooks(
+        { company, book, complete: true, customers, asOf: Number(BigInt(version.cursor) / 1000n) },
+        erp, ledger, { snapshot, stale: row.stale, duplicate: false }, version.rows,
+      );
+      // Pin both independent internal columns as well. Replaying the source
+      // cursor against a newer ERP balance would invent a historical difference.
+      const basis = createHash('sha256')
+        .update(JSON.stringify([version.cursor, view, ledger?.receipt.basis]))
+        .digest('hex');
+      ensure(replay === undefined || (replay.cursor === version.cursor && replay.basis === basis),
+        '历史核对依据已变化，请读取原业务和总账版本');
+      return { ...view, cursor: version.cursor, basis, historical: replay !== undefined };
     });
   }
   return {
+    reconcile,
     propose,
     decide,
     edition,
