@@ -159,7 +159,9 @@ async function channel(t: Business, shop: Item, d: Doc, amount: bigint, directio
 }
 // Only the channel can attest collection. An existing reversal prevents a
 // sale, and a later refund must bind to the exact collection posted at sale.
-async function receiptEvidence(t: Business, ticket: Doc, reference: string, sale?: Doc): Promise<Fields> {
+async function receiptEvidence(
+  t: Business, ticket: Doc, reference: string, sale?: Doc, posted?: Doc,
+): Promise<Fields> {
   const [row] = await t.x.db.query(
     `SELECT p.merchant AS "paymentMerchant",p.reference AS "paymentReference",
        (extract(epoch FROM p.verified_at)*1000000)::bigint::text AS "paidAt",
@@ -170,7 +172,12 @@ async function receiptEvidence(t: Business, ticket: Doc, reference: string, sale
        AND v.snapshot->>'stage'='VERIFY' AND v.snapshot->'data'->'trade'=d.data->'trade'
      LEFT JOIN r3_channel r ON r.ticket=p.ticket AND r.direction='REFUND'
      LEFT JOIN r1_steps s ON s.doc=$3 AND s.version=1
+     LEFT JOIN r1_steps booked ON booked.doc=$4 AND booked.version=1
      WHERE p.ticket=$1 AND p.direction='PAY' AND p.outcome='CONFIRMED'
+       AND ($4::uuid IS NULL OR (booked.snapshot->'data'=$5::jsonb
+         AND booked.snapshot->>'stage'='POSTED'
+         AND booked.snapshot->>'kind'=CASE WHEN $3::uuid IS NULL THEN 't.retail' ELSE 't.retailRefund' END
+         AND COALESCE(r.verified_at,p.verified_at)<=booked.at_time))
        AND p.verified_at BETWEEN v.at_time AND clock_timestamp()
        AND p.currency=d.data->'trade'->>'currency' AND p.amount::text=d.data->'trade'->>'electronic'
        AND btrim(p.merchant)<>'' AND btrim(p.reference)<>''
@@ -187,16 +194,44 @@ async function receiptEvidence(t: Business, ticket: Doc, reference: string, sale
        AND NOT EXISTS(SELECT FROM unnest(ARRAY['public.r3_merchant','public.r3_channel']) rel
          WHERE has_any_column_privilege(current_user,rel,'INSERT,UPDATE')
            OR has_table_privilege(current_user,rel,'DELETE,TRUNCATE'))`,
-    [ticket.id, reference, sale?.id ?? null],
+    [ticket.id, reference, sale?.id ?? null, posted?.id ?? null, posted?.data ?? null],
   );
   ensure(
     row && (!sale || (row.paymentReference === meta(sale).providerRef &&
       row.paymentMerchant === meta(sale).paymentMerchant && row.paidAt === meta(sale).paidAt)),
-    '支付凭据已变化、时间异常或已有退款，请核对原票',
+    posted ? '渠道回执与已入账交易不符，请先核对原票' : '支付凭据已变化、时间异常或已有退款，请核对原票',
   );
   return sale
     ? { ...row, providerRef: reference }
     : { paymentMerchant: row.paymentMerchant, paidAt: row.paidAt, providerRef: reference };
+}
+// Check gross receipts, even when a refund reduces the shift net to zero.
+// A later shift may refund a previous shift's sale. Bind both legs to that sale.
+async function replayShiftReceipts(t: Business, shift: Doc) {
+  const sales = new Map(t.by('retail').map((d) => [d.id, d]));
+  const backs = new Map(t.by('retailBack').map((d) => [d.id, d]));
+  const checks = new Map<string, { sale: Doc; refund?: Doc }>();
+  const current = (d: Doc) => meta(d).shift === shift.id && meta(d).electronic !== '0';
+  for (const sale of sales.values()) {
+    if (current(sale)) checks.set(sale.id, { sale });
+  }
+  for (const refund of t.by('retailRefund').filter(current)) {
+    const back = backs.get(refund.data.ref!);
+    const sale = back && sales.get(back.data.ref!);
+    ensure(sale && !checks.get(sale.id)?.refund && meta(refund).shop === meta(shift).shop &&
+      meta(refund).electronic === meta(sale).electronic, '渠道回执与退款原单不符');
+    checks.set(sale.id, { sale, refund });
+  }
+  for (const { sale, refund } of checks.values()) {
+    const ticket = t.x.get(sale.data.ref, 't.ticket', ['CLOSED']);
+    const posted = refund ?? sale;
+    ensure(ticket.data.ref === sale.id && meta(sale).shop === meta(shift).shop &&
+      meta(ticket).shop === meta(shift).shop && meta(ticket).electronic === meta(sale).electronic,
+      '渠道回执与销售原票不符');
+    const proof = await receiptEvidence(t, ticket, meta(posted).providerRef, refund ? sale : undefined, posted);
+    ensure(Object.entries(proof).every(([k, value]) => meta(posted)[k] === value),
+      '渠道回执与入账版本不符');
+  }
 }
 export function shiftTotals(t: Business, s: Doc) {
   const sum = (kind: string, k: string) =>
@@ -315,9 +350,11 @@ export async function retail(ops: Operations) {
       d.stage === 'COUNTED' && meta(d).difference === '0' && meta(d).actual === meta(d).expected,
       '首点存在盘差，请先独立核清',
     );
+    await replayShiftReceipts(t, d);
     const expected = shiftTotals(t, d);
     ensure(
-      expected.expected === meta(d).expected &&
+      expected.electronic === meta(d).electronic &&
+        expected.expected === meta(d).expected &&
         expected.expected === String(t.amount(b.actual, true)) &&
         spendable(t, s.till) === BigInt(expected.expected),
       '复点、资金与应交不符，请先核清',
@@ -329,6 +366,7 @@ export async function retail(ops: Operations) {
   if (task === 'receiveTill') return remit(t, shop, loc, shift, base, proof, shiftTotals(t, shift).expected, true);
   if (task === 'countShift' || task === 'sendTill') {
     ensure(t.current('shift', 'OPEN').id === shift.id, '班次已变');
+    await replayShiftReceipts(t, shift);
     const sums = shiftTotals(t, shift);
     if (task === 'sendTill') return remit(t, shop, loc, shift, base, proof, sums.expected, false);
     const actual = t.amount(b.actual, true),
