@@ -17,6 +17,14 @@
 3. **重大变化须事先确认。** 凡拟取消、隐藏或替换原有功能，改变既有业务流程或关键交互，破坏接口或数据兼容性，或进行重大架构调整，必须先向用户说明原因、影响、替代方案及回退办法，获得明确确认后方可实施。已有明确批准的变更按批准范围执行，常规开发授权不代替专项确认。
 4. **原功能无退化是验收条件。** 每个阶段都要对照基准复核受影响的原有入口、角色权限、业务闭环及历史数据读写，保留回归证据，列明已批准的差异和未验证项。发现未经批准的偏离，立即停止相关改动，在授权范围内纠正并复验。无法安全纠正时保留现场并报告，不得以新增功能测试通过代替原有功能回归。
 
+## SDLC 多会话工作流
+
+- 唯一工作流规范见 [DevSecOps 工作流](docs/ops/DEVSECOPS_WORKFLOW.md)，角色入口见 [命令中心](PROJECT_COMMAND_CENTER.md)，工作包及交接见 [模板](docs/ops/templates/devsecops/README.md)。本文件的产品与安全规则继续适用。
+- 正式多会话交付由主协调负责编排、用户决定收悉与独立只读验收。设计、文档及代码实施、测试、治理命令与证据报告编制交获准执行代理。独立技术核验与实施人分离，侧边会话只读复审全过程，用户决定授权和业务签收。轻量只读问答无需建立任务。
+- 开始或恢复时核对工作树、基线、当前候选、用户决定与交接接收记录。只在获批范围内推进，出现版本冲突、职责冲突或授权缺失时暂停相关动作。失败与中断保留原件和现场。
+- 复用现有 maintenance 任务 ID、私有归档与锁。资源状态、交付验收和授权分别记录。手动核查、Hook 提示与实际运行证据各自记录。清理和发布须分别获得相应授权。
+- 子智能体禁止读取、回显或提交密钥、令牌、私钥及完整连接串。执行者仅在契约内执行获准操作。只读审查者不得执行测试、构建、格式化或治理写入。子智能体可在任务内接收派发、交接和回执。子智能体不得执行删除、重置、破坏性覆盖、部署、推送、对外发消息或其他外部写入。受限制的外部操作和实际回收由符合对应权限且获准的独立执行会话承担。正常文件编辑按已批准工作包执行。
+
 ## 技术栈速查
 
 | 层 | 技术 |
@@ -109,7 +117,7 @@ pnpm verify       # lint + typecheck + unit test + build；不含 UAT / 全量 r
 | G4-E | 生产 & 包装治理 | ✅ 2026-06-04（commit `05a5084c`，无专用 tag） |
 | G5x / G76–G201 | 运行时收口、生产审计与工程治理 | ✅ 持续演进（详见 `docs/`） |
 
-G4-x 阶段的标准产出物为：**一份 `docs/g4x-*.md` 报告 + 一份 TS 迁移 `apps/api/src/database/migrations/<ts>-G4x*Seed.ts`（仅在引入 schema / dict 变更时，含 `down()`，g195 起）+ 一次 commit + 一个 tag**。历史阶段可能缺少专用 tag，以 git log 与报告为准；后续治理阶段按各自报告定义交付物。
+G4-x 阶段的标准产出物为：**一份 `docs/g4x-*.md` 报告 + 一份 TS 迁移 `apps/api/src/database/migrations/<ts>-G4x*Seed.ts`（仅在引入 schema / dict 变更时，含 `down()`，g195 起）+ 经授权的一次 commit + 一个 tag**。历史阶段可能缺少专用 tag，以 git log 与报告为准；后续治理阶段按各自报告及当前授权定义交付物。
 
 ### G4-x 阶段标准 SOP（用户每次会复用这套流程）
 
@@ -117,8 +125,8 @@ G4-x 阶段的标准产出物为：**一份 `docs/g4x-*.md` 报告 + 一份 TS �
 2. **改造**：P0 字段替换为 Selector / DictSelect / AttachmentUploader
 3. **新增字典**：若引入新 dict_type，跑 `cd apps/api && pnpm migration:create src/database/migrations/G4xDictSeed` 写 TS 迁移（含 `up()/down()`，幂等 ON CONFLICT/NOT EXISTS）
 4. **输出报告**：`docs/g4x-*.md`，固定章节：审计 → 主数据映射 → 字典映射 → DataScope 覆盖率 → 字段统计 → 8 题答 → 改动清单
-5. **验证**：API tsc 0 errors + Web tsc 0 errors + 真 scope-audit（见下文"踩坑")
-6. **提交 + 打 tag**：commit message 用 `feat: g4x <主题>`；tag 用 `v3-g4x-<主题>`
+5. **验证**：本阶段适用时，API tsc、Web tsc 均须达到 0 errors，并执行真 scope-audit（见下文"踩坑"）。按批准范围记录实际结果和未执行项。
+6. **提交 + 打 tag**：获得相应授权后，commit message 用 `feat: g4x <主题>`；tag 用 `v3-g4x-<主题>`。
 
 ---
 
@@ -350,14 +358,14 @@ Co-Authored-By: Codex Opus 4.7 (1M context) <noreply@anthropic.com>
 ## 用户偏好（少打扰、直奔结果）
 
 - 不要过度分析、不要复述任务、不要写"接下来我将..."的开场
-- 验证必须真做（API tsc + Web tsc + scope-audit），不可空答 PASS
+- 适用验证必须真做，业务治理阶段按批准范围执行 API tsc、Web tsc 和 scope-audit，记录未执行项，避免空答 PASS
 - 遇到 ugrep 之类的工具限制要明说，不要装作没事
-- 一次推完一个 G 阶段：审计 → 改造 → 字典 → 报告 → 验证 → commit + tag
+- 在已批准的 G 阶段范围内连续推进审计、改造、字典、报告和验证，commit 与 tag 按各自授权执行
 - 报告必须**回答用户列出的所有问题**（每个 G 阶段都有 7~8 题）
 
-# 完全授权（2026-06-04 起 · /Users/mac/phoenix-erp/** 内）
+# 历史授权范围与当前边界（2026-06-04 · /Users/mac/phoenix-erp/**）
 
-用户已授权在本项目目录内**拥有全部常规开发操作权限**，不再征求同意：
+以下常规开发授权记录适用于当时指定的 macOS 项目范围。当前 WSL 工作树和任务按最新用户明确授权及安全红线执行。提交、打 tag、验证和业务变更均须在当轮授权范围内：
 - 自由读 / 写 / 编辑文件
 - 自由 git add / commit / tag（push 必须显式执行）
 - 自由跑 pnpm / tsc / lint / curl localhost / docker compose
@@ -368,18 +376,18 @@ Co-Authored-By: Codex Opus 4.7 (1M context) <noreply@anthropic.com>
 1. **不可逆破坏性操作**：`rm -rf` / `git reset --hard` / `git push --force` /
    `git checkout --` / `git branch -D` / `git tag -d` / `git rebase -i` /
    `git commit --amend` 等
-2. **操作项目外**：`/Users/mac/phoenix-erp/` 外的任何文件
+2. **操作项目外**：历史授权以 `/Users/mac/phoenix-erp/` 为项目边界。当前任务以已核定工作树及专项记录范围为边界，范围外的文件操作须先获用户明确确认。
 3. **生产数据库写入**：实际在生产 DB 跑 DDL（创建迁移文件 OK，运行迁移需确认）
 4. **改写已发布历史**：删除已 push 的 tag / amend 已推送的 commit
 5. **外发**：ssh / scp / 调用第三方写 API / 上传非临时文件
 
-权限源：`.Codex/settings.local.json`（已含 allow / deny 列表）
+历史权限源为 `.Codex/settings.local.json`（当时的 allow / deny 列表）。当前 WSL 执行依据本轮用户授权和当前运行环境权限。
 
 ---
 
 ## 凤凰 ERP 开发环境和任务收尾
 
-对本仓库的本地开发、构建、测试任务执行以下要求。仅由主代理负责清理。只读分析、审查、计划、进度回复不触发删除。保留既有权限红线，本节不新增删除授权。需要确认的操作，先列出范围和风险，获准后再执行。不得扩大到其他项目、共享环境、生产或部署资源。
+对本仓库的本地开发、构建、测试任务执行以下要求。主协调负责只读裁定与验收，获准治理执行代理负责实际清理。只读分析、审查、计划、进度回复不触发删除。保留既有权限红线，本节不新增删除授权。需要确认的操作，先列出范围和风险，获准后再执行。不得扩大到其他项目、共享环境、生产或部署资源。
 
 ### 开始任务
 
@@ -397,7 +405,7 @@ Co-Authored-By: Codex Opus 4.7 (1M context) <noreply@anthropic.com>
 
 ### 工作树和过期环境
 
-- **合并后收尾**：确认任务已合并后，主代理按任务 ID 复查本任务新建的工作树和树内外的 `tmp/`、`.tmp/` 产物，先将必要证据归档到树外，再执行下方任务检查和清理预演。合并不代表验收或删除授权。验收通过、已获相应授权且满足下列条件后，按各自范围回收临时产物和普通工作树。未回收项须在交接或结项记录中列明路径、占用、保留原因及下次复核条件，条件满足时复查。
+- **合并后收尾**：确认任务已合并后，主协调按任务 ID 只读复核本任务新建的工作树和树内外的 `tmp/`、`.tmp/` 产物，安排获准执行代理先将必要证据归档到树外，再执行下方任务检查和清理预演。合并不代表验收或删除授权。验收通过、已获相应授权且满足下列条件后，由获准执行代理按各自范围回收临时产物和普通工作树。未回收项须在交接或结项记录中列明路径、占用、保留原因及下次复核条件，条件满足时复查。
 - 仅处理明确标记可回收的任务专用资源。任务结束时复查本任务的临时测试环境，过期只触发复核。核对任务是否结束、是否仍有持有者或活跃服务、是否仍需验收或复现。无明确释放记录的历史环境只报告。
 - 从保留的工作树检查目标。确认目标与任务记录、Git 工作树清单一致。执行 `git -C "<目标路径>" status --porcelain=v1 -uall --ignored=matching`，单独核查被忽略目录中是否有本地配置、数据库、证据等。确认提交已包含在指定保留分支中，可用 `git merge-base --is-ancestor <目标HEAD> <保留分支>` 验证，退出码须为 0。无法核实、存在独有提交、锁定、子模块、其他会话占用、用户改动或未归档的本地文件时保留。
 - 仅对已确认无用、满足以上条件的普通 Git 工作树，切换到保留的工作树后执行 `git worktree remove -- "<目标路径>"`。不使用强制参数，不删除分支，不移除当前工作树、主工作树或由 Codex 桌面应用管理的工作树。失败即保留并报告。
@@ -410,7 +418,7 @@ Co-Authored-By: Codex Opus 4.7 (1M context) <noreply@anthropic.com>
 
 ### 第二阶段工具入口
 
-- 开发任务在仓库根先运行 `pnpm -s maintenance:task list` 查重和复用，再用 `pnpm -s maintenance:task start --task-id <唯一ID>`。只读问答不用建任务。按 [生命周期](docs/development-environment/task-lifecycle.md) 登记服务、端口、目录及证据。只有 `allocate` 创建的专用目录可进入工具回收流程。
+- 开发任务由获准治理执行代理在仓库根先运行 `pnpm -s maintenance:task list` 查重和复用，再用 `pnpm -s maintenance:task start --task-id <唯一ID>`。只读问答不用建任务。按 [生命周期](docs/development-environment/task-lifecycle.md) 登记服务、端口、目录及证据。只有 `allocate` 创建的专用目录可进入工具回收流程。
 - 将脱敏验证证据与治理报告分别存入启动返回的 `archiveDir` 并登记。结束时运行 `pnpm -s maintenance:task check --task-id <ID>` 和 `pnpm -s maintenance:cleanup --task-id <ID> --dry-run`。真实验收、验证和授权分别确认，禁止把本轮结束视为任务完成。Stop Hook 只提示。
 - 日常用 `pnpm -s maintenance:report --quick`，按需用 `pnpm -s maintenance:worktrees --deep --retain origin/main` 或 `pnpm -s maintenance:audit --deep`。大报告放主工作树私有目录，禁止提交。拒绝、锁冲突或部分执行时保留现场，查 [故障处理](docs/development-environment/troubleshooting.md)，不得放宽校验。
 - 收尾按“任务及验证结果 / 证据位置 / 已回收项和 Linux 实测量 / Windows 实测或未知 / 保留项、风险与复核条件 / 未执行项”汇报。命令、授权和巡检详见 [治理手册](docs/development-environment/governance.md)。

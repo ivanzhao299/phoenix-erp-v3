@@ -1,5 +1,7 @@
 # Agent Parallel Execution Policy V2
 
+当前会话按 [DevSecOps 工作流](DEVSECOPS_WORKFLOW.md) 组合职责与审查，复用下列隔离及 HOLD 原则。角色名代表能力，实际写责任按工作包明确。重型验证按同主机窗口协调，资源状态、交付验收与授权分别记录。历史合并脚本调用须另行核对授权及写入边界。
+
 ## Allowed Parallel Groups
 
 1. `readonly-validation`: A1, A2, A5 can run in parallel for validation/read-only tasks.
@@ -44,6 +46,8 @@ The platform must HOLD for:
 10. branch or worktree identity not matching task id and generation.
 
 ## Gate Requirements
+
+以下编号要求适用于历史 Agent Factory 旧队列。原生会话按 [DevSecOps 工作流](DEVSECOPS_WORKFLOW.md) 和当前批准的门禁执行，合并操作须有对应授权。
 
 1. Merge requires `agent-sync-and-merge.mjs`.
 2. Code changes require A1/A2 evidence before merge.

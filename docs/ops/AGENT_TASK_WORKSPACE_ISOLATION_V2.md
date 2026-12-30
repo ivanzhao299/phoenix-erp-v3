@@ -1,5 +1,7 @@
 # Agent Task Workspace Isolation V2
 
+本文件的任务代际隔离原则继续适用。[DevSecOps 工作流](DEVSECOPS_WORKFLOW.md)明确当前 WSL 会话按实际环境登记工作树和代际，历史 `/Users/mac/` 路径仅供追溯。自动合并须另获明确授权并通过相应门禁，旧脚本与旧分支不得据此直接启用。
+
 ## Decision
 
 Phoenix ERP Agent Factory no longer executes tasks in long-lived Agent branches or worktrees. The A1-A7 names describe capabilities and review ownership; they are not reusable execution slots.
