@@ -28,11 +28,16 @@ service、container 填不含秘密的短启动标识，port 填端口。directo
 保留可打开、非空、脱敏的验收记录和治理报告，分别登记。下例的 dir 取自 start 输出。验收尚未结束时保留 pending_acceptance，失败或中断用 failed 或 interrupted，需要人工处理用 retained。不得在等待验收时声明 accepted。
 
 ```bash
-pnpm -s maintenance:task add --task-id "$id" --kind evidence --path "$dir/validation.md" --new
-pnpm -s maintenance:task add --task-id "$id" --kind report --path "$dir/governance.json" --new
-pnpm -s maintenance:task status --task-id "$id" --status pending_acceptance --verified
-pnpm -s maintenance:task check --task-id "$id"
-pnpm -s maintenance:cleanup --task-id "$id" --dry-run
+dir='<本任务 start 输出的 archiveDir 绝对路径>'
+if [[ -n "${dir:-}" && "$dir" == /* && -d "$dir" ]]; then
+  pnpm -s maintenance:task add --task-id "$id" --kind evidence --path "$dir/validation.md" --new
+  pnpm -s maintenance:task add --task-id "$id" --kind report --path "$dir/governance.json" --new
+  pnpm -s maintenance:task status --task-id "$id" --status pending_acceptance --verified
+  pnpm -s maintenance:task check --task-id "$id"
+  pnpm -s maintenance:cleanup --task-id "$id" --dry-run
+else
+  printf '%s\n' '请将 dir 设为本任务 start 输出的现有 archiveDir 绝对路径。' >&2
+fi
 ```
 
 验收已通过、验证已完成且允许进入复核时才运行下列命令。状态命令每次重新声明确认项。reclaimed 由成功执行生成。已完成但还要留用时省略 --reclaimable。无可回收资源时无需申请回收。

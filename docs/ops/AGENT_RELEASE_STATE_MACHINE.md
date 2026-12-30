@@ -1,5 +1,7 @@
 # Agent Release State Machine
 
+本状态机保留历史发布状态和记录格式。当前工作流参见 [DevSecOps 工作流](DEVSECOPS_WORKFLOW.md)，资源生命周期、交付验收与用户授权分别记录。`COMPLETED`、`MERGE_READY` 和 `PRODUCTION_GO_REQUIRED` 均不能代替用户批准。脚本的 `--show`、`--dry-run` 路径可能初始化队列文件，运行前须核对写入边界和授权，本期不调用。
+
 ## States
 
 1. `REQUESTED`

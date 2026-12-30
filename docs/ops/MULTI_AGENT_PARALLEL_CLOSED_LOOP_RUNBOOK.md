@@ -1,5 +1,7 @@
 # Multi-Agent Parallel Closed-Loop Runbook
 
+本文件保留历史受控队列流程供追溯。当前原生会话按 [DevSecOps 工作流](DEVSECOPS_WORKFLOW.md) 派发、复审和验收。下列队列、诊断、合并命令可能写入记录，部分 dry-run 也会生成文件。运行前须核对具体入口和当前授权，自动合并须取得专项批准。旧指令中的固定代理编号映射为能力，执行与独立审查分别指派。
+
 ## 1. Submit A Natural Language Request
 
 Use `agent-orchestrator.mjs` in `closed-loop` mode:

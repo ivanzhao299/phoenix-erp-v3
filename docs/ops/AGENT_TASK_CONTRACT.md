@@ -1,5 +1,7 @@
 # Agent Task Contract
 
+当前多会话工作以 [DevSecOps 工作流](DEVSECOPS_WORKFLOW.md) 和[契约模板](templates/devsecops/README.md)补充本契约。复用既有 task_id，绑定 generation、候选摘要、执行回执、独立技术验收、侧边复审和用户决定。自然语言原文仅在必要且可脱敏时保留，来源指针须可核实。旧表单保留用于历史追溯，旧授权字段不扩大当前许可。
+
 > Purpose: every Agent task must be executable, reviewable, and reversible. Fill this contract before BUILD or VERIFY work starts.
 
 ## Task Header
