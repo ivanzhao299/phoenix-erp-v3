@@ -23,6 +23,14 @@ pnpm -s maintenance:task release --task-id "$id" --path 4173
 
 service、container 填不含秘密的短启动标识，port 填端口。directory、worktree、build、dependencies、environment、history、log、intermediate 填已存在的规范绝对路径。用 kind 表示用途。新建项显式加 --new，确有独占权才加 --exclusive。登记创建时立即执行 add，之后用 touch 更新使用时间。release 只变更记录，不终止进程。服务身份、起始时间和使用方须人工复核。
 
+## 临时 Docker 资源
+
+创建临时容器或镜像时，在非秘密标签中记录项目、任务、代次、所有者和用途，例如 `phoenix.project`、`phoenix.task`、`phoenix.generation`、`phoenix.owner`、`phoenix.purpose`。所有者使用可追溯的责任角色标识。标签只作线索，实际归属还须核对任务登记、启动记录和完整 Docker ID。
+
+容器通过现有 `container` 类型登记短启动标识，在私有证据账簿绑定完整容器 ID 和镜像 ID。镜像及工具未支持的类型在同一账簿记录完整 ID、来源摘要和引用关系，禁止伪装成可回收目录。记录依赖与可重建依据、创建时间、末次使用时间、证据指针和摘要。保留时写明原因、接手责任人、截止时间及复核条件。共享基线、未知归属和无法确定截止的资源保留并说明原因及下次复核责任。镜像无自动过期。
+
+正常完成、失败和中断均由执行者逐项对账登记与实际状态。任务完成时，非执行者独立核查持有人、依赖、唯一数据与证据，确认瞬态容器可由获准执行者安全关闭，或由明确责任人接手保留并记录截止时间。只有独立确认安全关闭，或明确接手责任及期限后，瞬态资源才计为收尾通过。未确认时保留现场和责任记录，任务保持 `pending_acceptance`，失败或中断沿用对应状态。超期候选每日只读扫描并交治理执行者复核，沿用测试环境 3 天复核阈值。具体删除条件见[清理策略](cleanup-policy.md#docker-资源边界)。
+
 ## 完成
 
 保留可打开、非空、脱敏的验收记录和治理报告，分别登记。下例的 dir 取自 start 输出。验收尚未结束时保留 pending_acceptance，失败或中断用 failed 或 interrupted，需要人工处理用 retained。不得在等待验收时声明 accepted。
