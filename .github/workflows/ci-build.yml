@@ -11,6 +11,13 @@ concurrency:
   group: ci-build-${{ github.ref }}
   cancel-in-progress: true
 
+# Keep the same Contents/Packages read permissions; native CI provenance
+# requires Actions read for this workflow only. No write permissions.
+permissions:
+  contents: read
+  packages: read
+  actions: read
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
@@ -21,18 +28,46 @@ jobs:
     timeout-minutes: 25
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # Bounded ancestry of recent protected main proofs; no full fetch.
+          fetch-depth: 12
+          persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 9
 
       - name: Setup Node 20
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '20'
           cache: pnpm
+
+      - name: Select verified incremental scope
+        id: incremental
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PHOENIX_PROOF_BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: |
+          # A PR cannot supply the selector that receives the Actions-read
+          # token. Workflow/selector edits and missing base must run full.
+          base="$PHOENIX_PROOF_BASE"
+          proof_script="$RUNNER_TEMP/phoenix-verified-selector.mjs"
+          if [[ "$base" =~ ^[0-9a-f]{40}$ ]] &&
+              git merge-base --is-ancestor "$base" HEAD &&
+              git show "$base:scripts/ci/incremental-build-proof.mjs" > "$proof_script" 2>/dev/null &&
+              cmp -s "$proof_script" scripts/ci/incremental-build-proof.mjs &&
+              cmp -s <(git show "$base:.github/workflows/ci-build.yml") .github/workflows/ci-build.yml; then
+            node "$proof_script" select
+          else
+            printf 'reuse_api_compile=false\nreuse_api_unit=false\nreuse_web_compile=false\n' >> "$GITHUB_OUTPUT"
+            echo 'Full build: base selector/workflow unavailable or changed'
+          fi
+
+      - name: Verify incremental build proof controls
+        run: node --test scripts/ci/incremental-build-proof.test.mjs
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -44,21 +79,46 @@ jobs:
         run: node scripts/check-constraint-drift.js
 
       - name: API typecheck
+        if: steps.incremental.outputs.reuse_api_compile != 'true'
         run: pnpm --filter phoenix-erp-v3-nest exec tsc --noEmit
 
       - name: Web typecheck
+        if: steps.incremental.outputs.reuse_web_compile != 'true'
         run: pnpm --filter web run typecheck
 
       - name: API build
+        if: steps.incremental.outputs.reuse_api_compile != 'true'
         run: pnpm --filter phoenix-erp-v3-nest build
 
       - name: Web build
+        if: steps.incremental.outputs.reuse_web_compile != 'true'
         run: pnpm --filter web build
 
       # P4(评分补强)：原 arity 不匹配已不复现，本地 5 suites / 52 cases 全过。
       #   把"deferred echo"换成真跑 jest，作为硬门禁恢复单测保护。
       - name: API unit tests (jest)
+        if: steps.incremental.outputs.reuse_api_unit != 'true'
         run: pnpm --filter phoenix-erp-v3-nest test -- --runInBand
 
       - name: Egg inventory daily PostgreSQL acceptance
         run: bash scripts/test-egg-daily-pg.sh
+
+      # The successful protected-main run is the only issuer. Reused results
+      # never issue replacement proof; absent/failed proof makes future CI full.
+      - name: Record successful CI build proof
+        id: proof
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.incremental.outputs.reuse_api_compile != 'true' && steps.incremental.outputs.reuse_api_unit != 'true' && steps.incremental.outputs.reuse_web_compile != 'true'
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/phoenix-ci-proof"
+          node scripts/ci/incremental-build-proof.mjs issue "$RUNNER_TEMP/phoenix-ci-proof/receipt.json"
+
+      - name: Upload successful CI build proof
+        if: success() && steps.proof.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: phoenix-ci-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/phoenix-ci-proof/receipt.json
+          if-no-files-found: error
+          retention-days: 7
