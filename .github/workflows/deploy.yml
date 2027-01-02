@@ -192,6 +192,14 @@ jobs:
               - '.github/workflows/**'
               - 'nginx/**'
 
+      # A reviewed development-documentation-only main push does not need
+      # new identical application images. Still run the entire regression
+      # job; explicit production dispatch and all other scopes are unchanged.
+      - name: Detect verified governance docs-only push
+        id: docs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: node scripts/ci/incremental-build-proof.mjs docs-only
+
       - name: Decide mode
         id: decide
         env:
@@ -219,6 +227,7 @@ jobs:
           APPROVE_PRODUCTION: ${{ inputs.approve_production }}
           INFRA:       ${{ steps.changes.outputs.infra }}
           OPS_ONLY:    ${{ steps.scope.outputs.ops_only }}
+          GOV_DOCS_ONLY: ${{ steps.docs.outputs.docs_only }}
         run: |
           # PR → 只跑测试,不部署
           if [ "$IS_PR" = "true" ]; then
@@ -254,6 +263,8 @@ jobs:
               MODE="web"
             elif [ "$OPS_ONLY" = "true" ]; then
               MODE="ops-only"
+            elif [ "$IS_PUSH" = "true" ] && [ "$GOV_DOCS_ONLY" = "true" ]; then
+              MODE="test-only" # verified unchanged application inputs: test, no new images
             else
               MODE="web"  # 默认兜底(docs/scripts 改动) — web 部署最廉价
             fi
@@ -319,6 +330,12 @@ jobs:
 
           # 输出衍生开关
           case "$MODE" in
+            test-only)
+              echo "build_web=false" >> $GITHUB_OUTPUT
+              echo "build_api=false" >> $GITHUB_OUTPUT
+              echo "run_test=true"   >> $GITHUB_OUTPUT
+              echo "run_mig=false"   >> $GITHUB_OUTPUT
+              ;;
             ops-only)
               echo "build_web=false" >> $GITHUB_OUTPUT
               echo "build_api=false" >> $GITHUB_OUTPUT
